@@ -34,6 +34,7 @@
       <span class="mult-label no-print">装订</span>
       <el-switch v-model="bind" class="no-print" size="small" />
       <el-button type="primary" @click="exportPDF">🖨️ 打印 / 导出 PDF</el-button>
+      <el-button class="no-print" @click="bookVisible = true">📖 五世一提（A3 书页版）</el-button>
       <span class="mult-label no-print">预览</span>
       <el-checkbox v-model="autoFitPreview" class="no-print" size="small">自动</el-checkbox>
       <el-slider v-model="previewScale" class="no-print" style="width: 110px" size="small"
@@ -310,6 +311,12 @@
         <el-icon><ArrowUp /></el-icon>
       </el-button>
     </transition>
+
+    <!-- 五世一提 · 书页版（垂珠体，A3 横版）：独立分页视图，不改动现有打印/导出逻辑 -->
+    <el-dialog v-model="bookVisible" title="五世一提 · 书页版（A3 横版）" fullscreen append-to-body
+               destroy-on-close modal-class="dieji-book-modal" @open="onBookOpen" @closed="onBookClosed">
+      <DiejiBookPages :tanghao="tanghao || familyTitle" />
+    </el-dialog>
   </div>
 </template>
 
@@ -332,6 +339,7 @@ import ShrinePage from '../components/book/ShrinePage.vue'
 import GravePage from '../components/book/GravePage.vue'
 import { fetchShrineGrave } from '../utils/shrineGrave'
 import EventsPage from '../components/book/EventsPage.vue'
+import DiejiBookPages from './DiejiBookPages.vue'
 
 // ===== 圖片展示（多條目；localStorage 持久化；舊「單塊」數據自動遷移成 1 個條目；空條目不產頁）=====
 import GalleryDialog from '../components/GalleryDialog.vue'
@@ -426,6 +434,14 @@ const junwang = ref('')
 const zuji = ref('')
 const diejiShowSisters = ref(true)   // 牒记式本支条目显示姐妹/女儿（家族设置，默认开）
 const bind = ref(false)               // 装订：true=打印时左侧预留装订线/活页孔栏
+
+// ===== 五世一提 · 书页版（垂珠体，A3 横版）：全屏弹窗里挂独立分页视图 =====
+// 弹窗打开时给 body 打标记：此时（且仅此时）打印只印书页版，不把整本牒記式正文重复印一遍；
+// 关窗即恢复原打印行为，现有「🖨️ 打印 / 导出 PDF」逻辑一行未动。
+const bookVisible = ref(false)
+function onBookOpen() { document.body.classList.add('dieji-book-open') }
+function onBookClosed() { document.body.classList.remove('dieji-book-open') }
+onBeforeUnmount(() => document.body.classList.remove('dieji-book-open'))
 
 // ===== 打印纸型：统一由「默认 @page」给出（不再给元素挂命名页 page: dieji-sheet*）=====
 // 原因（末尾空白页修复）：命名页与默认页混用时，最后一页（牌記）结束后浏览器会再补一个
@@ -3398,5 +3414,10 @@ onMounted(load)
     break-after: page !important; page-break-after: always !important;
     break-inside: avoid !important; page-break-inside: avoid !important; overflow: hidden !important; }
   .preface.sg-page .preface-inner { overflow: hidden !important; }
+}
+
+/* 书页版弹窗打开时打印：只要书页版，不把整本牒記式正文重复印一遍（关窗即恢复原行为） */
+@media print {
+  body.dieji-book-open .book { display: none !important; }
 }
 </style>

@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -11,7 +13,9 @@ import (
 
 // SettingsHandler 系统设置
 type SettingsHandler struct {
-	DB *sql.DB
+	DB      *sql.DB
+	DataDir string   // 数据根目录（属主覆盖：<DataDir>/config/menu.json，升级不覆盖）
+	WebDir  string   // 前端静态目录（随更新包下发的默认菜单：<WebDir>/menu.json）
 }
 
 // FamilyName 获取/设置家族名称
@@ -92,7 +96,7 @@ func (h *SettingsHandler) GetVersion(c *gin.Context) {
 	var val string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'version'`).Scan(&val)
 	if val == "" {
-		val = "1.4.1"
+		val = "1.4.2"
 	}
 	var sinceStr string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'deployed_at'`).Scan(&sinceStr)
@@ -107,6 +111,10 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	var diejiShowSisters string
 	var chuizhuShowDaughters string
 	var xiuci, titleWithXiuci string
+	var innerCoverTitle string
+	// 牌記（版權頁）四行自定義文案：堂號／修次／紀年／藏板。
+	// 空串 = 用前端預設生成邏輯（堂號、修次、歲次干支、X堂藏板）；舊庫沒有這些鍵時也返回空串。
+	var coloTanghao, coloXiuci, coloYear, coloCang string
 	var totemImage, totemStyle, totemFontSize string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'family_surname'`).Scan(&surname)
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'family_name'`).Scan(&familyName)
@@ -126,6 +134,13 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'xiuci'), '重修')`).Scan(&xiuci)
 	// 题名是否含修次（默认关）：勾上后谱名如「李氏創修族譜」
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'title_with_xiuci'), '0')`).Scan(&titleWithXiuci)
+	// 内封面（书名页）标题：空串 = 用前端预设（房支名＋支谱／姓氏＋氏家谱），旧库没有该键时也返回空串
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'inner_cover_title'), '')`).Scan(&innerCoverTitle)
+	// 牌記四行：空串一律回落前端預設（不存「預設值」，只存用戶真正寫的文案）
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'colophon_tanghao'), '')`).Scan(&coloTanghao)
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'colophon_xiuci'), '')`).Scan(&coloXiuci)
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'colophon_year'), '')`).Scan(&coloYear)
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'colophon_cang'), '')`).Scan(&coloCang)
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'totem_image'`).Scan(&totemImage)
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'totem_style'`).Scan(&totemStyle)
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'totem_font_size'`).Scan(&totemFontSize)
@@ -140,6 +155,11 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		"chuizhu_show_daughters": chuizhuShowDaughters != "0",
 		"xiuci":                  xiuci,
 		"title_with_xiuci":       titleWithXiuci == "1",
+		"inner_cover_title":      innerCoverTitle,
+		"colophon_tanghao":       coloTanghao,
+		"colophon_xiuci":         coloXiuci,
+		"colophon_year":          coloYear,
+		"colophon_cang":          coloCang,
 	})
 }
 
@@ -165,6 +185,12 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		ChuizhuShowDaughters *bool   `json:"chuizhu_show_daughters"`
 		Xiuci                string  `json:"xiuci"`
 		TitleWithXiuci       *bool   `json:"title_with_xiuci"`
+		InnerCoverTitle      *string `json:"inner_cover_title"`
+		// 牌記四行自定義文案（指針：未提交 = 保持原值，提交空串 = 清空並回落預設）
+		ColophonTanghao *string `json:"colophon_tanghao"`
+		ColophonXiuci   *string `json:"colophon_xiuci"`
+		ColophonYear    *string `json:"colophon_year"`
+		ColophonCang    *string `json:"colophon_cang"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -192,6 +218,13 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 	setStr("shiqianzu_place", body.ShiqianzuPlace, true)
 	setStr("totem_image", body.TotemImage, true)
 	setStr("totem_style", body.TotemStyle, true)
+	// 内封面标题：允许显式清空（空串 = 前端回落默认标题）
+	setStr("inner_cover_title", body.InnerCoverTitle, true)
+	// 牌記四行：允许显式清空（空串 = 前端回落默认文案）
+	setStr("colophon_tanghao", body.ColophonTanghao, true)
+	setStr("colophon_xiuci", body.ColophonXiuci, true)
+	setStr("colophon_year", body.ColophonYear, true)
+	setStr("colophon_cang", body.ColophonCang, true)
 	if body.TotemFontSize != nil && *body.TotemFontSize > 0 {
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('totem_font_size', ?)`, strconv.Itoa(*body.TotemFontSize))
 	}
@@ -370,4 +403,54 @@ func (h *SettingsHandler) GetDemoMode(c *gin.Context) {
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'demo_mode'`).Scan(&v)
 	enabled := v == "1" || v == "true" || v == "yes"
 	c.JSON(http.StatusOK, gin.H{"demo_mode": enabled})
+}
+
+// GetBookOrder 读取全书的章节顺序（目录拖动排序用）；空 = 用前端默认顺序
+// GET /api/settings/book-order
+func (h *SettingsHandler) GetBookOrder(c *gin.Context) {
+	var val string
+	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'book_order'`).Scan(&val)
+	c.JSON(http.StatusOK, gin.H{"order": val})
+}
+
+// UpdateBookOrder 保存全书章节顺序（JSON 数组字符串）
+// PUT /api/settings/book-order  {"order":"[\"biography\",\"preface\",...]"}
+func (h *SettingsHandler) UpdateBookOrder(c *gin.Context) {
+	var body struct {
+		Order string `json:"order"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if len(body.Order) > 4096 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "order 过长"})
+		return
+	}
+	h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('book_order', ?)`, body.Order)
+	c.JSON(http.StatusOK, gin.H{"order": body.Order})
+}
+
+
+// GetMenu 读取「左侧菜单」：<WebDir>/menu.json —— 随更新包一起下发，多端共用同一份。
+// 菜单改动 = 改仓库里的 frontend/public/menu.json → 发版 → 各端在线更新后自动生效。
+// 读不到/格式错 → menu = null，各端用内置默认菜单兜底。
+// GET /api/menu
+func (h *SettingsHandler) GetMenu(c *gin.Context) {
+	if h.WebDir == "" {
+		c.JSON(http.StatusOK, gin.H{"menu": nil, "from": "default", "error": "未配置前端目录"})
+		return
+	}
+	p := filepath.Join(h.WebDir, "menu.json")
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"menu": nil, "from": "default", "error": "更新包内没有 menu.json"})
+		return
+	}
+	var menu any
+	if err := json.Unmarshal(raw, &menu); err != nil {
+		c.JSON(http.StatusOK, gin.H{"menu": nil, "from": "default", "error": "menu.json 格式错误: " + err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"menu": menu, "from": "package", "path": p})
 }

@@ -74,8 +74,8 @@ const BOX_W = (PAGE_W - SPINE_W) / 2   // 半幅 711.5
 const BOX_L = 0
 const BOX_R = BOX_W + SPINE_W          // 795.5
 const GUTTER = 10                      // 半幅内边距
-const BOX_GAP = 26
-const BAND_GAP = 30                    // 同一块折成上下几带时，带与带之间的空档（父子线从这里绕过去）                     // 同一半幅内两块之间（上下/左右同一个间距，留白更松快）
+const BOX_GAP = 26                     // 19 → 26（属主：还偏密，再放宽）
+const BAND_GAP = 34                    // 27 → 34（同步放宽）                    // 同一块折成上下几带时，带与带之间的空档（父子线从这里绕过去）                     // 同一半幅内两块之间（上下/左右同一个间距，留白更松快）
 
 /* ===== 块内排版参数（纯文字连线：竖排姓名 + 直角连线） ===== */
 const NAME_LH = 18        // 姓名竖排每字行高
@@ -308,20 +308,40 @@ const pages = computed(() => {
     const boxX0 = () => (half === 1 ? BOX_R : BOX_L) + GUTTER
     const newPage = () => { page = { blocks: [], g0: null, g1: null }; out.push(page); half = 1; yCur = 0 }
     const nextHalf = () => { if (half === 1) { half = 0; yCur = 0 } else newPage() }
+    // 2026-11-23 属主：单传（没有分支）的块很窄，右边一大片空白 —— 窄块允许同一行并排放，
+    // 放不下再换行；宽块仍然独占一行。行为：先横排、排满换行、行满换半页。
+    const H_WIDE = 14  // 一行并排时横向间距（11 → 14）
+    let rowX = 0, rowH = 0
     drawables.forEach((b) => {
       const s = Math.min(1, availW / b.w, availH / b.h)     // 单块比整页还大才等比缩小（正常不会）
       const w = b.w * s
       const h = b.h * s
       if (!page) newPage()
-      if (yCur > 0 && yCur + h > availH) nextHalf()          // 这一页摞满了 → 下一页
+
+      // 先看这一行放不放得下：放不下就换行
+      if (rowX > 0 && rowX + w > availW) {
+        yCur += rowH + BOX_GAP
+        rowX = 0
+        rowH = 0
+      }
+      // 换行后如果这一半也装不下，就换下一页
+      if (yCur + h > availH) {
+        nextHalf()
+        rowX = 0
+        rowH = 0
+        yCur = 0
+      }
+
       page.blocks.push({
-        x: boxX0(), y: GUTTER + yCur, s, w: b.w, h,
+        x: boxX0() + rowX, y: GUTTER + yCur, s, w: b.w, h,
         nodes: b.nodes, lines: b.lines, rows: b.rows,
-        g0: b.g0, g1: b.g1, headId: b.headId, parentId: b.parentId, boxX0: boxX0()
+        g0: b.g0, g1: b.g1, headId: b.headId, parentId: b.parentId, boxX0: boxX0() + rowX
       })
       if (page.g0 === null || b.g0 < page.g0) page.g0 = b.g0
       if (page.g1 === null || b.g1 > page.g1) page.g1 = b.g1
-      yCur += h + BOX_GAP
+
+      rowX += w + H_WIDE
+      rowH = Math.max(rowH, h)
     })
 
     return out.map(pg => ({

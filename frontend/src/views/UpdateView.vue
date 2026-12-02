@@ -161,6 +161,34 @@
     <el-card class="section update-log">
       <template #header><span>版本更新日志</span></template>
       <el-collapse v-model="activeLogs">
+                                      <el-collapse-item name="logStable142">
+            <template #title>
+              <span class="log-title">v1.4.2</span>
+              <span class="log-count">2026-12-02 发布</span>
+            </template>
+            <div class="log-entry">
+              <div class="log-entry-head">
+                <span class="log-ver">v1.4.2</span>
+                <span class="log-date">2026-12-02</span>
+              </div>
+              <div class="log-entry-body">
+                <p><b>世系圖（垂珠體內嵌）</b></p>
+                <p>· 版式重做：一個半幅＝一個提段、一套世代標籤，房自右向左排、整段按墨迹居中；字號統一 17px，一個半幅可上下疊 2 個提段，譜書總頁數明顯減少（壓測 134 人）。</p>
+                <p>· 每提最多 5 豎、列寬統一（沒配偶的列也按有配偶的寬度排），房少的提拉開房距，每提總寬一致；世代標籤列貼半幅左邊，不再上下錯位。</p>
+                <p>· 續段引線改沿整幅圖最右側外沿下來（無台階）；續段落在同一半幅下方時不再重複祖先名。</p>
+                <p>· 本塊更名「世系圖」，目錄新增條目且可點擊跳轉、高亮當前頁。</p>
+                <p>· 修：目錄拖動排序後，沒進入過視野的頁不加載（懶加載窗口改按真實位置算）；拖動排序現在真改書內頁序（含世系圖等章節位置）。</p>
+                <p><b>左側菜單</b></p>
+                <p>· 菜單改為讀取 web/menu.json，隨更新包一起下發：Web / App / 桌面端共用同一份，改完上傳刷新即可，不用再改前端重編譯；文件缺失或壞了自動回落內置菜單。</p>
+                <p><b>垂珠體·內封</b></p>
+                <p>· 內封（書名頁）文字全部改成橫排：書名居中偏上，下方左右落款／藏板；字號固定，長標題與多行按版心自動折行（4/8/12/16 字與超長頁腳實測不溢出，頁數不變）。</p>
+                <p>· 新增「內封面標題」可自定義：可回車換行，留空回落默認「房支名＋支譜／姓氏＋氏家譜」。</p>
+                <p><b>垂珠體·自定義彈窗</b></p>
+                <p>· 工具欄原有的修次輸入等收進「✏️ 自定義」彈窗：修次／堂號／內封面標題，加上牌記四行（堂號／修次／紀年／藏板）都可自定義；留空回落默認，算出空串的行不顯示、不留空白行。</p>
+                <p>· 工具欄那行很長的版式說明文字刪掉，只留開關，界面更清爽。</p>
+              </div>
+            </div>
+          </el-collapse-item>
                                       <el-collapse-item name="logStable141">
             <template #title>
               <span class="log-title">v1.4.1</span>
@@ -2067,7 +2095,7 @@ function compareVersion(a, b) {
 onMounted(async () => {
   try {
     const { data } = await api.get('/settings/version')
-    currentVersion.value = data.version || '1.4.1'
+    currentVersion.value = data.version || '1.4.2'
   } catch (e) { /* ignore */ }
   checkManifestUpdate() // 打开页面自动检查一次更新
 })

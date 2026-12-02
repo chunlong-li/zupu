@@ -1,13 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  抽屉的静态回落菜单：服务器 /api/menu 不可用（旧服务器 / 超时 / menu==null）时由
+  DrawerAdapter.fromXml() 读取。内容与改造前的静态菜单保持一致，权限由 DrawerAdapter 里的
+  XML_PERMS 标注（管理员专属项为 chief，其余为 login）。
+-->
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <item android:id="@+id/nav_members" android:title="👥 成员管理" />
-    <item android:id="@+id/nav_branches" android:title="🏡 房支管理" />
+    <item android:title="常用">
+        <menu>
+            <group android:checkableBehavior="single">
+                <item android:id="@+id/nav_members" android:title="👥 成员管理" />
+                <item android:id="@+id/nav_branches" android:title="🏡 房支管理" />
+                <item android:id="@+id/nav_dashboard" android:title="📈 数据看板" />
+            </group>
+        </menu>
+    </item>
 
     <item android:title="📊 数据看板">
         <menu>
             <group android:checkableBehavior="single">
-                <item android:id="@+id/nav_dashboard" android:title="📈 数据看板" />
                 <item android:id="@+id/nav_birthday" android:title="🎂 生日" />
                 <item android:id="@+id/nav_deathday" android:title="🕯️ 祭日" />
                 <item android:id="@+id/nav_traditions" android:title="🎏 传统日程" />
@@ -74,7 +85,6 @@
                 <item android:id="@+id/nav_datacheck" android:title="🩺 数据体检" />
                 <item android:id="@+id/nav_backup" android:title="💾 备份管理" />
                 <item android:id="@+id/nav_update" android:title="⬆️ 版本更新" />
-                <item android:id="@+id/nav_appupdate" android:title="📱 App 更新" />
                 <item android:id="@+id/nav_guide" android:title="📖 使用说明" />
             </group>
         </menu>

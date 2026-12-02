@@ -9,8 +9,10 @@ import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
+import android.util.Log
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -22,6 +24,25 @@ import com.zupu.app.databinding.ActivityMainBinding
 class MainActivity : AppCompatActivity() {
 
     private lateinit var b: ActivityMainBinding
+
+    companion object {
+        private const val TAG_KB = "ZupuKb"
+
+        /**
+         * 知识库页面探测（evaluateJavascript），返回 login / ok / wait：
+         *   login → 知识库自己的登录页（.kb-login + 密码框，App.vue 里 !me 时渲染）
+         *   ok    → 已登录（.kb-actions / .kb-avatar 都带 v-if="me"）
+         * 知识库是 hash 路由，登录页 URL 里没有 /login，只能看 DOM。
+         */
+        private const val KB_PAGE_PROBE = """(function(){try{
+  if(!document.body) return 'wait';
+  if(document.querySelector('.kb-login')||document.querySelector('input[type=password]')) return 'login';
+  if(document.querySelector('.kb-actions')||document.querySelector('.kb-avatar')) return 'ok';
+  var t=(document.body.innerText||'');
+  if(t.length>120) return 'ok';
+  return 'wait';
+}catch(e){return 'wait'}})()"""
+    }
 
     /** 已生效的被控端同步配置（host|pin），用于判断设置是否变化 */
     private var appliedRemoteKey = ""
@@ -148,153 +169,389 @@ class MainActivity : AppCompatActivity() {
         return r.contains("超级管理员") || r.contains("理事长") || r.contains("管理员")
     }
 
-    /** 可折叠抽屉：分组默认收起（按角色隐藏无权限的菜单） */
-    private fun setupDrawer() {
-        val D = DrawerAdapter::class.java.declaredClasses[0]
-        val groups = listOf(
-            DrawerAdapter.Group("常用", listOf(
-                DrawerAdapter.Item("👥 成员管理", "/members"),
-                DrawerAdapter.Item("🏡 房支管理", "/branches"),
-                DrawerAdapter.Item("📈 数据看板", "/dashboard")
-            )),
-            DrawerAdapter.Group("📊 数据看板", listOf(
-                DrawerAdapter.Item("🎂 生日", "/birthday"),
-                DrawerAdapter.Item("🕯️ 祭日", "/deathday"),
-                DrawerAdapter.Item("🎏 传统日程", "/traditions"),
-                DrawerAdapter.Item("🗺️ 热力分布", "/heatmap"),
-                DrawerAdapter.Item("🚶 迁徙记录", "/migrations"),
-                DrawerAdapter.Item("📇 通讯录", "/contacts")
-            )),
-            DrawerAdapter.Group("🌳 世系可视化", listOf(
-                DrawerAdapter.Item("🏯 宝塔式", "/tree"),
-                DrawerAdapter.Item("📜 纯文字连线", "/texttree"),
-                DrawerAdapter.Item("🎐 苏式垂吊图", "/sutree"),
-                DrawerAdapter.Item("🕸️ 苏式垂丝图", "/susi"),
-                DrawerAdapter.Item("📿 苏氏垂珠体", "/suzhu"),
-                DrawerAdapter.Item("🪜 世代分层图", "/gentree"),
-                DrawerAdapter.Item("📃 竖排牒记式", "/demo-dieji"),
-                DrawerAdapter.Item("📄 横版牒记式", "/demo-dieji-land"),
-                DrawerAdapter.Item("📕 谱书封面", "/cover-design"),
-                DrawerAdapter.Item("🌲 传代树", "/test-zupu")
-            )),
-            DrawerAdapter.Group("🏛️ 谱头文化", listOf(
-                DrawerAdapter.Item("🗓️ 家族大事记", "/culture/events"),
-                DrawerAdapter.Item("✒️ 谱序", "/culture/articles"),
-                DrawerAdapter.Item("👤 名人传记", "/culture/bios")
-            )),
-            DrawerAdapter.Group("🏮 祠墓", listOf(
-                DrawerAdapter.Item("🛕 祠堂", "/hall"),
-                DrawerAdapter.Item("🏯 祠宇志", "/shrines"),
-                DrawerAdapter.Item("🪦 茔墓志", "/graves")
-            )),
-            DrawerAdapter.Group("更多", listOf(
-                DrawerAdapter.Item("📜 字辈派语", "/generation"),
-                DrawerAdapter.Item("💍 配偶资料", "/spouses-list"),
-                DrawerAdapter.Item("📚 家族知识库", "/knowledge"),
-                *(if (isAdminRole()) arrayOf(
-                    DrawerAdapter.Item("💰 收支公示", "/accounts"),
-                    DrawerAdapter.Item("🪦 功德碑", "/merit")
-                ) else emptyArray())
-            )),
-            DrawerAdapter.Group("⚙️ 系统设置", if (isAdminRole()) listOf(
-                DrawerAdapter.Item("🏷️ 家族设置", "/settings"),
-                DrawerAdapter.Item("🩺 数据体检", "/data-check"),
-                DrawerAdapter.Item("💾 备份管理", "/backup"),
-                DrawerAdapter.Item("⬆️ 版本更新", "/update"),
-                DrawerAdapter.Item("📖 使用说明", "/usage-guide")
-            ) else listOf(
-                DrawerAdapter.Item("📖 使用说明", "/usage-guide")
-            )),
-            // 顶层菜单项：没有子项，点标题直接打开 APP 设置
-            DrawerAdapter.Group("📱 APP 设置", emptyList())
-        )
-        val adapter = DrawerAdapter(this, groups)
-        b.nav.setAdapter(adapter)
-        if (adapter.groupCount > 0) b.nav.expandGroup(0)   // 默认展开第一个分组「常用」
-        b.nav.setOnGroupClickListener { _, _, groupPos, _ ->
-            if (adapter.getChildrenCount(groupPos) == 0) {
-                b.drawer.closeDrawers()
-                startActivity(android.content.Intent(this, AppSettingsActivity::class.java))
-                true
-            } else false
-        }
-        b.nav.setOnChildClickListener { _, _, g, c, _ ->
-            b.drawer.closeDrawers()
-            val item = adapter.getChild(g, c) as DrawerAdapter.Item
-            if (item.tag == "appsettings") {
-                startActivity(android.content.Intent(this, AppSettingsActivity::class.java))
-            } else if (item.tag == "appupdate") {
-                AppUpdate.check { info, err ->
-                    runOnUiThread {
-                        if (info != null) AppUpdate.prompt(this, info)
-                        else toast("检查更新失败：" + (err ?: "清单为空"))
-                    }
-                }
-            } else item.route?.let { navigate(it) }
-            true
-        }
+    /** 当前是否已登录（被控模式没有 token，但身份由电脑带过来，算已登录） */
+    private fun isLoggedIn(): Boolean = Prefs.token(this).isNotBlank() || Prefs.remoteOn(this)
+
+    /** 拉菜单用的服务器地址：普通模式=填的服务器；被控模式=电脑地址 */
+    private fun menuBase(): String {
+        val addr = Prefs.address(this)
+        if (addr.isNotBlank()) return addr
+        if (!Prefs.remoteOn(this)) return ""
+        val ep = parseHostPort(Prefs.remoteHost(this))
+        return if (ep.first.isBlank()) "" else "http://${ep.first}:${ep.second}"
     }
 
-    /** 原生菜单 → 网页路由（与网页侧边栏一一对应） */
-    private val routes = mapOf(
-        R.id.nav_members to "/members",
-        R.id.nav_branches to "/branches",
-        R.id.nav_dashboard to "/dashboard",
-        R.id.nav_birthday to "/birthday",
-        R.id.nav_deathday to "/deathday",
-        R.id.nav_traditions to "/traditions",
-        R.id.nav_heatmap to "/heatmap",
-        R.id.nav_migrations to "/migrations",
-        R.id.nav_contacts to "/contacts",
-        R.id.nav_tree to "/tree",
-        R.id.nav_texttree to "/texttree",
-        R.id.nav_sutree to "/sutree",
-        R.id.nav_susi to "/susi",
-        R.id.nav_suzhu to "/suzhu",
-        R.id.nav_gentree to "/gentree",
-        R.id.nav_dieji to "/demo-dieji",
-        R.id.nav_dieji_land to "/demo-dieji-land",
-        R.id.nav_cover to "/cover-design",
-        R.id.nav_chuandai to "/test-zupu",
-        R.id.nav_events to "/culture/events",
-        R.id.nav_articles to "/culture/articles",
-        R.id.nav_bios to "/culture/bios",
-        R.id.nav_hall to "/hall",
-        R.id.nav_shrines to "/shrines",
-        R.id.nav_graves to "/graves",
-        R.id.nav_generation to "/generation",
-        R.id.nav_spouses to "/spouses-list",
-        R.id.nav_knowledge to "/knowledge",
-        R.id.nav_accounts to "/accounts",
-        R.id.nav_merit to "/merit",
-        R.id.nav_settings to "/settings",
-        R.id.nav_datacheck to "/data-check",
-        R.id.nav_backup to "/backup",
-        R.id.nav_update to "/update",
-        R.id.nav_guide to "/usage-guide"
-    )
+    /**
+     * 抽屉：
+     * 1) 先用内置静态菜单（res/menu/drawer_menu.xml）立刻上图，不等待网络；
+     * 2) 再后台请求 {serverBase}/api/menu，拿到 sections 就整体替换；
+     * 3) 接口超时/失败 / menu==null → 保持静态菜单（旧服务器也能用），全程不弹窗、不卡首屏。
+     */
+    private fun setupDrawer() {
+        // 分组标题的点击交给 ExpandableListView 自己展开/收起；只有「没有子项的单条」才在这里处理
+        b.nav.setOnGroupClickListener { _, _, groupPos, _ ->
+            val adapter = b.nav.expandableListAdapter as? DrawerAdapter
+                ?: return@setOnGroupClickListener false
+            if (adapter.getChildrenCount(groupPos) > 0) return@setOnGroupClickListener false
+            b.drawer.closeDrawers()
+            val g = adapter.getGroup(groupPos)
+            when {
+                g.tag == DrawerItem.TAG_APP_SETTINGS ->
+                    startActivity(Intent(this, AppSettingsActivity::class.java))
+                g.route != null -> navigate(g.route)
+            }
+            true
+        }
+        b.nav.setOnChildClickListener { _, _, g, c, _ ->
+            val adapter = b.nav.expandableListAdapter as? DrawerAdapter
+                ?: return@setOnChildClickListener false
+            b.drawer.closeDrawers()
+            val item = adapter.getChild(g, c)
+            when (item.tag) {
+                DrawerItem.TAG_APP_SETTINGS ->
+                    startActivity(Intent(this, AppSettingsActivity::class.java))
+                else -> item.route?.let { navigate(it) }
+            }
+            true
+        }
 
-    /** 切到网页的某个路由：网页是 history 模式，必须走 /路径 而不是 #/路径 */
+        // 首屏先用静态回落菜单；请求在后台跑（最多 4 秒），失败就一直是它
+        showDrawer(MenuConfig.visible(DrawerAdapter.fromXml(this), isLoggedIn(), isAdminRole()))
+        loadServerMenu()
+    }
+
+    /** 把一套菜单挂到抽屉上，最后追加固定的「⚙️ App 设置」 */
+    private fun showDrawer(groups: List<DrawerGroup>) {
+        val adapter = DrawerAdapter(this, groups + MenuConfig.appSettingsEntry())
+        b.nav.setAdapter(adapter)
+        // 默认展开第一个分组（「常用」；服务器菜单的第一项可能是单条，那就没有可展开的子项）
+        if (adapter.groupCount > 0 && adapter.getChildrenCount(0) > 0) b.nav.expandGroup(0)
+    }
+
+    /** 后台拉服务器菜单文件；拿不到（超时/旧服务器/menu==null）→ 保留静态菜单 */
+    private fun loadServerMenu() {
+        val base = menuBase()
+        if (base.isEmpty()) return
+        val token = Prefs.token(this)
+        val loggedIn = isLoggedIn()
+        val chief = isAdminRole()
+        Thread {
+            val sections = MenuConfig.fetch(base, token) ?: return@Thread
+            val groups = MenuConfig.visible(sections, loggedIn, chief)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                // 文件里有的项全被权限过滤时按文件执行（抽屉里至少还有固定的「App 设置」）；
+                // 只有接口失败 / menu==null 才回落静态菜单
+                showDrawer(groups)
+            }
+        }.start()
+    }
+
+    /** 打开网页的某个路由：数据项自带 route，不再按 R.id 查表 */
     private fun navigate(route: String) {
-        val base = Prefs.address(this)
-        // 知识库是 iframe + SSO Cookie：在 App 里改成「顶层直接打开」，
-        // 这样 Cookie 是一等公民，不会被 iframe 的三方 Cookie 策略拦掉。
-        if (route.startsWith("/knowledge")) {
-            val t = java.net.URLEncoder.encode(Prefs.token(this), "UTF-8")
-            b.webView.loadUrl("$base/knowledge/?token=$t")
+        val r = route.trim()
+        if (r.isEmpty()) return
+        // 服务器菜单里若写了绝对地址，直接打开
+        if (r.startsWith("http://") || r.startsWith("https://")) {
+            b.webView.loadUrl(r)
+            return
+        }
+        val path = if (r.startsWith("/")) r else "/$r"
+        val base = Prefs.address(this).ifBlank { menuBase() }
+        // 知识库：顶层打开 + 带「当前有效」的族谱 token 做 SSO（详见 openKnowledge）
+        if (path.startsWith("/knowledge")) {
+            openKnowledge(base)
             return
         }
         // 首选：网页若暴露了 router（后续版本），直接 push，不重载
+        val jsRoute = path.replace("\\", "\\\\").replace("'", "\\'")
         val js = """
             (function(){try{
               if(window.__zupuRouter){window.__zupuRouter.push('ROUTE');return 'ok'}
               return 'no'
             }catch(e){return 'no'}})()
-        """.trimIndent().replace("ROUTE", route)
-        b.webView.evaluateJavascript(js) { r ->
-            if (!(r ?: "").contains("ok")) {
+        """.trimIndent().replace("ROUTE", jsRoute)
+        b.webView.evaluateJavascript(js) { res ->
+            if (!(res ?: "").contains("ok")) {
                 // 兜底：history 模式直接加载完整 URL
-                b.webView.loadUrl(base + route)
+                b.webView.loadUrl(base + path)
+            }
+        }
+    }
+
+    // ===== 家族知识库（SSO）=====
+    //
+    // 链路：App → {base}/knowledge/?token=<族谱 users.token> → 族谱反代（kbproxy.go:151-173）校 users.token
+    //      → 命中后注入短时 JWT（X-KB-Auth）并落 kb_token Cookie（Path=/knowledge）→ 知识库前端据此认人。
+    //
+    // 这一环反复出问题，根因有四个，本版一次兜住：
+    // 1) token 有两份（Prefs.token / localStorage.token），谁新谁旧不固定；
+    // 2) 族谱「一人一 token」：任何一次登录都 UPDATE users.token，PC 登录就把手机顶掉，旧 token 立刻作废；
+    // 3) 知识库未认证**不一定回 401**：反代判定失败才是 401 JSON；而 mode=local（透明反代 / 知识库独立账号）时
+    //    主文档是 200 + 它自己的登录页 —— 1.0.5.1127.2 只认 401，这种页面就被静默放过去了；
+    // 4) 更隐蔽：mode=local 时把族谱 token 拼成 ?token= 传进去，知识库前端会把它当自己的 kb_token 存进
+    //    localStorage（knowledge/frontend/src/api.js 的 initToken 里 ?token= 优先），
+    //    于是用户手动登录好的知识库会话被覆盖成无效 token —— 下次打开又回登录页。
+    //
+    // 本版策略：
+    // a) 打开前先用只读接口 GET /api/auth/check 逐个校验候选 token（服务端只做 SELECT，不会顶掉当前登录），
+    //    只拿真正有效的那份拼 ?token=；全部无效 → 明确提示 + 回原生登录，绝不把知识库登录页甩给用户；
+    // b) 再用 GET /api/kb/status 看实例模式：mode=local（独立账号）→ **不带 token** 打开 + 说明这是实例配置问题；
+    // c) 打开后探测页面：出现知识库登录表单（.kb-login / input[type=password]）→ 按认证失败处理。
+
+    /** 本次打开知识库的上下文：地址 / 已校验过的 token / 是否族谱 SSO / 知识库自报模式 */
+    private data class KbPlan(
+        val base: String,
+        val token: String,
+        val sso: Boolean,     // true=族谱反代注入身份；false=知识库独立账号
+        val kbMode: String    // 知识库自报：integrated / standalone / 空
+    )
+
+    private var kbPlan: KbPlan? = null
+    private var kbBusy = false            // 正在校验/探测，防连点
+    private var kbReloads = 0             // 主文档 401 后最多再校验重开一次
+    private var kbLoginHandled = false    // 同一页面只处理一次「知识库登录页」
+    private var kbStandaloneNoticed = false
+    private var kbWatchGen = 0            // 页面探测代数：换页即作废上一轮
+
+    /** Activity 还活着吗：后台线程回来时先问一句，别对已结束的页面弹窗 */
+    private fun alive(): Boolean = this::b.isInitialized && !isFinishing && !isDestroyed
+
+    /** 打开知识库：先校验 token 与实例模式，再决定怎么加载（不再拿空/过期 token 硬开） */
+    private fun openKnowledge(baseArg: String? = null) {
+        if (kbBusy) return
+        val base = (baseArg ?: Prefs.address(this).ifBlank { menuBase() }).trim().trimEnd('/')
+        if (base.isBlank()) { toast("还没填服务器地址"); return }
+        kbBusy = true
+        readWebToken { web ->
+            // 网页登录过 → localStorage 那份最新；原生登录过 → Prefs 那份最新。不猜，两份都校验。
+            pickValidToken(base, listOf(web, Prefs.token(this))) { tok ->
+                kbBusy = false
+                if (!alive()) return@pickValidToken
+                if (tok.isBlank()) {
+                    Log.w(TAG_KB, "知识库：候选 token 全部失效，回原生登录")
+                    toast("登录已失效（可能在其他设备登录过），请重新登录")
+                    backToLogin()
+                } else {
+                    prepareKnowledge(base, tok)
+                }
+            }
+        }
+    }
+
+    /** 后台按顺序校验候选 token，回调第一个有效的；都无效给空串（UNKNOWN 当作「校验不了，先按它试」） */
+    private fun pickValidToken(base: String, candidates: List<String>, cb: (String) -> Unit) {
+        Thread {
+            var valid = ""
+            var unknown = ""
+            for (t in candidates.filter { it.isNotBlank() }.distinct()) {
+                when (Net.verifyToken(base, t)) {
+                    Net.TokenState.VALID -> { valid = t; break }
+                    Net.TokenState.UNKNOWN -> if (unknown.isEmpty()) unknown = t
+                    Net.TokenState.INVALID -> {}
+                }
+            }
+            val picked = valid.ifEmpty { unknown }
+            runOnUiThread { cb(picked) }
+        }.start()
+    }
+
+    /** token 已校验通过：确认实例知识库模式，再决定怎么加载 */
+    private fun prepareKnowledge(base: String, token: String) {
+        // 网页那份可能才是最新的：写回 Prefs，别让「/api/branches」等原生请求继续拿旧 token
+        if (token != Prefs.token(this)) Prefs.setToken(this, token)
+        kbBusy = true
+        Thread {
+            val st = Net.kbStatus(base, token)
+            runOnUiThread {
+                kbBusy = false
+                if (!alive()) return@runOnUiThread
+                if (st != null && !st.enabled) {
+                    toast("这台服务器没有启用「家族知识库」")
+                    return@runOnUiThread
+                }
+                if (st != null && !st.online) {
+                    toast("知识库服务器不在线，请稍后再试")
+                    return@runOnUiThread
+                }
+                val sso = st?.sso ?: true   // 拿不到状态（老服务器 / 无 kb 权限）按 SSO 老行为处理
+                kbReloads = 0
+                kbPlan = KbPlan(base, token, sso, st?.kbMode.orEmpty())
+                if (sso) loadKnowledge(base, token)
+                else noticeKbStandalone(base, st?.kbMode.orEmpty())
+            }
+        }.start()
+    }
+
+    /**
+     * 实例是「知识库独立账号」（族谱反代透明转发，不注入身份）：
+     * 不能把族谱 token 塞给它（会覆盖知识库自己的 kb_token），只说明清楚再打开它自己的登录页。
+     * 这是服务器配置问题，App 不硬绕。
+     */
+    private fun noticeKbStandalone(base: String, kbMode: String) {
+        if (!alive()) return
+        val openIt = {
+            val p = kbPlan
+            if (p != null) loadKnowledge(p.base, "")   // 不带 token：独立账号的知识库用自带账号
+        }
+        if (kbStandaloneNoticed) { openIt(); return }
+        kbStandaloneNoticed = true
+        AlertDialog.Builder(this)
+            .setTitle("知识库是独立账号")
+            .setMessage(
+                "这台服务器的知识库没有启用族谱单点登录（/api/kb/status 返回 mode=local" +
+                    (if (kbMode.isNotBlank()) "，知识库自报 mode=$kbMode" else "") +
+                    "），族谱登录不会自动带到知识库，需要单独用知识库账号登录。\n\n" +
+                    "若这是你自己的服务器：知识库容器设 KB_LOGIN_MODE=integrated；族谱容器设 " +
+                    "FAMILY_TREE_KB_URL、FAMILY_TREE_KB_SSO_SECRET（与知识库 KB_SSO_SECRET 一致）、" +
+                    "FAMILY_TREE_KB_LOGIN_MODE=zupu，让 GET /api/kb/status 返回 mode=zupu 即可免二次登录。"
+            )
+            .setPositiveButton("打开知识库登录页") { _, _ -> openIt() }
+            .setNegativeButton("返回", null)
+            .show()
+    }
+
+    /** 族谱 token 有效、知识库却仍要登录：说明服务器 SSO 没生效，给出明确原因，不硬绕 */
+    private fun showKbSsoBroken(plan: KbPlan) {
+        if (!alive()) return
+        AlertDialog.Builder(this)
+            .setTitle("知识库没认到族谱登录")
+            .setMessage(
+                "族谱登录是有效的，但知识库还是显示了它自己的登录页，说明这台服务器没有把族谱身份传给知识库" +
+                    "（反代未注入，或两边 SSO 密钥不一致）。\n\n" +
+                    "服务器：" + plan.base + "\n" +
+                    "知识库模式：" + plan.kbMode.ifBlank { "未知" } + "\n\n" +
+                    "请在服务器上确认 FAMILY_TREE_KB_LOGIN_MODE=zupu（或 auto）、" +
+                    "FAMILY_TREE_KB_SSO_SECRET 与知识库 KB_SSO_SECRET 一致，" +
+                    "并让 GET /api/kb/status 返回 mode=zupu。\n\n" +
+                    "现在可以留在此页用知识库账号登录，或回族谱。"
+            )
+            .setPositiveButton("留在此页登录") { _, _ -> }
+            .setNegativeButton("回族谱") { _, _ ->
+                b.webView.loadUrl(Prefs.address(this).ifBlank { plan.base })
+            }
+            .show()
+    }
+
+    /** 读 WebView 里网页端自己用的 token（网页登录就写在这里；取不到给空串） */
+    private fun readWebToken(cb: (String) -> Unit) {
+        if (!this::b.isInitialized) { cb(""); return }
+        runCatching {
+            b.webView.evaluateJavascript(
+                "(function(){try{return localStorage.getItem('token')||''}catch(e){return ''}})()"
+            ) { raw -> cb((raw ?: "").trim().trim('"').trim()) }
+        }.onFailure { cb("") }
+    }
+
+    /**
+     * 顶层加载知识库。
+     * 路径必须是 `{base}/knowledge/`（带末尾斜杠、不是 index.html）：
+     * 知识库前端用 document.baseURI 算自己的接口前缀（`…/knowledge/api/kb`）；
+     * 换成 /knowledge/index.html 会算成 `/knowledge/index.html/api/kb`，
+     * 反代把 /knowledge 剥掉后变成 /index.html/api/kb → 拿回来的是 index.html 而不是 JSON，
+     * 知识库照样落回未登录界面。
+     *
+     * token 为空 = 独立账号模式：此时**绝不能**把族谱 token 拼上去（知识库会把它当自己的 kb_token 存下来）。
+     */
+    private fun loadKnowledge(base: String, token: String) {
+        kbLoginHandled = false
+        val path = "$base/knowledge/"
+        val url = if (token.isBlank()) path
+        else path + "?token=" + java.net.URLEncoder.encode(token, "UTF-8")
+        Log.i(TAG_KB, "打开知识库：" + path + if (token.isBlank()) "（不带 token）" else "（带族谱 token）")
+        b.webView.loadUrl(url)
+    }
+
+    /** 清掉 /knowledge 下旧的 kb_token Cookie（只在 SSO 模式用；独立账号下那是用户自己的会话，别动） */
+    private fun clearKbCookie(base: String) {
+        runCatching {
+            android.webkit.CookieManager.getInstance()
+                .setCookie("$base/knowledge/", "kb_token=; Path=/knowledge; Max-Age=0")
+        }
+    }
+
+    /**
+     * 页面加载完后探测「知识库是不是在要登录」。
+     * 只看 DOM：知识库是 hash 路由（`/knowledge/#/`），URL 里没有 /login，靠 URL 判断不出来。
+     *   .kb-login / input[type=password] → 登录页
+     *   .kb-actions / .kb-avatar（App.vue 里 v-if="me"）→ 已登录
+     * 最多探 8 次（约 6 秒）：SPA 挂载 + /api/kb/me 往返需要一点时间。
+     */
+    private fun watchKnowledgePage() {
+        val gen = ++kbWatchGen
+        kbLoginHandled = false
+        probeKnowledgePage(gen, 0)
+    }
+
+    private fun probeKnowledgePage(gen: Int, attempt: Int) {
+        if (gen != kbWatchGen || attempt > 8) return
+        ui.postDelayed({
+            if (gen != kbWatchGen || isFinishing || !this::b.isInitialized) return@postDelayed
+            runCatching {
+                b.webView.evaluateJavascript(KB_PAGE_PROBE) { raw ->
+                    if (gen != kbWatchGen) return@evaluateJavascript
+                    when ((raw ?: "").trim('"')) {
+                        "login" -> onKnowledgeLoginPage()
+                        "ok" -> {}
+                        else -> probeKnowledgePage(gen, attempt + 1)
+                    }
+                }
+            }.onFailure { probeKnowledgePage(gen, attempt + 1) }
+        }, if (attempt == 0) 400L else 800L)
+    }
+
+    /** 知识库页面出现了它自己的登录表单 */
+    private fun onKnowledgeLoginPage() {
+        if (kbLoginHandled) return
+        kbLoginHandled = true
+        val plan = kbPlan ?: return
+        // 独立账号：这是它本该有的页面（打开前已经提示过），不拦
+        if (!plan.sso) return
+        // SSO 模式却要登录：先看 token 是不是刚被别处登录顶掉（校验只读，不会二次顶号）
+        Thread {
+            val ts = Net.verifyToken(plan.base, plan.token)
+            runOnUiThread {
+                if (!alive()) return@runOnUiThread
+                if (ts == Net.TokenState.INVALID) {
+                    Log.w(TAG_KB, "知识库登录页 + token 已失效 → 回原生登录")
+                    toast("登录已失效（可能在其他设备登录过），请重新登录")
+                    backToLogin()
+                } else {
+                    Log.w(TAG_KB, "知识库登录页 + token 仍有效 → 服务器 SSO 未生效（kbMode=${plan.kbMode}）")
+                    showKbSsoBroken(plan)
+                }
+            }
+        }.start()
+    }
+
+    /**
+     * 知识库主文档 401 = 族谱反代判定 token 无效（被顶号 / 过期）。
+     * 先清旧 Cookie，再重新校验候选 token：有新的有效 token 就换它重开一次，否则提示回登录。
+     */
+    private fun onKnowledge401() {
+        val plan = kbPlan ?: return
+        Log.w(TAG_KB, "知识库主文档 401（token 失效）")
+        if (Prefs.remoteOn(this)) { reloadRemoteEntry(); return }
+        // 独立账号模式的 401 来自知识库自己的接口 / 会话，不抢用户的操作
+        if (!plan.sso) return
+        clearKbCookie(plan.base)
+        if (kbReloads >= 1) {
+            toast("登录已失效，请重新登录")
+            backToLogin()
+            return
+        }
+        kbReloads++
+        readWebToken { web ->
+            pickValidToken(plan.base, listOf(web, Prefs.token(this))) { tok ->
+                if (!alive()) return@pickValidToken
+                if (tok.isBlank()) {
+                    toast("登录已失效，请重新登录")
+                    backToLogin()
+                } else {
+                    if (tok != Prefs.token(this)) Prefs.setToken(this, tok)
+                    kbPlan = plan.copy(token = tok)
+                    loadKnowledge(plan.base, tok)
+                }
             }
         }
     }
@@ -334,6 +591,8 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
             view?.let { injectSyncScript(it) }
                 super.onPageFinished(view, url)
+                // 知识库页面：探一下是不是它自己的登录页（200 也可能是登录页，见 openKnowledge 注释）
+                if (url != null && url.contains("/knowledge")) watchKnowledgePage()
                 if (!injected && token.isNotBlank()) {
                     injected = true
                     // 每个账号只弹一次「赞助作者」：没看过→清标记让它弹；看过→种标记压掉
@@ -386,6 +645,24 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 syncBranchLabel()
+            }
+
+            /**
+             * 知识库主文档 401 = 反代判定 token 失效（它只认 users.token，见 kbproxy.go）。
+             * 交给 onKnowledge401 重新校验候选 token 再重开一次，仍不行就回原生登录。
+             * 只处理主文档，子资源（assets / api）的 401 交给页面自己。
+             */
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame != true) return
+                if (errorResponse?.statusCode != 401) return
+                val u = request.url?.toString() ?: return
+                if (!u.contains("/knowledge")) return
+                view?.postDelayed({ onKnowledge401() }, 200)
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {

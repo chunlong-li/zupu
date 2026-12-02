@@ -1,0 +1,287 @@
+{
+  "version": 1,
+  "sections": [
+    {
+      "key": "dashboard",
+      "title": "📊 数据看板",
+      "perm": "any",
+      "items": [
+        {
+          "key": "dashboard",
+          "title": "📈 数据看板",
+          "route": "/dashboard",
+          "perm": "any"
+        },
+        {
+          "key": "birthday",
+          "title": "🎂 生日",
+          "route": "/birthday",
+          "perm": "login"
+        },
+        {
+          "key": "deathday",
+          "title": "🕯️ 祭日",
+          "route": "/deathday",
+          "perm": "login"
+        },
+        {
+          "key": "traditions",
+          "title": "🎏 传统日程",
+          "route": "/traditions",
+          "perm": "login"
+        },
+        {
+          "key": "heatmap",
+          "title": "🗺️ 热力分布",
+          "route": "/heatmap",
+          "perm": "login"
+        },
+        {
+          "key": "migrations",
+          "title": "🚶 迁徙记录",
+          "route": "/migrations",
+          "perm": "login"
+        },
+        {
+          "key": "contacts",
+          "title": "📇 通讯录",
+          "route": "/contacts",
+          "perm": "login"
+        }
+      ]
+    },
+    {
+      "key": "viz",
+      "title": "🌳 世系可视化",
+      "perm": "login",
+      "items": [
+        {
+          "key": "tree",
+          "title": "🏯 宝塔式",
+          "route": "/tree",
+          "perm": "login"
+        },
+        {
+          "key": "texttree",
+          "title": "📜 纯文字连线",
+          "route": "/texttree",
+          "perm": "login"
+        },
+        {
+          "key": "sutree",
+          "title": "🎐 苏式垂吊图",
+          "route": "/sutree",
+          "perm": "login"
+        },
+        {
+          "key": "susi",
+          "title": "🕸️ 苏式垂丝图",
+          "route": "/susi",
+          "perm": "login"
+        },
+        {
+          "key": "suzhu",
+          "title": "📿 苏氏垂珠体",
+          "route": "/suzhu",
+          "perm": "login"
+        },
+        {
+          "key": "gentree",
+          "title": "🪜 世代分层图",
+          "route": "/gentree",
+          "perm": "login"
+        },
+        {
+          "key": "dieji",
+          "title": "📃 竖排牒记式",
+          "route": "/demo-dieji",
+          "perm": "login"
+        },
+        {
+          "key": "dieji-land",
+          "title": "📄 横版牒记式",
+          "route": "/demo-dieji-land",
+          "perm": "login"
+        },
+        {
+          "key": "cover",
+          "title": "📕 谱书封面",
+          "route": "/cover-design",
+          "perm": "login"
+        },
+        {
+          "key": "chuandai",
+          "title": "🌲 传代树",
+          "route": "/test-zupu",
+          "perm": "login"
+        }
+      ]
+    },
+    {
+      "key": "members",
+      "title": "👥 成员管理",
+      "route": "/members",
+      "perm": "login"
+    },
+    {
+      "key": "branches",
+      "title": "🏡 房支管理",
+      "route": "/branches",
+      "perm": "login"
+    },
+    {
+      "key": "media",
+      "title": "🖼️ 家族多媒体",
+      "route": "/media",
+      "perm": "login"
+    },
+    {
+      "key": "spouses-list",
+      "title": "💍 配偶资料",
+      "route": "/spouses-list",
+      "perm": "login"
+    },
+    {
+      "key": "generation",
+      "title": "📜 字辈派语",
+      "route": "/generation",
+      "perm": "login"
+    },
+    {
+      "key": "culture",
+      "title": "🏛️ 谱头文化",
+      "perm": "login",
+      "items": [
+        {
+          "key": "events",
+          "title": "🗓️ 家族大事记",
+          "route": "/culture/events",
+          "perm": "login"
+        },
+        {
+          "key": "articles",
+          "title": "✒️ 谱序",
+          "route": "/culture/articles",
+          "perm": "login"
+        },
+        {
+          "key": "bios",
+          "title": "👤 名人传记",
+          "route": "/culture/bios",
+          "perm": "login"
+        }
+      ]
+    },
+    {
+      "key": "cimu",
+      "title": "🏮 祠墓",
+      "perm": "login",
+      "items": [
+        {
+          "key": "hall",
+          "title": "🛕 祠堂",
+          "route": "/hall",
+          "perm": "login"
+        },
+        {
+          "key": "shrines",
+          "title": "🏯 祠宇志",
+          "route": "/shrines",
+          "perm": "login"
+        },
+        {
+          "key": "graves",
+          "title": "🪦 茔墓志",
+          "route": "/graves",
+          "perm": "login"
+        }
+      ]
+    },
+    {
+      "key": "knowledge",
+      "title": "📚 家族知识库",
+      "route": "/knowledge",
+      "perm": "knowledge"
+    },
+    {
+      "key": "accounts",
+      "title": "💰 收支公示",
+      "route": "/accounts",
+      "perm": "accounts",
+      "badge": "accounts"
+    },
+    {
+      "key": "merit",
+      "title": "🪦 功德碑",
+      "route": "/merit",
+      "perm": "accounts"
+    },
+    {
+      "key": "ai-assistant",
+      "title": "🤖 修谱助手",
+      "route": "/ai-assistant",
+      "perm": "chief"
+    },
+    {
+      "key": "review",
+      "title": "✅ 审核中心",
+      "route": "/review",
+      "perm": "chief"
+    },
+    {
+      "key": "settings",
+      "title": "⚙️ 系统设置",
+      "perm": "chief",
+      "items": [
+        {
+          "key": "settings-home",
+          "title": "🏷️ 家族设置",
+          "route": "/settings",
+          "perm": "chief"
+        },
+        {
+          "key": "data-check",
+          "title": "🩺 数据体检",
+          "route": "/data-check",
+          "perm": "chief"
+        },
+        {
+          "key": "backup",
+          "title": "💾 备份管理",
+          "route": "/backup",
+          "perm": "chief"
+        },
+        {
+          "key": "update",
+          "title": "⬆️ 版本更新",
+          "route": "/update",
+          "perm": "chief"
+        },
+        {
+          "key": "server-settings",
+          "title": "🖥️ 服务器设置",
+          "route": "/server-settings",
+          "perm": "chief"
+        },
+        {
+          "key": "map-offline",
+          "title": "🗺️ 离线地图",
+          "route": "/map-offline",
+          "perm": "chief"
+        },
+        {
+          "key": "usage-guide",
+          "title": "📖 使用说明",
+          "route": "/usage-guide",
+          "perm": "chief"
+        },
+        {
+          "key": "about",
+          "title": "ℹ️ 关于我们",
+          "route": "/about",
+          "perm": "chief"
+        }
+      ]
+    }
+  ]
+}

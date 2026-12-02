@@ -121,10 +121,12 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 		api.GET("/members/stats", memberPublic.Stats)
 
 		// 公开的家族设置读取接口（无需登录）
-		settingsPublic := &handler.SettingsHandler{DB: db}
+		settingsPublic := &handler.SettingsHandler{DB: db, DataDir: cfg.DataDir, WebDir: cfg.WebDir}
 		api.GET("/settings/family-name", settingsPublic.GetFamilyName)
 		api.GET("/settings/family-surname", settingsPublic.GetFamilySurname)
 		api.GET("/settings/version", settingsPublic.GetVersion)
+		api.GET("/settings/book-order", settingsPublic.GetBookOrder)
+		api.GET("/menu", settingsPublic.GetMenu)
 		api.GET("/settings/role-aliases", settingsPublic.GetRoleAliases)
 
 		// 授权接口（公开：查询状态和实例ID；激活需登录）
@@ -400,6 +402,7 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			// 系统设置（修改：理事长及以上）
 			settings := &handler.SettingsHandler{DB: db}
 			authGroup.PUT("/settings/family-name", handler.RequirePriv("system_settings"), settings.UpdateFamilyName)
+			authGroup.PUT("/settings/book-order", handler.RequirePriv("system_settings"), settings.UpdateBookOrder)
 			authGroup.PUT("/settings/family-surname", handler.RequirePriv("system_settings"), settings.UpdateFamilySurname)
 			authGroup.PUT("/settings/role-aliases", handler.RequirePriv("system_settings"), settings.UpdateRoleAliases)
 			// 隐私与权限矩阵（读取/修改：理事长及以上）

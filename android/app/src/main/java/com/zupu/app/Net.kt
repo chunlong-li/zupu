@@ -56,6 +56,85 @@ object Net {
         }
     }
 
+    // ===== 知识库 SSO 前置校验（只读，不会动 users.token）=====
+
+    /** token 校验结果：INVALID 一定是失效；UNKNOWN 是「校验不了」（旧服务器没有接口 / 网络异常） */
+    enum class TokenState { VALID, INVALID, UNKNOWN }
+
+    /** 校验/探测用的短超时客户端：别让打开知识库卡在网络上 */
+    private val probeClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .build()
+
+    /**
+     * 只读校验族谱 token：`GET /api/auth/check`（带 Authorization: Bearer）。
+     *
+     * 服务端 AuthMiddleware 只做 `SELECT ... FROM users WHERE token = ?`，**不会刷新/覆盖** users.token，
+     * 所以可以放心先验证再打开知识库，不会把族谱自己的登录顶掉。
+     * VALID=200 且带 user；INVALID=401/403（被顶号 / 过期）；UNKNOWN=接口 404 或网络异常（老服务器）。
+     */
+    fun verifyToken(baseUrl: String, token: String): TokenState {
+        if (token.isBlank() || baseUrl.isBlank()) return TokenState.INVALID
+        return try {
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/auth/check")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            probeClient.newCall(req).execute().use { r ->
+                val text = r.body?.string().orEmpty()
+                when {
+                    r.code == 200 && text.contains("\"user\"") -> TokenState.VALID
+                    r.code == 401 || r.code == 403 -> TokenState.INVALID
+                    else -> TokenState.UNKNOWN
+                }
+            }
+        } catch (e: Exception) {
+            TokenState.UNKNOWN
+        }
+    }
+
+    /**
+     * 知识库状态：`GET /api/kb/status`（需要登录，只读）。
+     * 族谱侧 `mode=zupu` 表示反代会把族谱身份注入知识库（SSO）；`mode=local` 表示透明反代，
+     * 知识库用它自己的账号（这种实例「族谱登录后免登录」做不到，只能改服务器配置）。
+     */
+    data class KbStatus(
+        val enabled: Boolean,
+        val online: Boolean,
+        val sso: Boolean,     // true=族谱 SSO；false=知识库独立账号
+        val mode: String,     // 族谱侧判定：zupu / local
+        val kbMode: String    // 知识库自报：integrated / standalone / 空
+    )
+
+    fun kbStatus(baseUrl: String, token: String): KbStatus? {
+        if (token.isBlank() || baseUrl.isBlank()) return null
+        return try {
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/kb/status")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            probeClient.newCall(req).execute().use { r ->
+                val text = r.body?.string().orEmpty()
+                if (!r.isSuccessful) return null
+                val o = JSONObject(text)
+                val info = o.optJSONObject("info")
+                val mode = o.optString("mode", "")
+                KbStatus(
+                    enabled = o.optBoolean("enabled", false),
+                    online = o.optBoolean("online", false),
+                    sso = mode != "local",
+                    mode = mode,
+                    kbMode = info?.optString("mode", "") ?: ""
+                )
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun probe(host: String, port: Int): String? = try {
         val req = Request.Builder().url("http://$host:$port/health").get().build()
         fastClient.newCall(req).execute().use { r ->

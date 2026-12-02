@@ -2,13 +2,14 @@
   <div class="chuizhu" ref="rootRef" :class="{ 'bind-on': bind }">
     <div class="toolbar">
       <span class="serif title">蘇氏垂珠體</span>
-      <span class="lbl">修次</span>
-      <el-select v-model="xiuci" size="small" class="no-print" style="width:130px" filterable allow-create default-first-option @change="saveXiuci">
-        <el-option v-for="o in XIUCI_OPTS" :key="o" :label="o" :value="o" />
-      </el-select>
-      <el-input v-model="xiuci" size="small" class="no-print" style="width:110px" placeholder="自定义修次" @change="saveXiuci" />
+      <!-- 譜書自定義文案（修次／堂號／內封面標題）一律收進彈窗；
+           工具列只留這一個入口，綁定仍是原有的 v-model（xiuci / tanghao），預覽即時生效。 -->
+      <el-button size="small" class="no-print" @click="customOpen = true">✏️ 自定義</el-button>
 
-      <span class="hint">A3橫版 · 封面 → 內封 → 目錄 → 名人傳記 → 譜頭文化 → 五服圖 → 五世一圖（版心居中、行內由右至左）→ 行傳 → 牌記</span>
+            <span class="hint">世系圖</span>
+      <el-switch v-model="showWushi" size="small" class="no-print" />
+      <span class="hint">目錄排序</span>
+      <el-switch v-model="tocEditing" size="small" class="no-print" />
       <span class="hint">裝訂</span>
       <el-switch v-model="bind" size="small" />
       <span class="hint">邊距</span>
@@ -33,6 +34,53 @@
           正在全量渲染全書 {{ sheets.length }} 頁（已完成 {{ Math.min(renderCount, sheets.length) }} 頁），渲染完成並等待排版穩定後會自動調起打印。
         </p>
       </div>
+    </el-dialog>
+
+    <!-- 自定義（譜書文案）：從工具列收進來的輸入項。
+         v-model 仍直接綁原變數 → 彈窗開著時下方書頁就即時跟著變；關閉時把改動存回伺服器設定。
+         不參與打印：工具列整條被 @media print 隱藏，彈窗另帶 no-print + append-to-body。 -->
+    <el-dialog v-model="customOpen" title="✏️ 自定義" width="470px" class="no-print" append-to-body
+               :close-on-click-modal="true" @close="saveCustom">
+      <el-form label-width="100px" label-position="left" size="small">
+        <el-form-item label="修次">
+          <div style="display:flex; gap:8px">
+            <el-select v-model="xiuci" size="small" style="width:130px" filterable allow-create default-first-option @change="saveXiuci">
+              <el-option v-for="o in XIUCI_OPTS" :key="o" :label="o" :value="o" />
+            </el-select>
+            <el-input v-model="xiuci" size="small" style="width:120px" placeholder="自定義修次" @change="saveXiuci" />
+          </div>
+        </el-form-item>
+        <el-form-item label="堂號">
+          <el-input v-model="tanghao" placeholder="如「敦本堂」；留空 = 封面/內封不顯示堂號（牌記可單獨自定義）" />
+        </el-form-item>
+        <el-form-item label="內封面標題">
+          <!-- 多行輸入：回車照原樣斷行（保存/回顯保留 \n）；書名用固定字号，過長自動折行、不缩字号 -->
+          <el-input v-model="innerCoverTitle" type="textarea" :rows="2" resize="vertical"
+                    maxlength="60" show-word-limit
+                    :placeholder="'留空 = 用預設「' + coverTitle + '」'" />
+          <div class="cz-tip">只改「內封（書名頁）」的横排書名：可回車換行（原樣斷行），過長自動折行；留空即回到預設拼法（房支名＋支譜／姓氏＋氏家譜）。</div>
+        </el-form-item>
+
+        <div class="cz-sec">牌記（版權頁）</div>
+        <el-form-item label="牌記·堂號">
+          <el-input v-model="coloCustom.tanghao" :placeholder="coloPlaceholder.tanghao" maxlength="24" />
+        </el-form-item>
+        <el-form-item label="牌記·修次">
+          <el-input v-model="coloCustom.xiuci" :placeholder="coloPlaceholder.xiuci" maxlength="24" />
+        </el-form-item>
+        <el-form-item label="牌記·紀年">
+          <el-input v-model="coloCustom.year" :placeholder="coloPlaceholder.year" maxlength="24" />
+        </el-form-item>
+        <el-form-item label="牌記·藏板">
+          <el-input v-model="coloCustom.cang" :placeholder="coloPlaceholder.cang" maxlength="24" />
+        </el-form-item>
+        <div class="cz-tip" style="margin:-2px 0 2px 100px">
+          牌記四行都留空 = 用上面的預設（堂號／修次／歲次干支／X堂藏板）；算出空串的行不顯示，不會留空白行。
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button type="primary" @click="customOpen = false">完成</el-button>
+      </template>
     </el-dialog>
 
     <div class="scroll" ref="scrollRef" v-loading="loading">
@@ -95,15 +143,20 @@
         </div>
 
         <!-- 內封（書名頁）：封面之後、目錄之前。
-             傳統叫「內封/書名頁」：一頁只有竖排書名大字 + 雙線邊框 + 右下角「X堂藏板」。
+             傳統叫「內封/書名頁」：一頁只有書名大字 + 雙線邊框 + 右下角「X堂藏板」。
              取舍（三本谱书一致）：與封面、目錄同屬「卷首」，**不進 sheets 模型、不佔正文頁號**，
              也不列進目錄 —— 實物目錄（參考圖集 目录-01）只列到卷以下各節，內封屬書衣一部；
-             這樣做同時保證正文頁碼不因加頁而整體平移。 -->
+             這樣做同時保證正文頁碼不因加頁而整體平移。
+             書名：自定義「內封面標題」優先；留空（或只有空白）→ 回落到預設 coverTitle
+             （房支名＋支譜／姓氏＋氏家譜），不會出現空白內封。
+             2026-12-02 属主要求：垂珠体内封**整页文字全部横排**（書名居中偏上 + 下方左右落款/藏板），
+             其余两本谱书仍用默认竖排内封。横排三组文字各自按版心宽自适（4/8/12/16 字与超长页脚实测不溢出），
+             print 与屏幕同一套内联字号 → 页数不变（59 页）。 -->
         <div class="inner-sheet" v-if="sheets.length" data-page-no="inner">
           <div class="page inner-page" :style="{ zoom: zoomScale }">
             <div class="board"><div class="bin it-host">
-              <InnerTitlePage :title="coverTitle" :tanghao="tanghao" :year-label="'歲次' + ganZhi" :xiuci="xiuci"
-                              :unit="16" :page-h="1123" />
+              <InnerTitlePage :title="innerCoverTitleShown" :tanghao="tanghao" :year-label="'歲次' + ganZhi" :xiuci="xiuci"
+                              :unit="16" :page-h="1123" :page-w="1551" orientation="horizontal" />
             </div></div>
           </div>
         </div>
@@ -120,9 +173,14 @@
                   <div class="toc-title">目錄</div>
                   <div class="toc-list">
                     <div class="toc-row" v-for="(e, ei) in tocEntries" :key="'toc' + ei"
-                         :class="{ 'toc-clickable': e.pageNo != null }"
-                         :title="e.pageNo != null ? ('点击跳转到第 ' + e.pageNo + ' 页') : ''"
-                         @click="jumpToPage(e.pageNo)">
+                         :class="{ 'toc-clickable': !tocEditing && e.pageNo != null,
+                                   'toc-drag': tocEditing, 'toc-drag-over': dragOverUnit === e.unit && dragUnit !== e.unit }"
+                         :draggable="tocEditing"
+                         :title="tocEditing ? '按住拖动可调整章节顺序' : (e.pageNo != null ? ('点击跳转到第 ' + e.pageNo + ' 页') : '')"
+                         @dragstart="onTocDragStart(e)" @dragover.prevent="onTocDragOver(e)"
+                         @drop.prevent="onTocDrop(e, $event)" @dragend="onTocDragEnd"
+                         @click="tocEditing ? null : jumpToPage(e.pageNo)">
+                      <span v-if="tocEditing" class="toc-handle">⋮⋮</span>
                       <span class="toc-name">{{ e.name }}</span>
                       <span class="toc-note" v-if="e.note">（{{ e.note }}）</span>
                       <span class="toc-dots"></span>
@@ -145,8 +203,14 @@
           </div>
         </div>
 
-        <!-- 正式渲染：分頁後的版面（垂珠體頁 + 行傳頁，頁碼連續） -->
-        <div v-for="(sh, si) in sheets" :key="'s' + si" class="sheet" :data-page="sh.pageNo" :data-page-no="sh.pageNo"
+        <!-- 正式渲染：分頁後的版面（垂珠體頁 + 行傳頁，頁碼連續）。世系圖按章節順序插在其中。 -->
+        <template v-for="(sh, si) in sheets" :key="'s' + si">
+        <div v-if="si === wushiPos && showWushi && sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
+          <DiejiBookPages embedded :compact="true" :tanghao="tanghao"
+                              :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
+                              @pages="wushiCount = $event" />
+        </div>
+        <div class="sheet" :data-page="sh.pageNo" :data-page-no="sh.pageNo"
                :class="{ 'page-flash': highlightPageNo === sh.pageNo,
                  'sg-sheet': sh.kind === 'shrine' || sh.kind === 'grave',
                  'sg-plate-sheet': sh.kind === 'shrine' && sh.mode === 'image' }">
@@ -453,14 +517,24 @@
           </template>
           <div v-else class="sheet-ph" :style="{ height: sheetH + 'px' }"><span>第 {{ sh.pageNo }} 页 · 滚动到此自动载入</span></div>
         </div>
+        </template>
 
-        <!-- 牌記（版權頁）：全書末頁 —— 三行小字（堂號／修次／紀年）＋「X堂藏板」。
+        <!-- 世系圖（五世一提）排在最後一章時，插在 sheets 之後 -->
+        <div v-if="showWushi && sheets.length && wushiPos >= sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
+          <DiejiBookPages embedded :compact="true" :tanghao="tanghao"
+                              :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
+                              @pages="wushiCount = $event" />
+        </div>
+
+        <!-- 牌記（版權頁）：全書末頁 —— 四行小字（堂號／修次／紀年／藏板），四行都可在「✏️ 自定義」改；
+             留空 = 回落原預設（堂號／修次／歲次干支／X堂藏板），算出空串的行不渲染。
              與封面、內封、目錄同屬「書衣之外」：不進 sheets 模型、不佔正文頁號、不列進目錄
              （實物牌記就印在末頁/內封背面，從不出現在目錄裡）。 -->
         <div class="colo-sheet" v-if="sheets.length" data-page-no="colophon">
           <div class="page colo-page" :style="{ zoom: zoomScale }">
             <div class="board"><div class="bin it-host">
-              <ColophonPage :tanghao="tanghao" :xiuci="xiuci" :year-label="coloYear" :unit="26" />
+              <ColophonPage :tanghao="coloTanghaoShown" :xiuci="coloXiuciShown" :year-label="coloYearShown"
+                            :cang="coloCangShown" :unit="26" />
             </div></div>
           </div>
         </div>
@@ -581,6 +655,7 @@ function sliceBioRich(main, foot, cap) {
 }
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
 import ColophonPage from '../components/book/ColophonPage.vue'
+import DiejiBookPages from './DiejiBookPages.vue'
 import FiveFuChart from '../components/book/FiveFuChart.vue'
 
 // 迁居失联标注：生/殁/葬 缺啥补啥 + 失考，再缀子嗣失考
@@ -709,6 +784,33 @@ const zoomScale = computed(() => effPct.value / 100)
 const renderCount = ref(3)
 const sheetH = ref(1123)
 const exportOpen = ref(false)
+const showWushi = ref(true)    // 五世一提（緊湊）版塊：工具列開關。2026-11-24 版式重做达标后默认开（属主发布 1.4.1.1124.6）
+const wushiCount = ref(0)     // 五世一提書頁數（由書頁版組件排版後回報）
+const wushiStartPage = ref(1)  // 世系圖起始頁（由章節順序算出，不再固定放最後）
+const wushiPos = ref(0)        // 世系圖插在 sheets 的第幾頁之前（0 = 最前）
+const wushiPagesUsed = ref(-1) // 上次排版時世系圖佔了幾頁（回報數變了要重排）
+// ===== 章節順序（目錄拖動排序，2026-11-24 屬主定：真改頁序）=====
+const bookOrder = ref([])      // unit key 列表（含 'gallery:<i>'），空 = 用自然順序
+const tocEditing = ref(false)  // 目錄排序模式（此模式下點條目不跳頁，只拖動）
+const dragUnit = ref('')
+const dragOverUnit = ref('')
+// 書頁版用的成員：直接摊平宿主已取到的 /members/chuizhu 分頁資料（同一房支/分支口徑）
+const bookMembers = computed(() => {
+  const flat = []
+  const seen = new Set()
+  ;(rawPages.value || []).forEach((pg) => {
+    ;(pg.generations || []).forEach((g) => {
+      ;(g.members || []).forEach((m) => {
+        if (m && m.id && !seen.has(m.id)) {
+          seen.add(m.id)
+          // 世代在分组上（g.gen），成员对象里没有 → 补进去，否则书页版全落「外紀」
+          flat.push({ ...m, generation: (m.generation ?? g.gen ?? 0) })
+        }
+      })
+    })
+  })
+  return flat
+})
 // ===== 真·卸载（校准完成后启用）=====
 // 首次仍要全量渲染一遍：传记容量校准要遍历每一张传记页的真实 DOM，少一页就可能把正文裁掉。
 // 校准一完成就切换到「只挂窗口内 3~5 页」，其余页卸载成等高占位块；此后滚动只增删少量页面，
@@ -721,7 +823,13 @@ function visiblePageCount() {
   const vh = scrollRef.value ? scrollRef.value.clientHeight : 800
   return Math.max(2, Math.ceil(vh / (h + 28)) )
 }
+// 调试用：?debugAllSheets=1 强制渲染全部 sheet（默认关闭；仅本机排查/截图，不影响正常懒渲染）
+const debugAllSheets = (() => {
+  try { return new URLSearchParams(location.search).get('debugAllSheets') === '1' } catch (e) { return false }
+})()
+
 function isSheetVisible(si) {
+  if (debugAllSheets) return true
   if (!lazyMode.value) return si < renderCount.value
   return si >= winStart.value && si <= winEnd.value
 }
@@ -731,10 +839,17 @@ function updateWindow() {
   if (!el) return
   const total = sheets.value.length
   if (!total) return
-  const h = (sheetH.value || 1123) + 28
-  const firstSheet = document.querySelector('.sheet[data-page]')
-  const baseTop = firstSheet ? firstSheet.offsetTop : 0   // 书衣/内封/目录之后的起始位置
-  const idx = Math.max(0, Math.floor((el.scrollTop - baseTop) / h))
+  // 按**真实位置**找当前滚到的页（不再用固定行高估算：页高会因版式/章节顺序变化而不同，
+  // 估歪了就会出现「第 N 页 · 滚动到此自动载入」永远不加载）
+  const boxes = [...document.querySelectorAll('.sheet')]
+  const viewTop = el.scrollTop
+  let idx = 0
+  for (let i = 0; i < boxes.length; i++) {
+    const s = boxes[i]
+    if (s.getAttribute && s.getAttribute('data-page') == null && !s.classList.contains('sheet')) continue
+    if (s.offsetTop + s.offsetHeight >= viewTop) { idx = i; break }
+    idx = i
+  }
   const cnt = visiblePageCount()
   const s0 = Math.max(0, Math.min(total - 1, idx - 1))
   const s1 = Math.min(total - 1, s0 + cnt + 1)
@@ -810,6 +925,19 @@ const familyTitle = computed(() => {
 const bookTitle = computed(() => familyTitle.value)
 const coverTitle = computed(() => familyTitle.value)
 
+// ===== 譜書自定義文案（工具列「✏️ 自定義」彈窗）=====
+const customOpen = ref(false)
+// 內封面（書名頁）標題：留空 = 用預設 coverTitle（房支名＋支譜／姓氏＋氏家譜）。
+// 只影響內封頁那一行横排書名，封面/書耳/版心仍用 coverTitle（屬主 2026-12-02 需求）。
+const innerCoverTitle = ref('')
+const innerCoverTitleShown = computed(() => {
+  const t = String(innerCoverTitle.value || '').trim()
+  return t || coverTitle.value
+})
+// 存回伺服器時用來判斷「有沒有改過」的基準（避免開關彈窗就發請求）
+const savedTanghao = ref('')
+const savedInnerTitle = ref('')
+
 const GAN = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸']
 const ZHI = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥']
 const yearG = new Date().getFullYear()
@@ -817,6 +945,30 @@ const ganZhi = GAN[(yearG - 4) % 10] + ZHI[(yearG - 4) % 12]
 
 // 牌記紀年：歲次干支（內封左下另給「歲次+修次」兩竖列）
 const coloYear = computed(() => '歲次' + ganZhi)
+
+// ===== 牌記（版權頁）四行文案：留空 = 用預設生成邏輯 =====
+// 只影響本頁末頁的牌記：存 settings 的 colophon_*（空串 = 沒自定義）；
+// 顯示時先 trim，空串回落：堂號 → 設定堂號、修次 → 設定修次、紀年 → 歲次干支、藏板 → 「堂號＋藏板」。
+// 這樣既不會把預設值寫進資料庫（以後改堂號/修次，牌記仍會跟著變），也不會出現空白行。
+const coloCustom = ref({ tanghao: '', xiuci: '', year: '', cang: '' })
+const savedColo = ref({ tanghao: '', xiuci: '', year: '', cang: '' })
+const _czT = (v) => String(v == null ? '' : v).trim()
+const coloTanghaoShown = computed(() => _czT(coloCustom.value.tanghao) || _czT(tanghao.value))
+const coloXiuciShown = computed(() => _czT(coloCustom.value.xiuci) || _czT(xiuci.value))
+const coloYearShown = computed(() => _czT(coloCustom.value.year) || coloYear.value)
+// 藏板行：自定義優先；留空 = 「（牌記）堂號＋藏板」，堂號也空 → 不出行（絕不顯示空白行）
+const coloCangShown = computed(() => {
+  const c = _czT(coloCustom.value.cang)
+  if (c) return c
+  return coloTanghaoShown.value ? coloTanghaoShown.value + '藏板' : ''
+})
+// 輸入框 placeholder 直接顯示「留空會用什麼」，避免用戶猜默認值
+const coloPlaceholder = computed(() => ({
+  tanghao: tanghao.value ? '留空 = 用「' + tanghao.value + '」' : '留空 = 不印堂號行',
+  xiuci: '留空 = 用「' + (xiuci.value || '重修') + '」',
+  year: '留空 = 用「' + coloYear.value + '」',
+  cang: coloTanghaoShown.value ? '留空 = 用「' + coloTanghaoShown.value + '藏板」' : '留空 = 不印藏板行',
+}))
 
 // 行右端功名框：取该行首位（最右）成员的功名
 function rowRank(g) {
@@ -925,7 +1077,7 @@ const tocEntries = computed(() => {
     let note = bookBios.value.length + ' 篇'
     if (bios.length > bookBios.value.length) note += '·共 ' + bios.length + ' 页'
     if (names.length && names.length <= 3) note += '·' + names.join('、')
-    rows.push({ name: '名人傳記', note, page: fmt(bios[0].pageNo), pageNo: bios[0].pageNo })
+    rows.push({ unit: 'biography', name: '名人傳記', note, page: fmt(bios[0].pageNo), pageNo: bios[0].pageNo })
   }
 
   // 圖片展示（多條目）：**緊接名人傳記之後、譜頭文化之前**（與書內頁序一致；每個條目一行）
@@ -934,7 +1086,7 @@ const tocEntries = computed(() => {
     if (!first) continue
     const notes = [gs.count + ' 張']
     if (gs.pages > 1) notes.push('共 ' + gs.pages + ' 页')
-    rows.push({ name: gs.title, note: notes.join(' · '), page: fmt(first.pageNo), pageNo: first.pageNo })
+    rows.push({ unit: 'gallery:' + gs.index, name: gs.title, note: notes.join(' · '), page: fmt(first.pageNo), pageNo: first.pageNo })
   }
 
   // 譜頭文化（譜序／凡例／祖訓／族規）：**每個分類單獨一行**（各自起頁，行內只標該分類起始頁；
@@ -950,29 +1102,29 @@ const tocEntries = computed(() => {
   Object.keys(catPages).forEach((c) => {
     const r = catPages[c]
     const cnt = r.to - r.from + 1
-    rows.push({ name: PH_CAT_TRAD[c] || c, note: cnt > 1 ? '共 ' + cnt + ' 页' : '', page: fmt(r.from), pageNo: r.from })
+    rows.push({ unit: 'preface', name: PH_CAT_TRAD[c] || c, note: cnt > 1 ? '共 ' + cnt + ' 页' : '', page: fmt(r.from), pageNo: r.from })
   })
 
   // 五服圖（譜頭文化之後、五世一圖之前）：固定 1 頁，進目錄
   const ffPages = group('fivefu')
   if (ffPages.length) {
-    rows.push({ name: '五服圖', note: '本宗九族服制', page: fmt(ffPages[0].pageNo), pageNo: ffPages[0].pageNo })
+    rows.push({ unit: 'fivefu', name: '五服圖', note: '本宗九族服制', page: fmt(ffPages[0].pageNo), pageNo: ffPages[0].pageNo })
   }
 
   // 家族大事记（五服圖之後、祠宇/五世之前）
   const evPages = group('events')
   if (evPages.length) {
-    rows.push({ name: '家族大事記', note: '共 ' + evPages.length + ' 页', page: fmt(evPages[0].pageNo), pageNo: evPages[0].pageNo })
+    rows.push({ unit: 'events', name: '家族大事記', note: '共 ' + evPages.length + ' 页', page: fmt(evPages[0].pageNo), pageNo: evPages[0].pageNo })
   }
 
   // 祠宇志 / 茔墓志（五服圖之後、五世一圖之前）
   const shrinePages = group('shrine')
   if (shrinePages.length) {
-    rows.push({ name: '祠宇志', note: '共 ' + shrinePages.length + ' 页', page: fmt(shrinePages[0].pageNo), pageNo: shrinePages[0].pageNo })
+    rows.push({ unit: 'shrine', name: '祠宇志', note: '共 ' + shrinePages.length + ' 页', page: fmt(shrinePages[0].pageNo), pageNo: shrinePages[0].pageNo })
   }
   const gravePages = group('grave')
   if (gravePages.length) {
-    rows.push({ name: '茔墓志', note: '共 ' + gravePages.length + ' 页', page: fmt(gravePages[0].pageNo), pageNo: gravePages[0].pageNo })
+    rows.push({ unit: 'grave', name: '茔墓志', note: '共 ' + gravePages.length + ' 页', page: fmt(gravePages[0].pageNo), pageNo: gravePages[0].pageNo })
   }
 
   // 五世一圖：≤5 張逐張列出（名稱＝房派＋世代範圍），否則合併成一行
@@ -983,19 +1135,35 @@ const tocEntries = computed(() => {
         const range = sh.startGen === sh.endGen
           ? '第' + sh.startGen + '世' : '第' + sh.startGen + '世至第' + sh.endGen + '世'
         rows.push({
+          unit: 'chart',
           name: (sh.headName || '') + '公下派　' + range,
           note: sh.subNo ? '當前第' + cnNum(sh.subNo) + '頁' : '',   // 同一組分多頁時標明第幾張
           page: fmt(sh.pageNo), pageNo: sh.pageNo,
         })
       })
     } else {
-      rows.push({ name: '五世一圖', note: '共 ' + charts.length + ' 页', page: fmt(charts[0].pageNo), pageNo: charts[0].pageNo })
+      rows.push({ unit: 'chart', name: '五世一圖', note: '共 ' + charts.length + ' 页', page: fmt(charts[0].pageNo), pageNo: charts[0].pageNo })
     }
   }
 
   // 行傳（牒記式：每人一豎格）
   const zc = group('bio')
-  if (zc.length) rows.push({ name: '行傳', note: '共 ' + zc.length + ' 页', page: fmt(zc[0].pageNo), pageNo: zc[0].pageNo })
+  if (zc.length) rows.push({ unit: 'bio', name: '行傳', note: '共 ' + zc.length + ' 页', page: fmt(zc[0].pageNo), pageNo: zc[0].pageNo })
+
+  // 五世一提（緊湊）：插在行傳之後、牌記之前；開關打開且確有書頁才進目錄
+  if (showWushi.value && wushiCount.value > 0) {
+    rows.push({
+      unit: 'wushi',
+      name: '世系圖',
+      note: wushiCount.value > 1 ? '共 ' + wushiCount.value + ' 页' : '',
+      page: fmt(wushiStartPage.value),
+      pageNo: wushiStartPage.value,
+    })
+  }
+
+  // 按「章節順序」排列目錄行（同一個 unit 內保持原順序；未登記的排最後）
+  const uidx = (u) => { const i = (bookOrder.value || []).indexOf(u); return i < 0 ? 999 : i }
+  rows.sort((a, b) => uidx(a.unit) - uidx(b.unit))
 
   // 保險：日後若新增其它頁型，也照樣列出來（不至於目錄漏項）
   const known = { biography: 1, preface: 1, fivefu: 1, chart: 1, bio: 1, gallery: 1, shrine: 1, grave: 1, events: 1 }   // gallery 已在上面逐條目出行，勿再落進「其它」
@@ -1515,7 +1683,34 @@ function buildSheets() {
 
   // 圖片展示已於名人傳記之後排入（見上），此處不再重複。
 
-  bioPageMap.value = bmap
+  // ===== 章節排序（目錄拖動）+ 依世系圖位置重排頁碼 =====
+  // 每頁打上 unit（章節標識），再按 book_order 排序；同一 unit 內保持原有順序。
+  model.forEach((sh) => { sh.unit = sh.kind === 'gallery' ? ('gallery:' + (sh.entryIndex ?? 0)) : sh.kind })
+  const unitsNatural = []
+  model.forEach((sh) => { if (!unitsNatural.includes(sh.unit)) unitsNatural.push(sh.unit) })
+  // 'wushi' 是「世系圖」這一章：自然順序裡放最後，但可被拖到別處
+  const natural = unitsNatural.slice()
+  if (!natural.includes('wushi')) natural.push('wushi')
+  const saved = (bookOrder.value || []).filter(k => natural.includes(k))
+  natural.forEach(k => { if (!saved.includes(k)) saved.push(k) })
+  bookOrder.value = saved
+  const posOf = (u) => { const i = saved.indexOf(u); return i < 0 ? 999 : i }
+  model.sort((a, b) => posOf(a.unit) - posOf(b.unit))
+
+  const wIdx = saved.indexOf('wushi')
+  const wPages = showWushi.value ? wushiCount.value : 0
+  const beforeCount = wIdx < 0 ? model.length : model.filter(sh => posOf(sh.unit) < wIdx).length
+  wushiPos.value = beforeCount
+  wushiStartPage.value = beforeCount + 1
+  wushiPagesUsed.value = wPages
+  model.forEach((sh, i) => { sh.pageNo = (i + 1) + (i >= beforeCount ? wPages : 0) })
+
+  // 行傳頁碼對照表要按排完序後的頁碼重建（否則點名字跳錯頁）
+  const bmap2 = {}
+  model.filter(sh => sh.kind === 'bio').forEach((sh) => {
+    ;(sh.right || []).concat(sh.left || []).forEach((cell) => { if (cell.id) bmap2[cell.id] = sh.pageNo })
+  })
+  bioPageMap.value = bmap2
 
   sheets.value = model
   // 渲染後：先按真實 DOM 校正容量（首頁/續頁兩套），再實測溢出兜底收緊
@@ -1703,6 +1898,18 @@ async function loadAll() {
     surname.value = (b.data && b.data.family_surname) || ''
     tanghao.value = (b.data && b.data.tanghao) || ''
     xiuci.value = (b.data && b.data.xiuci) || '重修'   // 修次（服务器设置，默认「重修」）
+    // 內封面標題（服务器设置）：空串 = 用預設 coverTitle（舊版沒有這個鍵 → 也是空串，行為不變）
+    innerCoverTitle.value = (b.data && b.data.inner_cover_title) || ''
+    // 牌記四行（服务器设置）：空串 = 用預設生成（堂號／修次／歲次干支／X堂藏板）；舊庫無鍵時同樣是空串
+    coloCustom.value = {
+      tanghao: (b.data && b.data.colophon_tanghao) || '',
+      xiuci: (b.data && b.data.colophon_xiuci) || '',
+      year: (b.data && b.data.colophon_year) || '',
+      cang: (b.data && b.data.colophon_cang) || '',
+    }
+    savedColo.value = { ...coloCustom.value }
+    savedTanghao.value = tanghao.value
+    savedInnerTitle.value = innerCoverTitle.value
     biographies.value = Array.isArray(c.data) ? c.data : []
     articles.value = Array.isArray(d && d.data) ? d.data : []
     sourceMap.value = groupSourcesByMember(e)
@@ -1722,6 +1929,18 @@ async function loadAll() {
     loading.value = false
   }
 }
+
+// 世系圖佔幾頁是子組件排完才回報的：回報數變了、或開關切換 → 重排一次，讓後面的章節頁碼順延
+let reorderRebuildLock = false
+watch([wushiCount, showWushi], () => {
+  if (reorderRebuildLock || !sheets.value.length) return
+  const used = showWushi.value ? wushiCount.value : 0
+  // 重排时子组件会短暂卸载/重挂，会先报 0 再报真实页数 → 忽略这个 0，避免无限重排
+  if (used === 0 && showWushi.value && wushiPagesUsed.value > 0) return
+  if (used === wushiPagesUsed.value) return
+  reorderRebuildLock = true
+  Promise.resolve(rebuildAfterReorder()).finally(() => { reorderRebuildLock = false })
+})
 
 // 裝訂邊會擠窄版心 → 重新量測分頁（先清空讓量測區重出，再分頁；並重跑量測與溢出校正）
 watch(bind, async () => {
@@ -1834,11 +2053,55 @@ async function saveXiuci() {
   }
 }
 
+// ===== 堂號 / 內封面標題 / 牌記四行（伺服器設定；彈窗關閉時一次性存回）=====
+// 只提交真正改過的欄位：後端是「欄位級部分更新」（沒提交的鍵保持原值），
+// 所以這裡不會順手把堂號/郡望/祖籍等別頁在用的設定清掉。
+async function saveCustom() {
+  const patch = {}
+  if (tanghao.value !== savedTanghao.value) patch.tanghao = tanghao.value
+  if (innerCoverTitle.value !== savedInnerTitle.value) patch.inner_cover_title = innerCoverTitle.value
+  // 牌記四行：trim 後比較（只有空白 = 沒填）；空串照樣提交 = 清空並回落預設
+  const coloNow = {
+    tanghao: _czT(coloCustom.value.tanghao),
+    xiuci: _czT(coloCustom.value.xiuci),
+    year: _czT(coloCustom.value.year),
+    cang: _czT(coloCustom.value.cang),
+  }
+  const COLO_KEYS = { tanghao: 'colophon_tanghao', xiuci: 'colophon_xiuci', year: 'colophon_year', cang: 'colophon_cang' }
+  const COLO_LABEL = { tanghao: '堂號', xiuci: '修次', year: '紀年', cang: '藏板' }
+  const coloChanged = Object.keys(COLO_KEYS).filter(k => coloNow[k] !== _czT(savedColo.value[k]))
+  coloChanged.forEach(k => { patch[COLO_KEYS[k]] = coloNow[k] })
+  if (!Object.keys(patch).length) return
+  try {
+    await api.put('/settings/family-surname', patch)
+    savedTanghao.value = tanghao.value
+    savedInnerTitle.value = innerCoverTitle.value
+    coloCustom.value = { ...coloNow }
+    savedColo.value = { ...coloNow }
+    const parts = []
+    if ('tanghao' in patch) parts.push('堂號：' + (tanghao.value || '（空）'))
+    if ('inner_cover_title' in patch) parts.push('內封面標題：' + (innerCoverTitle.value.trim() || '（預設）'))
+    if (coloChanged.length) {
+      parts.push('牌記：' + coloChanged.map(k => COLO_LABEL[k] + '=' + (coloNow[k] || '（預設）')).join('、'))
+    }
+    ElMessage.success('已保存　' + parts.join('　'))
+  } catch (e) {
+    ElMessage.error('保存失敗：' + (e?.response?.data?.error || e?.message || e))
+  }
+}
+
 // ===== 回到頂部（右下角懸浮按鈕）=====
 // 本視圖的滾動容器是 .scroll（overflow:auto），不是 window → 對它做 scrollTo / 監聽
 const showTopBtn = ref(false)
 const TOP_SHOW_AT = 200
 let winRaf = 0
+function onScrollAny() {
+  onScrollTopBtn()
+  // 滚动时节流更新懒加载窗口（占位页 = 未进窗口）
+  if (lazyThrottle) return
+  lazyThrottle = setTimeout(() => { lazyThrottle = 0; updateWindow() }, 80)
+}
+let lazyThrottle = 0
 function onScrollTopBtn() {
   const el = scrollRef.value
   showTopBtn.value = !!el && el.scrollTop > TOP_SHOW_AT
@@ -1857,6 +2120,62 @@ function backToTop() {
 // 锚点口径：每个分页块带 data-page-no（= 书内页码），目录条目按自己的页码定位（不靠 DOM 序号猜）
 const highlightPageNo = ref(null)
 let highlightTimer = null
+// ===== 目錄拖動排序（真改頁序）=====
+function onTocDragStart(row) {
+  if (!tocEditing.value) return
+  dragUnit.value = row.unit || ''
+}
+function onTocDragOver(row) {
+  if (!tocEditing.value || !dragUnit.value || !row.unit || row.unit === dragUnit.value) return
+  dragOverUnit.value = row.unit
+}
+function onTocDragEnd() { dragUnit.value = ''; dragOverUnit.value = '' }
+async function saveBookOrder() {
+  try { await api.put('/settings/book-order', { order: JSON.stringify(bookOrder.value) }) } catch (e) { /* 存不进去也不影响本次排序 */ }
+}
+async function loadBookOrder() {
+  try {
+    const { data } = await api.get('/settings/book-order')
+    const arr = JSON.parse((data && data.order) || '[]')
+    if (Array.isArray(arr)) bookOrder.value = arr.filter((k) => typeof k === 'string' && k)
+  } catch (e) { /* 用默认顺序 */ }
+}
+async function onTocDrop(row, ev) {
+  if (!tocEditing.value || !dragUnit.value || !row.unit || row.unit === dragUnit.value) return
+  const order = (bookOrder.value || []).slice()
+  const from = order.indexOf(dragUnit.value)
+  if (from < 0) return
+  // 落在目标行的下半 → 插到它後面；上半 → 插到前面
+  let after = false
+  const el = ev && ev.currentTarget
+  if (el && el.getBoundingClientRect) {
+    const r = el.getBoundingClientRect()
+    after = (ev.clientY - r.top) > r.height / 2
+  }
+  const moving = order.splice(from, 1)[0]
+  const to = order.indexOf(row.unit)
+  if (to < 0) { order.splice(from, 0, moving); return }
+  order.splice(to + (after ? 1 : 0), 0, moving)
+  bookOrder.value = order
+  dragUnit.value = ''; dragOverUnit.value = ''
+  await saveBookOrder()
+  await rebuildAfterReorder()
+}
+
+// 重排后必须「先清空 sheets」让离屏量测区重新出现，再重排；
+// 否则图表页拿不到实测宽度，会整章丢失（2026-11-24 压测发现）。
+async function rebuildAfterReorder() {
+  bioVerifyRound = 0
+  bioCellCalibrated = false
+  bioCellFixRound = 0
+  BIO_TEXT_CAP = 36
+  Object.keys(bioCapOverride).forEach((k) => { delete bioCapOverride[k] })
+  Object.keys(bioMeasured).forEach((k) => { delete bioMeasured[k] })
+  sheets.value = []
+  await nextTick()
+  buildSheets()
+}
+
 function jumpToPage(pageNo) {
   if (pageNo == null) return
   const root = rootRef.value || document
@@ -1871,6 +2190,7 @@ function jumpToPage(pageNo) {
 }
 async function exportPDF() {
   // 导出前必须全量渲染（占位页打印出来会是空白），并给用户一个进度条，避免看起来卡死
+  customOpen.value = false      // 自定义弹窗若还开着：先关掉（顺带保存），打印时不留任何 UI 痕迹
   exportOpen.value = true
   exportPct.value = 5
   await nextTick()
@@ -1891,10 +2211,11 @@ async function exportPDF() {
   window.print()
 }
 
-onMounted(() => {
+onMounted(async () => {
   window.__suzhuProbe = prefaceLineProbe
+  await loadBookOrder()          // 先拿章节顺序，排版时才按它排
   loadGallery()
-  if (scrollRef.value) scrollRef.value.addEventListener('scroll', onScrollTopBtn, { passive: true })
+  if (scrollRef.value) scrollRef.value.addEventListener('scroll', onScrollAny, { passive: true })
   loadAll()
   computeScale()
   applyPrintStyle()
@@ -1906,7 +2227,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   delete window.__suzhuProbe
-  if (scrollRef.value) scrollRef.value.removeEventListener('scroll', onScrollTopBtn)
+  if (scrollRef.value) scrollRef.value.removeEventListener('scroll', onScrollAny)
   if (ro) ro.disconnect()
   const el = document.getElementById('chuizhu-print-page')
   if (el) el.remove()
@@ -1918,6 +2239,11 @@ onBeforeUnmount(() => {
 .toolbar { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
 .title { font-size: 20px; font-family: "Songti SC", "SimSun", "STSong", serif; color: #3a2a18; }
 .hint { color: #8c5a3c; font-size: 12px; }
+/* 自定義彈窗內的小字說明（內封面標題/牌記的回落規則） */
+.cz-tip { color: #9a8a76; font-size: 12px; line-height: 1.5; margin-top: 2px; }
+/* 自定義彈窗分組標題（牌記四行）：細虛線分隔，與上面「修次/堂號/內封面」區分 */
+.cz-sec { margin: 2px 0 10px; padding-top: 10px; border-top: 1px dashed #e4d9c8;
+          color: #8c5a3c; font-size: 13px; font-weight: 600; letter-spacing: 1px; }
 
 .scroll { flex: 1; overflow: auto; background: #d8d2c2; border: 1px solid #c8b896; border-radius: 4px; padding: 24px; }
 .pages { display: flex; flex-direction: column; align-items: center; gap: 28px; }
@@ -1944,6 +2270,21 @@ onBeforeUnmount(() => {
 .sheet { display: flex; justify-content: center; width: max-content; min-width: 100%; }
 /* 目錄：與封面同級的「卷首塊」，刻意不叫 .sheet —— 它不進 sheets 模型、不佔正文頁號 */
 .toc-sheet { display: flex; justify-content: center; width: 100%; }
+/* 五世一提（緊湊）版塊：按 A3 寬度居中，高度隨內容（不套固定 .page，否則會被裁底） */
+.wushi-sheet { width: 1587px; margin: 24px auto 0; }
+.wushi-sheet :deep(.bp-page) { background: #fff; box-shadow: 0 0 0 1px #d8cfbd; margin-bottom: 18px; }
+/* 目录点击后高亮书页（与正文页同一个 flash 效果） */
+.wushi-sheet :deep(.bp-page.page-flash) .page { outline: 3px solid #b08840; outline-offset: 4px; }
+@media print {
+  /* 打印必須整頁 1:1：屏幕上 .wushi-sheet 帶 zoom（適合寬度），若帶到打印，
+     五世一提會按 50% 縮小印出（正文頁則由注入的 .chuizhu .page zoom 0.965 統一縮放）。 */
+  .wushi-sheet { width: auto; margin: 0; zoom: 1 !important; }
+  .wushi-sheet :deep(.bp-page) { box-shadow: none; margin: 0;
+    page-break-after: always; break-after: page; height: auto; }
+  .wushi-sheet :deep(.bp-page:last-child) { page-break-after: auto; break-after: auto; }
+  .wushi-sheet :deep(.bp-page.page-flash) .page { outline: none !important; }
+}
+
 /* 內封（書名頁）與牌記（版權頁）：同屬「卷首/卷末」外圍塊，也不叫 .sheet（不佔正文頁號） */
 .inner-sheet, .colo-sheet { display: flex; justify-content: center; width: 100%; }
 /* 內封/牌記的內框：直接讓共用組件填滿版框（.bin 本是 flex） */
@@ -2044,6 +2385,11 @@ onBeforeUnmount(() => {
 /* 跳轉後短暫高亮目標頁（僅屏幕；打印不顯示） */
 .sheet.page-flash .page { outline: 3px solid #b08840; outline-offset: 4px; }
 @media print { .sheet.page-flash .page { outline: none !important; } }
+.toc-handle { flex: 0 0 auto; margin-right: 8px; color: #b08840; cursor: grab; letter-spacing: -1px; }
+.toc-row.toc-drag { cursor: grab; }
+.toc-row.toc-drag:hover { background: rgba(176,136,64,.08); }
+.toc-row.toc-drag-over { outline: 2px dashed #b08840; outline-offset: 2px; background: rgba(176,136,64,.12); }
+@media print { .toc-handle { display: none !important; } }
 .toc-name { flex: 0 0 auto; letter-spacing: 3px; }
 .toc-note { flex: 0 1 auto; min-width: 0; font-size: 16px; color: #8c5a3c; letter-spacing: 1px; }
 .toc-dots { flex: 1 1 auto; min-width: 28px; margin: 0 12px; border-bottom: 2px dotted #8b7c66;
@@ -2246,6 +2592,9 @@ onBeforeUnmount(() => {
 @media print {
   .chuizhu .toolbar { display: none !important; }
   .chuizhu .measure { display: none !important; }
+  /* 自定義彈窗（append-to-body，在 #app 之外）：若用戶直接 Ctrl+P 時還開著，
+     連同遮罩一起隱藏；不支援 :has 的老內核至少 .no-print 已把彈窗本身藏掉。 */
+  .el-overlay:has(.no-print) { display: none !important; }
   .chuizhu .scroll { overflow: visible !important; padding: 0 !important; border: none !important; background: none !important; }
   .chuizhu .pages { display: block !important; gap: 0 !important; }
   .chuizhu .sheet { display: block !important; width: auto !important; page-break-after: always; }

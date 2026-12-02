@@ -45,65 +45,16 @@
       <!-- 桌面端左侧菜单 -->
       <aside class="sidebar" v-if="!isMobile">
         <el-menu ref="desktopMenuRef" :default-active="$route.path" :default-openeds="dashboardOpen" router background-color="#3a3226" text-color="#d9cbb6" active-text-color="#fff">
-          <el-sub-menu index="dashboard">
-            <template #title>📊 数据看板</template>
-            <el-menu-item index="/dashboard">📈 数据看板</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/birthday">🎂 生日</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/deathday">🕯️ 祭日</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/traditions">🎏 传统日程</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/heatmap">🗺️ 热力分布</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/migrations">🚶 迁徙记录</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/contacts">📇 通讯录</el-menu-item>
-          </el-sub-menu>
-          <template v-if="isLoggedIn">
-          <el-sub-menu index="viz">
-            <template #title>🌳 世系可视化</template>
-            <el-menu-item index="/tree">🏯 宝塔式</el-menu-item>
-            <el-menu-item index="/texttree">📜 纯文字连线</el-menu-item>
-            <el-menu-item index="/sutree">🎐 苏式垂吊图</el-menu-item>
-            <el-menu-item index="/susi">🕸️ 苏式垂丝图</el-menu-item>
-            <el-menu-item index="/suzhu">📿 苏氏垂珠体</el-menu-item>
-            <el-menu-item index="/gentree">🪜 世代分层图</el-menu-item>
-            <el-menu-item index="/demo-dieji">📃 竖排牒记式</el-menu-item>
-            <el-menu-item index="/demo-dieji-land">📄 横版牒记式</el-menu-item>
-            <el-menu-item index="/cover-design">📕 谱书封面</el-menu-item>
-            <el-menu-item index="/test-zupu">🌲 传代树</el-menu-item>
-          </el-sub-menu>
-          <el-menu-item index="/members">👥 成员管理</el-menu-item>
-          <el-menu-item index="/branches">🏡 房支管理</el-menu-item>
-          <el-menu-item index="/media">🖼️ 家族多媒体</el-menu-item>
-          <el-menu-item index="/spouses-list">💍 配偶资料</el-menu-item>
-          <el-menu-item index="/generation">📜 字辈派语</el-menu-item>
-          <!-- 谱头文化：家族大事记 / 谱序 / 名人传记（三个子路由，各自高亮；父级默认折叠） -->
-          <el-sub-menu index="culture">
-            <template #title>🏛️ 谱头文化</template>
-            <el-menu-item index="/culture/events">🗓️ 家族大事记</el-menu-item>
-            <el-menu-item index="/culture/articles">✒️ 谱序</el-menu-item>
-            <el-menu-item index="/culture/bios">👤 名人传记</el-menu-item>
-          </el-sub-menu>
-          <!-- 祠墓：把「电子祠堂 / 真实祠宇 / 真实祖茔」三类收进同一个父级分类（三个子项各自高亮） -->
-          <el-sub-menu index="cimu">
-            <template #title>🏮 祠墓</template>
-            <el-menu-item index="/hall">🛕 祠堂</el-menu-item>
-            <el-menu-item index="/shrines">🏯 祠宇志</el-menu-item>
-            <el-menu-item index="/graves">🪦 茔墓志</el-menu-item>
-          </el-sub-menu>
-<el-menu-item index="/knowledge" v-if="showKnowledge">📚 家族知识库</el-menu-item>
-<el-menu-item index="/accounts" v-if="showAccounts">💰 收支公示<template v-if="accountsPending"> ({{ accountsPending }})</template></el-menu-item>
-<el-menu-item index="/merit" v-if="showAccounts">🪦 功德碑</el-menu-item>
-<el-menu-item index="/ai-assistant" v-if="isChiefOrAdmin">🤖 修谱助手</el-menu-item>
-<el-menu-item index="/review" v-if="isChiefOrAdmin">✅ 审核中心</el-menu-item>
-          <el-sub-menu index="settings" v-if="isChiefOrAdmin">
-            <template #title>⚙️ 系统设置</template>
-            <el-menu-item index="/settings">🏷️ 家族设置</el-menu-item>
-            <el-menu-item index="/data-check">🩺 数据体检</el-menu-item>
-            <el-menu-item index="/backup">💾 备份管理</el-menu-item>
-            <el-menu-item index="/update">⬆️ 版本更新</el-menu-item>
-            <el-menu-item index="/server-settings">🖥️ 服务器设置</el-menu-item>
-            <el-menu-item index="/map-offline">🗺️ 离线地图</el-menu-item>
-            <el-menu-item index="/usage-guide">📖 使用说明</el-menu-item>
-            <el-menu-item index="/about">ℹ️ 关于我们</el-menu-item>
-          </el-sub-menu>
+          <template v-for="sec in menuSections" :key="'sec' + sec.key">
+            <el-sub-menu v-if="sec.items && sec.items.length" :index="sec.key">
+              <template #title>{{ sec.title }}</template>
+              <el-menu-item v-for="it in sec.items" :key="it.key" :index="it.route">
+                {{ it.title }}<template v-if="it.badge === 'accounts' && accountsPending"> ({{ accountsPending }})</template>
+              </el-menu-item>
+            </el-sub-menu>
+            <el-menu-item v-else-if="sec.route" :index="sec.route">
+              {{ sec.title }}<template v-if="sec.badge === 'accounts' && accountsPending"> ({{ accountsPending }})</template>
+            </el-menu-item>
           </template>
         </el-menu>
         <div class="sidebar-footer">
@@ -122,65 +73,16 @@
       <div class="drawer-nav">
         <div class="drawer-logo serif">{{ familyName || '族谱' }}</div>
         <el-menu ref="mobileMenuRef" :default-active="$route.path" :default-openeds="dashboardOpen" router background-color="#3a3226" text-color="#d9cbb6" active-text-color="#fff" @select="drawerVisible = false">
-          <el-sub-menu index="dashboard">
-            <template #title>📊 数据看板</template>
-            <el-menu-item index="/dashboard">📈 数据看板</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/birthday">🎂 生日</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/deathday">🕯️ 祭日</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/traditions">🎏 传统日程</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/heatmap">🗺️ 热力分布</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/migrations">🚶 迁徙记录</el-menu-item>
-            <el-menu-item v-if="isLoggedIn" index="/contacts">📇 通讯录</el-menu-item>
-          </el-sub-menu>
-          <template v-if="isLoggedIn">
-          <el-sub-menu index="viz">
-            <template #title>🌳 世系可视化</template>
-            <el-menu-item index="/tree">🏯 宝塔式</el-menu-item>
-            <el-menu-item index="/texttree">📜 纯文字连线</el-menu-item>
-            <el-menu-item index="/sutree">🎐 苏式垂吊图</el-menu-item>
-            <el-menu-item index="/susi">🕸️ 苏式垂丝图</el-menu-item>
-            <el-menu-item index="/suzhu">📿 苏氏垂珠体</el-menu-item>
-            <el-menu-item index="/gentree">🪜 世代分层图</el-menu-item>
-            <el-menu-item index="/demo-dieji">📃 竖排牒记式</el-menu-item>
-            <el-menu-item index="/demo-dieji-land">📄 横版牒记式</el-menu-item>
-            <el-menu-item index="/cover-design">📕 谱书封面</el-menu-item>
-            <el-menu-item index="/test-zupu">🌲 传代树</el-menu-item>
-          </el-sub-menu>
-          <el-menu-item index="/members">👥 成员管理</el-menu-item>
-          <el-menu-item index="/branches">🏡 房支管理</el-menu-item>
-          <el-menu-item index="/media">🖼️ 家族多媒体</el-menu-item>
-          <el-menu-item index="/spouses-list">💍 配偶资料</el-menu-item>
-          <el-menu-item index="/generation">📜 字辈派语</el-menu-item>
-          <!-- 谱头文化：家族大事记 / 谱序 / 名人传记（三个子路由，各自高亮；父级默认折叠） -->
-          <el-sub-menu index="culture">
-            <template #title>🏛️ 谱头文化</template>
-            <el-menu-item index="/culture/events">🗓️ 家族大事记</el-menu-item>
-            <el-menu-item index="/culture/articles">✒️ 谱序</el-menu-item>
-            <el-menu-item index="/culture/bios">👤 名人传记</el-menu-item>
-          </el-sub-menu>
-          <!-- 祠墓：把「电子祠堂 / 真实祠宇 / 真实祖茔」三类收进同一个父级分类（三个子项各自高亮） -->
-          <el-sub-menu index="cimu">
-            <template #title>🏮 祠墓</template>
-            <el-menu-item index="/hall">🛕 祠堂</el-menu-item>
-            <el-menu-item index="/shrines">🏯 祠宇志</el-menu-item>
-            <el-menu-item index="/graves">🪦 茔墓志</el-menu-item>
-          </el-sub-menu>
-<el-menu-item index="/knowledge" v-if="showKnowledge">📚 家族知识库</el-menu-item>
-<el-menu-item index="/accounts" v-if="showAccounts">💰 收支公示<template v-if="accountsPending"> ({{ accountsPending }})</template></el-menu-item>
-<el-menu-item index="/merit" v-if="showAccounts">🪦 功德碑</el-menu-item>
-<el-menu-item index="/ai-assistant" v-if="isChiefOrAdmin">🤖 修谱助手</el-menu-item>
-<el-menu-item index="/review" v-if="isChiefOrAdmin">✅ 审核中心</el-menu-item>
-          <el-sub-menu index="settings" v-if="isChiefOrAdmin">
-            <template #title>⚙️ 系统设置</template>
-            <el-menu-item index="/settings">🏷️ 家族设置</el-menu-item>
-            <el-menu-item index="/data-check">🩺 数据体检</el-menu-item>
-            <el-menu-item index="/backup">💾 备份管理</el-menu-item>
-            <el-menu-item index="/update">⬆️ 版本更新</el-menu-item>
-            <el-menu-item index="/server-settings">🖥️ 服务器设置</el-menu-item>
-            <el-menu-item index="/map-offline">🗺️ 离线地图</el-menu-item>
-            <el-menu-item index="/usage-guide">📖 使用说明</el-menu-item>
-            <el-menu-item index="/about">ℹ️ 关于我们</el-menu-item>
-          </el-sub-menu>
+          <template v-for="sec in menuSections" :key="'sec' + sec.key">
+            <el-sub-menu v-if="sec.items && sec.items.length" :index="sec.key">
+              <template #title>{{ sec.title }}</template>
+              <el-menu-item v-for="it in sec.items" :key="it.key" :index="it.route">
+                {{ it.title }}<template v-if="it.badge === 'accounts' && accountsPending"> ({{ accountsPending }})</template>
+              </el-menu-item>
+            </el-sub-menu>
+            <el-menu-item v-else-if="sec.route" :index="sec.route">
+              {{ sec.title }}<template v-if="sec.badge === 'accounts' && accountsPending"> ({{ accountsPending }})</template>
+            </el-menu-item>
           </template>
         </el-menu>
         <div class="drawer-footer">
@@ -291,6 +193,86 @@ function openGroupIfNeeded(path) {
 }
 
 // 「收支公示」菜单是否显示（功能已开启，或是可管理/审核的人员）
+// ===== 左侧菜单：优先读服务器菜单文件（/data/config/menu.json → GET /api/menu），无则用内置默认 =====
+const DEFAULT_MENU = { sections: [
+  { key: 'dashboard', title: '📊 数据看板', perm: 'any', items: [
+    { key: 'dashboard', title: '📈 数据看板', route: '/dashboard', perm: 'any' },
+    { key: 'birthday', title: '🎂 生日', route: '/birthday', perm: 'login' },
+    { key: 'deathday', title: '🕯️ 祭日', route: '/deathday', perm: 'login' },
+    { key: 'traditions', title: '🎏 传统日程', route: '/traditions', perm: 'login' },
+    { key: 'heatmap', title: '🗺️ 热力分布', route: '/heatmap', perm: 'login' },
+    { key: 'migrations', title: '🚶 迁徙记录', route: '/migrations', perm: 'login' },
+    { key: 'contacts', title: '📇 通讯录', route: '/contacts', perm: 'login' },
+  ] },
+  { key: 'viz', title: '🌳 世系可视化', perm: 'login', items: [
+    { key: 'tree', title: '🏯 宝塔式', route: '/tree', perm: 'login' },
+    { key: 'texttree', title: '📜 纯文字连线', route: '/texttree', perm: 'login' },
+    { key: 'sutree', title: '🎐 苏式垂吊图', route: '/sutree', perm: 'login' },
+    { key: 'susi', title: '🕸️ 苏式垂丝图', route: '/susi', perm: 'login' },
+    { key: 'suzhu', title: '📿 苏氏垂珠体', route: '/suzhu', perm: 'login' },
+    { key: 'gentree', title: '🪜 世代分层图', route: '/gentree', perm: 'login' },
+    { key: 'dieji', title: '📃 竖排牒记式', route: '/demo-dieji', perm: 'login' },
+    { key: 'dieji-land', title: '📄 横版牒记式', route: '/demo-dieji-land', perm: 'login' },
+    { key: 'cover', title: '📕 谱书封面', route: '/cover-design', perm: 'login' },
+    { key: 'chuandai', title: '🌲 传代树', route: '/test-zupu', perm: 'login' },
+  ] },
+  { key: 'members', title: '👥 成员管理', route: '/members', perm: 'login' },
+  { key: 'branches', title: '🏡 房支管理', route: '/branches', perm: 'login' },
+  { key: 'media', title: '🖼️ 家族多媒体', route: '/media', perm: 'login' },
+  { key: 'spouses-list', title: '💍 配偶资料', route: '/spouses-list', perm: 'login' },
+  { key: 'generation', title: '📜 字辈派语', route: '/generation', perm: 'login' },
+  { key: 'culture', title: '🏛️ 谱头文化', perm: 'login', items: [
+    { key: 'events', title: '🗓️ 家族大事记', route: '/culture/events', perm: 'login' },
+    { key: 'articles', title: '✒️ 谱序', route: '/culture/articles', perm: 'login' },
+    { key: 'bios', title: '👤 名人传记', route: '/culture/bios', perm: 'login' },
+  ] },
+  { key: 'cimu', title: '🏮 祠墓', perm: 'login', items: [
+    { key: 'hall', title: '🛕 祠堂', route: '/hall', perm: 'login' },
+    { key: 'shrines', title: '🏯 祠宇志', route: '/shrines', perm: 'login' },
+    { key: 'graves', title: '🪦 茔墓志', route: '/graves', perm: 'login' },
+  ] },
+  { key: 'knowledge', title: '📚 家族知识库', route: '/knowledge', perm: 'knowledge' },
+  { key: 'accounts', title: '💰 收支公示', route: '/accounts', perm: 'accounts', badge: 'accounts' },
+  { key: 'merit', title: '🪦 功德碑', route: '/merit', perm: 'accounts' },
+  { key: 'ai-assistant', title: '🤖 修谱助手', route: '/ai-assistant', perm: 'chief' },
+  { key: 'review', title: '✅ 审核中心', route: '/review', perm: 'chief' },
+  { key: 'settings', title: '⚙️ 系统设置', perm: 'chief', items: [
+    { key: 'settings-home', title: '🏷️ 家族设置', route: '/settings', perm: 'chief' },
+    { key: 'data-check', title: '🩺 数据体检', route: '/data-check', perm: 'chief' },
+    { key: 'backup', title: '💾 备份管理', route: '/backup', perm: 'chief' },
+    { key: 'update', title: '⬆️ 版本更新', route: '/update', perm: 'chief' },
+    { key: 'server-settings', title: '🖥️ 服务器设置', route: '/server-settings', perm: 'chief' },
+    { key: 'map-offline', title: '🗺️ 离线地图', route: '/map-offline', perm: 'chief' },
+    { key: 'usage-guide', title: '📖 使用说明', route: '/usage-guide', perm: 'chief' },
+    { key: 'about', title: 'ℹ️ 关于我们', route: '/about', perm: 'chief' },
+  ] },
+] }
+const menuFile = ref(null)        // 服务器菜单文件（null = 用内置默认）
+const menuSections = computed(() => {
+  const src = (menuFile.value && Array.isArray(menuFile.value.sections)) ? menuFile.value : DEFAULT_MENU
+  const ok = (perm) => {
+    if (perm === 'login') return isLoggedIn.value
+    if (perm === 'chief') return isChiefOrAdmin.value
+    if (perm === 'accounts') return showAccounts.value
+    if (perm === 'knowledge') return showKnowledge.value
+    return true
+  }
+  return src.sections
+    .filter((sec) => sec && ok(sec.perm))
+    .map((sec) => ({
+      ...sec,
+      items: (sec.items || []).filter((it) => it && it.route && ok(it.perm)),
+    }))
+    .filter((sec) => (sec.items && sec.items.length) || sec.route)
+})
+async function loadMenu() {
+  try {
+    const { data } = await api.get('/menu')
+    const m = data && data.menu
+    if (m && Array.isArray(m.sections)) menuFile.value = m
+  } catch (e) { /* 读不到就用内置默认菜单 */ }
+}
+
 const showAccounts = computed(() => isLoggedIn.value && accountsVisible.value)
 // 「家族知识库」菜单是否显示（传承服务器在线时）
 const showKnowledge = computed(() => isLoggedIn.value && kbOnline.value)
@@ -455,6 +437,7 @@ async function loadKbStatus() {
 
 onMounted(() => {
   updateLoginState()
+  loadMenu()                 // 左侧菜单：优先读服务器菜单文件
   openGroupIfNeeded(router.currentRoute.value.path)
   loadSettings()
   loadAccounts()

@@ -66,6 +66,9 @@ object Prefs {
             .putBoolean("remoteOn", enabled).apply()
     }
 
+    /** 只更新 token（校验发现网页里那份更新时同步回 Prefs，账号/角色/资料保持不变） */
+    fun setToken(c: Context, t: String) { sp(c).edit().putString("token", t).apply() }
+
     fun clearToken(c: Context) {
         sp(c).edit().remove("token").remove("tokenUser").remove("role").apply()
     }
