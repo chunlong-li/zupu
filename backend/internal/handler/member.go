@@ -330,7 +330,8 @@ func applyAdoptions(db *sql.DB, memberID int64, m *Member) {
 
 // applyCreate 实际执行新增成员（供直接写入与审核通过合并共用）
 func (h *MemberHandler) applyCreate(m *Member, changedBy int, changedByName string) (*Member, error) {
-	// 如果姓氏为空，从 settings 表读取 family_surname 并自动填充
+	// 姓氏为空 → 自动填本族姓（外姓入谱开关开时也一样，留空即本族姓，省事；用户可自己填别的姓）。
+	// 开关只管「是否允许非本族姓」，不改变这条兜底规则。
 	if m.Surname == "" {
 		var familySurname string
 		h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'family_surname'`).Scan(&familySurname)
@@ -437,7 +438,13 @@ func (h *MemberHandler) applyUpdate(id int64, m *Member, changedBy int, changedB
 		oldBranchID = old.BranchID
 		_ = recordVersion(h.DB, "member", id, old, changedBy, changedByName, "修改")
 	}
-	// 自动设置全名 = 姓氏 + 名字
+	// 自动设置全名 = 姓氏 + 名字（姓氏用成员自己的，外姓不会被换成本族姓）；
+	// 开关开时允许把姓氏清空 → 回落本族姓，避免出现「无姓」成员（关时保持原样，不加强限制）
+	if m.Surname == "" && AllowForeignSurname(h.DB) {
+		var familySurname string
+		h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'family_surname'`).Scan(&familySurname)
+		m.Surname = familySurname
+	}
 	m.Name = m.Surname + m.GivenName
 	// 同步房支：若 branch_id 给定则回填 branch 名称；否则若 branch 文本能匹配则回填 branch_id
 	m.syncBranch(h.DB)
@@ -488,12 +495,14 @@ func (h *MemberHandler) Rename(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	var req struct {
 		GivenName string `json:"given_name"`
+		Surname   string `json:"surname"` // 仅「外姓入谱」开关开时生效；关时忽略，沿用原姓（保持改前行为）
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误"})
 		return
 	}
 	req.GivenName = strings.TrimSpace(req.GivenName)
+	req.Surname = strings.TrimSpace(req.Surname)
 	if req.GivenName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "名不能为空"})
 		return
@@ -509,7 +518,7 @@ func (h *MemberHandler) Rename(c *gin.Context) {
 		return
 	}
 	uid, uname := currentUser(c)
-	res, err := h.applyRename(id, req.GivenName, uid, uname)
+	res, err := h.applyRename(id, req.Surname, req.GivenName, uid, uname)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			c.JSON(http.StatusNotFound, gin.H{"error": "成员不存在"})
@@ -521,8 +530,9 @@ func (h *MemberHandler) Rename(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
-// applyRename 实际执行改名，返回结果 map
-func (h *MemberHandler) applyRename(id int64, givenName string, changedBy int, changedByName string) (gin.H, error) {
+// applyRename 实际执行改名，返回结果 map。
+// newSurname 仅在「外姓入谱」开关开且非空时生效；否则沿用原姓（改前行为：姓氏不可改）。
+func (h *MemberHandler) applyRename(id int64, newSurname, givenName string, changedBy int, changedByName string) (gin.H, error) {
 	// 读取当前成员
 	var oldName, oldSurname, formerName string
 	err := h.DB.QueryRow(`SELECT name, surname, COALESCE(former_name,'') FROM members WHERE id = ?`, id).
@@ -534,8 +544,11 @@ func (h *MemberHandler) applyRename(id int64, givenName string, changedBy int, c
 		return nil, err
 	}
 
-	// 姓氏不可改，沿用原姓
-	newName := oldSurname + givenName
+	newSurname = strings.TrimSpace(newSurname)
+	if newSurname == "" || !AllowForeignSurname(h.DB) {
+		newSurname = oldSurname // 姓氏不可改：沿用原姓
+	}
+	newName := newSurname + givenName
 
 	// 曾用名：旧名若与新名不同且尚未记录，则追加
 	if oldName != "" && oldName != newName {
@@ -563,7 +576,7 @@ func (h *MemberHandler) applyRename(id int64, givenName string, changedBy int, c
 
 	// 更新成员姓名与曾用名
 	_, err = h.DB.Exec(`UPDATE members SET surname=?, given_name=?, name=?, former_name=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
-		oldSurname, givenName, newName, formerName, id)
+		newSurname, givenName, newName, formerName, id)
 	if err != nil {
 		return nil, err
 	}

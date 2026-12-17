@@ -148,7 +148,8 @@ function draftTarget(row) {
 
 function draftSummary(row) {
   const p = parsePayload(row)
-  if (row.action === 'rename') return `改为「${p.given_name || ''}」`
+  // 改名：带上姓（外姓入谱开关开时可能连姓一起改，只显示名会看不出来）
+  if (row.action === 'rename') return `改为「${(p.surname || '') + (p.given_name || '')}」`
   if (row.action === 'delete') {
     // 删除类无字段级差异，展示对象提示
     return '删除该记录'

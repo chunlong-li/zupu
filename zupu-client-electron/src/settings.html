@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+<title>客户端设置</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: "Microsoft YaHei UI", "Noto Sans CJK SC", "PingFang SC", system-ui, sans-serif;
+    background: #F4F5F7; color: #17181A; display: flex; overflow: hidden;
+    -webkit-user-select: none; user-select: none;
+  }
+  .nav { width: 150px; flex: none; background: #fff; border-right: 1px solid #EDEFF3; padding: 16px 10px; }
+  .nav .brand { display: flex; align-items: center; gap: 9px; padding: 2px 8px 16px; }
+  .nav .logo {
+    width: 30px; height: 30px; border-radius: 9px; flex: none;
+    background: linear-gradient(135deg, #3B6FE0, #7C9BF0);
+    color: #fff; display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700;
+  }
+  .nav .name { font-size: 13.5px; font-weight: 600; }
+  .nav button {
+    display: block; width: 100%; text-align: left; border: 0; background: transparent;
+    padding: 9px 10px; border-radius: 8px; font-family: inherit; font-size: 13.5px;
+    color: #4B5563; cursor: pointer; margin-bottom: 2px;
+  }
+  .nav button:hover { background: #F7F8FA; }
+  .nav button.active { background: #EEF3FE; color: #3B6FE0; font-weight: 600; }
+  .main { flex: 1; overflow-y: auto; padding: 26px 30px 30px; }
+  h2 { font-size: 17px; margin: 0 0 4px; }
+  .desc { font-size: 12.5px; color: #9AA1AC; margin-bottom: 16px; line-height: 1.7; }
+  .card { background: #fff; border-radius: 12px; box-shadow: 0 2px 10px rgba(16,24,40,.05); margin-bottom: 14px; overflow: hidden; }
+  .row { display: flex; align-items: center; gap: 14px; padding: 13px 16px; border-bottom: 1px solid #F1F3F6; }
+  .row:last-child { border-bottom: 0; }
+  .row .k { flex: 1; min-width: 0; }
+  .row .k b { display: block; font-size: 13.5px; font-weight: 600; margin-bottom: 3px; }
+  .row .k span { font-size: 12px; color: #9AA1AC; word-break: break-all; line-height: 1.6; }
+  .row .v { font-size: 13px; color: #4B5563; flex: none; max-width: 46%; word-break: break-all; text-align: right; }
+  input[type=text] {
+    height: 32px; padding: 0 10px; font-size: 12.5px; border: 1px solid #D5D9E0;
+    border-radius: 7px; outline: none; font-family: inherit; width: 100%; color: #4B5563;
+  }
+  input[type=text]:focus { border-color: #3B6FE0; box-shadow: 0 0 0 3px rgba(59,111,224,.12); }
+  button.btn {
+    height: 31px; padding: 0 14px; font-size: 13px; border-radius: 7px; cursor: pointer;
+    border: 1px solid #D5D9E0; background: #fff; color: #17181A; font-family: inherit; flex: none;
+  }
+  button.btn:hover { background: #F7F8FA; }
+  button.btn.primary { background: #3B6FE0; border-color: #3B6FE0; color: #fff; font-weight: 600; }
+  button.btn.primary:hover { background: #3163CC; }
+  button.btn.danger { color: #C23B3B; border-color: #F0C9C9; }
+  button.btn:disabled { opacity: .55; cursor: default; }
+  .switch { position: relative; width: 40px; height: 22px; flex: none; }
+  .switch input { display: none; }
+  .switch i { position: absolute; inset: 0; border-radius: 11px; background: #D5D9E0; transition: .16s; cursor: pointer; }
+  .switch i::after {
+    content: ''; position: absolute; width: 18px; height: 18px; border-radius: 50%;
+    background: #fff; top: 2px; left: 2px; transition: .16s; box-shadow: 0 1px 3px rgba(0,0,0,.2);
+  }
+  .switch input:checked + i { background: #3B6FE0; }
+  .switch input:checked + i::after { transform: translateX(18px); }
+  .seg { display: flex; gap: 0; border: 1px solid #D5D9E0; border-radius: 7px; overflow: hidden; flex: none; }
+  .seg button {
+    border: 0; background: #fff; padding: 0 14px; height: 30px; font-size: 13px;
+    font-family: inherit; cursor: pointer; color: #4B5563;
+  }
+  .seg button + button { border-left: 1px solid #D5D9E0; }
+  .seg button.on { background: #EEF3FE; color: #3B6FE0; font-weight: 600; }
+  .pin { font-family: ui-monospace, Consolas, monospace; font-size: 17px; letter-spacing: 3px; font-weight: 700; }
+  .url { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: #3B6FE0; word-break: break-all; -webkit-user-select: text; user-select: text; }
+  .msg { font-size: 12.5px; min-height: 18px; margin: 2px 0 12px; }
+  .msg.ok { color: #1D8F4E; }
+  .msg.err { color: #C23B3B; }
+  .section { display: none; }
+  .section.active { display: block; }
+</style>
+</head>
+<body>
+  <div class="nav">
+    <div class="brand">
+      <div class="logo">族</div>
+      <div class="name">客户端设置</div>
+    </div>
+    <button data-sec="datadir" class="active">数据目录</button>
+    <button data-sec="update">客户端更新</button>
+    <button data-sec="server">服务端</button>
+    <button data-sec="startup">开机自启</button>
+    <button data-sec="close">关闭行为</button>
+    <button data-sec="cache">缓存与日志</button>
+    <button data-sec="account">账号</button>
+    <button data-sec="sync" hidden>开启被控</button>
+    <button data-sec="about">关于</button>
+  </div>
+
+  <div class="main">
+    <!-- 数据目录 -->
+    <div class="section active" id="sec-datadir">
+      <h2>数据目录</h2>
+      <div class="desc">登录信息、缓存与日志都放在这里。绿色版可用环境变量 <b>ZUPU_DATA_DIR</b> 指到别处。</div>
+      <div class="card">
+        <div class="row">
+          <div class="k"><b>当前目录</b><span id="dd-path">—</span></div>
+          <button class="btn" id="dd-open">打开文件夹</button>
+          <button class="btn" id="dd-copy">复制路径</button>
+        </div>
+        <div class="row">
+          <div class="k"><b>操作</b><span>打开文件夹，或复制完整路径</span></div>
+        </div>
+      </div>
+      <div class="msg" id="msg-datadir"></div>
+    </div>
+
+    <!-- 客户端更新 -->
+    <div class="section" id="sec-update">
+      <h2>客户端更新</h2>
+      <div class="desc">只覆盖程序文件，登录信息与缓存（数据目录）都会保留。</div>
+      <div class="card">
+        <div class="row">
+          <div class="k"><b>当前版本</b><span id="up-version">—</span></div>
+        </div>
+        <div class="row">
+          <div class="k"><b>更新源</b><span>留空使用默认源</span></div>
+        </div>
+        <div class="row">
+          <div class="k"><input type="text" id="up-feed" placeholder="https://zupu-update.lijiacore.com:4440/Client/electron/latest.json"></div>
+          <button class="btn" id="up-feed-save">保存</button>
+        </div>
+        <div class="row">
+          <div class="k"><b>检查并更新</b><span id="up-status">下载后会自动打开安装程序</span></div>
+          <button class="btn primary" id="up-check">检查并更新</button>
+        </div>
+      </div>
+      <div class="msg" id="msg-update"></div>
+    </div>
+
+    <!-- 服务端 -->
+    <div class="section" id="sec-server">
+      <h2>服务端</h2>
+      <div class="desc">全量包：下载解压即安装/更新；<b>data 与 knowledge 目录永不覆盖</b>。</div>
+      <div class="card">
+        <div class="row">
+          <div class="k"><b>安装状态</b><span id="sv-state">检查中…</span></div>
+          <div class="v" id="sv-running">—</div>
+        </div>
+        <div class="row">
+          <div class="k"><b>安装目录</b><span id="sv-dir">—</span></div>
+          <button class="btn" id="sv-pick">选择…</button>
+          <button class="btn" id="sv-open">打开</button>
+        </div>
+        <div class="row">
+          <div class="k"><b>更新源</b><span>包清单地址，留空用默认</span></div>
+        </div>
+        <div class="row">
+          <div class="k"><input type="text" id="sv-feed" placeholder="https://zupu-update.lijiacore.com:4440/packages.json"></div>
+          <button class="btn" id="sv-feed-save">保存</button>
+        </div>
+        <div class="row">
+          <div class="k"><b>知识库地址</b><span>族谱系统联动的传承服务器地址，留空用本机默认 http://127.0.0.1:8090</span></div>
+        </div>
+        <div class="row">
+          <div class="k"><input type="text" id="sv-kb" placeholder="http://127.0.0.1:8090"></div>
+          <button class="btn" id="sv-kb-save">保存</button>
+        </div>
+        <div class="row">
+          <div class="k"><b>安装与更新</b><span>下载最新稳定版并解压到安装目录</span></div>
+          <button class="btn primary" id="sv-install">安装 / 更新</button>
+        </div>
+        <div class="row">
+          <div class="k"><b>运行</b><span>启动或停止本地服务端</span></div>
+          <button class="btn" id="sv-start">启动</button>
+          <button class="btn danger" id="sv-stop">停止</button>
+        </div>
+      </div>
+      <div class="msg" id="msg-server"></div>
+    </div>
+
+    <!-- 开机自启 -->
+    <div class="section" id="sec-startup">
+      <h2>开机自启</h2>
+      <div class="desc">登录系统后自动启动；服务端需先安装。</div>
+      <div class="card">
+        <div class="row">
+          <div class="k"><b>客户端开机自启</b><span>打开电脑后自动启动族谱客户端</span></div>
+          <label class="switch"><input id="sw-client-auto" type="checkbox"><i></i></label>
+        </div>
+        <div class="row">
+          <div class="k"><b>服务端开机自启</b><span>打开电脑后自动启动本地服务端</span></div>
+          <label class="switch"><input id="sw-server-auto" type="checkbox"><i></i></label>
+        </div>
+        <div class="row">
+          <div class="k"><b>自启方式</b><span id="au-mechanism">—</span></div>
+        </div>
+      </div>
+      <div class="msg" id="msg-startup"></div>
+    </div>
+
+    <!-- 关闭行为 -->
+    <div class="section" id="sec-close">
+      <h2>关闭行为</h2>
+      <div class="desc">点窗口右上角的 ✕ 时怎么处理。托盘图标里也有「退出族谱客户端」。</div>
+      <div class="card">
+        <div class="row">
+          <div class="k"><b>关闭窗口时</b><span>直接退出，或留在后台继续跑同步</span></div>
+          <div class="seg">
+            <button data-close="quit" id="cg-quit">直接退出</button>
+            <button data-close="tray" id="cg-tray">后台运行</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="k"><b>每次关闭都询问</b><span>关掉后直接按上面的选择执行，不再弹窗</span></div>
+          <label class="switch"><input id="sw-close-ask" type="checkbox"><i></i></label>
+        </div>
+      </div>
+      <div class="msg" id="msg-close"></div>
+    </div>
+
+    <!-- 缓存与日志 -->
+    <div class="section" id="sec-cache">
+      <h2>缓存与日志</h2>
+      <div class="desc">页面显示异常时可先清一次缓存。</div>
+      <div class="card">
+        <div class="row">
+          <div class="k"><b>网页缓存占用</b><span>清了不会退出登录</span></div>
+          <div class="v" id="ca-size">计算中…</div>
+          <button class="btn" id="ca-clear">清理</button>
+        </div>
+        <div class="row">
+          <div class="k"><b>日志目录</b><span id="ca-logs">—</span></div>
+          <button class="btn" id="ca-open-logs">打开</button>
+        </div>
+      </div>
+      <div class="msg" id="msg-cache"></div>
+    </div>
+
+    <!-- 账号 -->
+    <div class="section" id="sec-account">
+      <h2>账号</h2>
+      <div class="desc">当前登录的账号，以及切换账号 / 退出登录。</div>
+      <div class="card">
+        <div class="row">
+          <div class="k"><b id="ac-user">—</b><span id="ac-role">—</span></div>
+          <button class="btn" id="ac-switch">切换账号…</button>
+        </div>
+        <div class="row">
+          <div class="k"><b>退出登录</b><span>清除本机保存的登录状态，回到登录界面</span></div>
+          <button class="btn danger" id="ac-logout">退出登录</button>
+        </div>
+      </div>
+      <div class="msg" id="msg-account"></div>
+    </div>
+
+    <!-- 开启被控（功能暂时关闭，整段隐藏） -->
+    <div class="section" id="sec-sync">
+      <h2>开启被控</h2>
+      <div class="desc">手机连上本机后，操作与数据实时同步；电脑此时只读。</div>
+      <div class="card">
+        <div class="row">
+          <div class="k"><b>允许被控</b><span>打开后手机可连入本机</span></div>
+          <label class="switch"><input id="sw-remote" type="checkbox"><i></i></label>
+        </div>
+        <div class="row" id="row-sync-info" hidden>
+          <div class="k">
+            <b>地址</b>
+            <span>在手机上填写这个地址</span>
+          </div>
+          <div class="v" id="sy-addr">—</div>
+        </div>
+        <div class="row" id="row-sync-pin" hidden>
+          <div class="k">
+            <b>被控码</b>
+            <span>手机上填写这串数字</span>
+          </div>
+          <div class="v pin" id="sy-pin">—</div>
+        </div>
+        <div class="row" id="row-sync-clients" hidden>
+          <div class="k"><b>手机活动</b><span>手机通过本机打开页面/操作的次数</span></div>
+          <div class="v" id="sy-clients">暂无</div>
+        </div>
+        <div class="row" id="row-sync-phone" hidden>
+          <div class="k"><b>手机端打开地址</b><span>手机必须用这个 http:// 地址打开，才能连被控</span></div>
+          <div class="v" id="sy-phone">—</div>
+        </div>
+        <div class="row" id="row-sync-proxy" hidden>
+          <div class="k"><b>手机请求</b><span>手机是否真的连到了这台电脑</span></div>
+          <div class="v" id="sy-proxy">—</div>
+        </div>
+        <div class="row" id="row-sync-last" hidden>
+          <div class="k"><b>最近连接</b><span>手机最后一次连入的记录</span></div>
+          <div class="v" id="sy-last">—</div>
+        </div>
+      </div>
+      <div class="msg" id="msg-sync"></div>
+    </div>
+
+    <!-- 关于 -->
+    <div class="section" id="sec-about">
+      <h2>关于</h2>
+      <div class="desc">客户端只是网页版族谱系统的桌面外壳，所有数据以服务器为准。</div>
+      <div class="card">
+        <div class="row" id="row-version">
+          <div class="k"><b>版本信息</b><span id="ab-version">—</span><span id="ab-channel" style="color:#9AA1AC"></span></div>
+          <div class="v" id="ab-version-hit" style="cursor:pointer;user-select:none">点我</div>
+        </div>
+        <div class="row">
+          <div class="k"><b>程序目录</b><span id="ab-appdir">—</span></div>
+          <button class="btn" id="ab-open">打开</button>
+        </div>
+        <div class="row"><div class="k"><b>服务器</b><span id="ab-server">—</span></div></div>
+        <div class="row">
+          <div class="k"><b>官网 / 下载</b><span>zupu-update.lijiacore.com</span></div>
+          <button class="btn" id="ab-home">打开官网</button>
+        </div>
+        <div class="row">
+          <div class="k"><b>关于族谱客户端</b><span>版本、运行环境与协议信息</span></div>
+          <button class="btn" id="ab-about">查看</button>
+        </div>
+      </div>
+      <div class="msg" id="msg-about"></div>
+    </div>
+  </div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const api = window.zupuClient;
+  let info = null;
+
+  function msg(id, text, kind) {
+    const el = $(id);
+    el.textContent = text || '';
+    el.className = 'msg' + (kind ? ' ' + kind : '');
+  }
+
+  document.querySelectorAll('.nav button').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('.nav button').forEach((x) => x.classList.remove('active'));
+      document.querySelectorAll('.section').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      $('sec-' + b.dataset.sec).classList.add('active');
+      if (b.dataset.sec === 'cache') refreshCacheSize();
+      if (b.dataset.sec === 'server') refreshServer();
+    });
+  });
+
+  // ── 数据目录 ──
+  $('dd-open').addEventListener('click', () => api.openPath('data'));
+  $('dd-copy').addEventListener('click', async () => {
+    await api.copyText(info.dataDir);
+    msg('msg-datadir', '路径已复制', 'ok');
+  });
+
+  // ── 客户端更新 ──
+  $('up-feed-save').addEventListener('click', async () => {
+    const r = await api.setFeeds({ clientFeed: $('up-feed').value.trim() });
+    msg('msg-update', r.ok ? '更新源已保存' : ('保存失败：' + r.error), r.ok ? 'ok' : 'err');
+  });
+  $('up-check').addEventListener('click', async () => {
+    msg('msg-update', '正在检查…');
+    const r = await api.checkUpdate();
+    if (!r.ok) { msg('msg-update', '检查失败：' + r.error, 'err'); return; }
+    if (!r.hasUpdate) { msg('msg-update', '已经是最新版本（' + r.current + '）', 'ok'); return; }
+    msg('msg-update', '发现新版本 ' + r.latest + '，开始下载…');
+    api.startUpdate(r.url, r.zipUrl, r.zipSha);
+    msg('msg-update', '已在单独的窗口里下载，完成后会自动打开安装程序', 'ok');
+  });
+
+  // ── 服务端 ──
+  async function refreshServer() {
+    const s = await api.serverStatus();
+    $('sv-state').textContent = s.installed ? '已安装' + (s.version ? '（' + s.version + '）' : '') : '未安装';
+    $('sv-dir').textContent = s.dir || '—';
+    $('sv-running').textContent = s.running ? '运行中' : '未运行';
+    $('sv-running').style.color = s.running ? '#1D8F4E' : '#9AA1AC';
+  }
+  $('sv-pick').addEventListener('click', async () => {
+    const r = await api.pickServerDir();
+    if (r.ok && r.dir) { msg('msg-server', '安装目录已改为 ' + r.dir, 'ok'); refreshServer(); }
+  });
+  $('sv-open').addEventListener('click', () => api.openPath('server'));
+  $('sv-kb-save').addEventListener('click', async () => {
+    const r = await api.setKbUrl($('sv-kb').value.trim());
+    msg('msg-server', r.ok ? '知识库地址已保存（下次启动服务端生效）' : '保存失败', r.ok ? 'ok' : 'err');
+  });
+  $('sv-feed-save').addEventListener('click', async () => {
+    const r = await api.setFeeds({ serverFeed: $('sv-feed').value.trim() });
+    msg('msg-server', r.ok ? '更新源已保存' : ('保存失败：' + r.error), r.ok ? 'ok' : 'err');
+  });
+  $('sv-install').addEventListener('click', async () => {
+    msg('msg-server', '正在下载服务端…');
+    $('sv-install').disabled = true;
+    const off = api.onServerProgress ? api.onServerProgress((p) => msg('msg-server', p.text)) : null;
+    const r = await api.installServer();
+    if (off) off();
+    $('sv-install').disabled = false;
+    msg('msg-server', r.ok ? ('服务端 ' + (r.version || '') + ' 已安装，点「启动」运行') : ('安装失败：' + r.error), r.ok ? 'ok' : 'err');
+    refreshServer();
+  });
+  $('sv-start').addEventListener('click', async () => {
+    const r = await api.startServer();
+    msg('msg-server', r.ok ? '已启动，稍等几秒' : ('启动失败：' + r.error), r.ok ? 'ok' : 'err');
+    setTimeout(refreshServer, 4000);
+  });
+  $('sv-stop').addEventListener('click', async () => {
+    const r = await api.stopServer();
+    msg('msg-server', r.ok ? '已停止' : ('停止失败：' + (r.error || '未知原因')), r.ok ? 'ok' : 'err');
+    setTimeout(refreshServer, 1500);
+  });
+
+  // ── 开机自启 ──
+  $('sw-client-auto').addEventListener('change', async () => {
+    const on = $('sw-client-auto').checked;
+    const r = await api.setAutostart(on);
+    msg('msg-startup', r.ok ? (on ? '客户端已设为开机自启' : '已取消客户端自启') : ('设置失败：' + r.error), r.ok ? 'ok' : 'err');
+    if (!r.ok) $('sw-client-auto').checked = !on;
+  });
+  $('sw-server-auto').addEventListener('change', async () => {
+    const on = $('sw-server-auto').checked;
+    const r = await api.setServerAutostart(on);
+    msg('msg-startup', r.ok ? (on ? '服务端已设为开机自启' : '已取消服务端自启') : ('设置失败：' + r.error), r.ok ? 'ok' : 'err');
+    if (!r.ok) $('sw-server-auto').checked = !on;
+  });
+
+  // ── 关闭行为 ──
+  function paintClose(action) {
+    $('cg-quit').classList.toggle('on', action === 'quit');
+    $('cg-tray').classList.toggle('on', action !== 'quit');
+  }
+  document.querySelectorAll('[data-close]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const action = b.dataset.close;
+      await api.setCloseAction(action);
+      paintClose(action);
+      msg('msg-close', action === 'quit' ? '点 ✕ 将直接退出客户端' : '点 ✕ 将留在后台运行', 'ok');
+    });
+  });
+  $('sw-close-ask').addEventListener('change', async () => {
+    await api.setCloseAsk($('sw-close-ask').checked);
+    msg('msg-close', $('sw-close-ask').checked ? '下次关闭会弹窗询问' : '不再弹窗，直接执行上面的选择', 'ok');
+  });
+
+  // ── 缓存 ──
+  async function refreshCacheSize() {
+    $('ca-size').textContent = '计算中…';
+    const r = await api.getCacheSize();
+    $('ca-size').textContent = r.ok ? r.text : '未知';
+  }
+  $('ca-clear').addEventListener('click', async () => {
+    msg('msg-cache', '正在清理…');
+    const r = await api.clearCache();
+    msg('msg-cache', r.ok ? '缓存已清理' : ('清理失败：' + r.error), r.ok ? 'ok' : 'err');
+    refreshCacheSize();
+  });
+  $('ca-open-logs').addEventListener('click', () => api.openPath('logs'));
+
+  // ── 账号 ──
+  $('ac-switch').addEventListener('click', () => api.showLogin());
+  $('ac-logout').addEventListener('click', async () => {
+    await api.logout();
+    msg('msg-account', '已退出登录', 'ok');
+    setTimeout(loadAll, 500);
+  });
+
+  // ── 同步 ──
+  function paintSyncInfo(rm) {
+    const on = !!rm.enabled;
+    $('row-sync-info').hidden = !on;
+    $('row-sync-pin').hidden = !on;
+    $('row-sync-clients').hidden = !on;
+    if (!on) return;
+    $('sy-addr').textContent = (rm.host || '') + ':' + (rm.port || '');
+    $('sy-pin').textContent = rm.pin || '—';
+    var px2 = rm.proxy;
+    var act = '暂无';
+    if (px2 && px2.count) {
+      var at = new Date(px2.lastAt || Date.now());
+      var hhmm = ('0' + at.getHours()).slice(-2) + ':' + ('0' + at.getMinutes()).slice(-2);
+      act = px2.count + ' 次请求 · 最近 ' + hhmm;
+    }
+    $('sy-clients').textContent = act + ((rm.clients || 0) > 0 ? '（同步连接 ' + rm.clients + '）' : '');
+
+    if (rm.lastError) {
+      msg('msg-sync', '❌ 被控启动失败：' + rm.lastError + '（端口 ' + rm.port + ' 可能被占用，关掉其他客户端实例后重开本页）', 'err');
+    } else {
+      msg('msg-sync', '');
+    }
+
+    $('row-sync-phone').hidden = !rm.phoneUrl;
+    $('sy-phone').textContent = rm.phoneUrl || '—';
+
+    var px = rm.proxy;
+    var rowProxy = $('row-sync-proxy');
+    if (rowProxy) {
+      rowProxy.hidden = false;
+      if (!px || !px.count) {
+        $('sy-proxy').textContent = '还没有收到手机请求（手机可能没连这台电脑）';
+      } else {
+        var t2 = new Date(px.lastAt || Date.now());
+        var hm = ('0' + t2.getHours()).slice(-2) + ':' + ('0' + t2.getMinutes()).slice(-2) + ':' + ('0' + t2.getSeconds()).slice(-2);
+        $('sy-proxy').textContent = '共 ' + px.count + ' 次 · 最近 ' + hm + ' ' + px.lastMethod + ' ' + px.lastPath;
+      }
+    }
+
+    var la = rm.lastAttempt;
+    var rowLast = $('row-sync-last');
+    if (!la) {
+      rowLast.hidden = true;
+    } else {
+      rowLast.hidden = false;
+      var d = new Date(la.time || Date.now());
+      var hh = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2);
+      var map = {
+        ok: '✅ 连接成功',
+        pin: '❌ 配对码不对',
+        busy: '❌ 已连满 3 台',
+        'no-hello': '❌ 连上后没有握手'
+      };
+      $('sy-last').textContent = hh + ' · ' + (la.ip || '未知 IP') + ' · ' + (map[la.result] || la.result);
+    }
+  }
+
+  let syncTimer = null;
+  async function paintSync() {
+    const rm = await api.getRemote();
+    $('sw-remote').checked = !!rm.enabled;
+    paintSyncInfo(rm);
+    // 被控开着时每 2 秒刷新一次，手机连入/断开能立刻看到
+    if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
+    if (rm.enabled) {
+      syncTimer = setInterval(async () => {
+        try { paintSyncInfo(await api.getRemote()); } catch (e) {}
+      }, 2000);
+    }
+  }
+
+  $('sw-remote').addEventListener('change', async () => {
+    const on = $('sw-remote').checked;
+    const r = await api.setRemote(on);
+    if (!r.ok) { msg('msg-sync', '开启失败：' + (r.error || ''), 'err'); $('sw-remote').checked = false; return; }
+    msg('msg-sync', on ? '已开启，手机可以连入了' : '已关闭', 'ok');
+    await paintSync();
+  });
+
+  // ── 关于 ──
+  $('ab-open').addEventListener('click', () => api.openPath('app'));
+
+  // ── 加载 ──
+  // ── 关于：官网 / 详情 ──
+  const abHome = $('ab-home');
+  if (abHome) abHome.addEventListener('click', () => api.openHome());
+  const abAbout = $('ab-about');
+  if (abAbout) abAbout.addEventListener('click', async () => {
+    const a = await api.getAboutInfo();
+    msg('msg-about',
+      '版本 ' + a.version + ' · ' + a.platform + ' · Electron ' + a.electron +
+      ' ｜ 服务器 ' + a.serverUrl + ' ｜ 数据目录 ' + a.dataDir + ' ｜ 同步协议 v' + a.proto,
+      'ok');
+  });
+
+  // ── 点版本号 5 次 → 开启测试版通道 ──
+  let versionClicks = 0;
+  let versionClickTimer = null;
+  const versionHit = $('ab-version-hit');
+  if (versionHit) {
+    versionHit.addEventListener('click', async () => {
+      versionClicks++;
+      clearTimeout(versionClickTimer);
+      versionClickTimer = setTimeout(() => { versionClicks = 0; }, 2500);
+      if (versionClicks < 5) return;
+      versionClicks = 0;
+      const now = await api.getAboutInfo();
+      const next = (now && now.channel === 'beta') ? 'stable' : 'beta';
+      const r = await api.setUpdateChannel(next);
+      msg('msg-about', next === 'beta'
+        ? '已开启「测试版」更新通道：检查更新会拉测试版'
+        : '已切回「正式版」更新通道', 'ok');
+      paintChannel(r && r.channel);
+    });
+  }
+
+  function paintChannel(ch) {
+    const el = $('ab-channel');
+    if (!el) return;
+    el.textContent = ch === 'beta' ? '（测试版通道）' : '（正式版通道）';
+  }
+
+  async function loadAll() {
+    info = await api.getSettingsInfo();
+    const cfg = await api.getConfig();
+
+    // 数据目录
+    $('dd-path').textContent = info.dataDir || '—';
+
+    // 更新
+    $('up-version').textContent = info.version;
+    $('up-feed').value = info.clientFeed || '';
+
+    // 服务端
+    $('sv-feed').value = info.serverFeed || '';
+    $('sv-kb').value = info.kbUrl || '';
+    refreshServer();
+
+    // 开机自启
+    $('sw-client-auto').checked = !!info.autostart;
+    $('sw-server-auto').checked = !!info.serverAutostart;
+    $('au-mechanism').textContent = info.autostartMechanism || '';
+
+    // 关闭行为
+    paintClose(info.closeAction || 'tray');
+    $('sw-close-ask').checked = info.closeAsk !== false;
+
+    // 缓存
+    $('ca-logs').textContent = info.logsDir || '—';
+
+    // 账号
+    $('ac-user').textContent = info.user ? info.user.username : '未登录';
+    $('ac-role').textContent = info.user
+      ? ((info.user.role || info.user.role_display || '') + (info.token ? '' : '（登录状态已过期）'))
+      : '请先登录';
+
+    // 同步
+    const rm = await api.getRemote();
+    $('sw-remote').checked = !!rm.enabled;
+    paintSyncInfo(rm);
+
+    // 关于
+    paintChannel(info.updateChannel);
+    $('ab-version').textContent = info.version + ' · ' + info.platform + ' · Electron ' + (info.electron || '');
+    $('ab-appdir').textContent = info.appDir || '—';
+    $('ab-server').textContent = info.serverUrl || '—';
+
+    refreshCacheSize();
+  }
+
+  loadAll().catch((e) => {
+    document.body.insertAdjacentHTML('beforeend',
+      '<div style="position:fixed;bottom:10px;left:10px;color:#C23B3B;font-size:12px">加载失败：' + e.message + '</div>');
+  });
+</script>
+</body>
+</html>

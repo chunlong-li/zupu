@@ -3,7 +3,7 @@
     <div class="epc-grid" ref="gridRef" :style="{ '--cols': paddedCells.length }">
       <div v-for="(cell, ci) in paddedCells" :key="'cell' + ci"
            class="epc-cell" :class="['epc-' + cell.type, { blank: !cell.text }]">
-        <span v-if="cell.text" class="epc-vtext">{{ cell.text }}</span>
+        <span v-if="cell.text" class="epc-vtext"><TcyText :text="cell.text" /></span>
       </div>
     </div>
   </div>
@@ -38,6 +38,8 @@
 
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import TcyText from '../TcyText.vue'
+import { sliceVerticalText } from '../../utils/verticalText'
 
 const gridRef = ref(null)
 const measuredH = ref(0)
@@ -85,7 +87,7 @@ const cells = computed(() => {
     if (head) out.push({ type: 'head', text: head })
     const text = clean(e.content)
     const n = charsPerCol.value
-    for (let i = 0; i < text.length; i += n) out.push({ type: 'text', text: text.slice(i, i + n) })
+    if (text) for (const piece of sliceVerticalText(text, n)) out.push({ type: 'text', text: piece })
   }
   return out
 })

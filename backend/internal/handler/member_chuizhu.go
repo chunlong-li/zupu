@@ -17,10 +17,11 @@ const (
 
 // ChuiZhuSpouse 行传中配偶一列（配 / 继配 / 侧室）
 type ChuiZhuSpouse struct {
-	Name       string `json:"name"`        // 王氏
-	Rel        string `json:"rel"`         // 配 / 繼配 / 側室
-	BirthDeath string `json:"birth_death"` // 生X卒Y
-	Bio        string `json:"bio"`         // 生平条目正文
+	Name         string `json:"name"`          // 传统写法：王氏（默认关时用）
+	PersonalName string `json:"personal_name"` // 本人姓名：王秀兰（谱书「配偶名稱」开关打开时用；数据里只写「王氏」也能拼出全名）
+	Rel          string `json:"rel"`           // 配 / 繼配 / 側室
+	BirthDeath   string `json:"birth_death"`   // 生X卒Y
+	Bio          string `json:"bio"`           // 生平条目正文
 }
 
 // ChuiZhuMember 垂珠体单个成员
@@ -86,6 +87,7 @@ type ChuiZhuResponse struct {
 type chuiZhuNode struct {
 	id, generation, gender, fatherID                    int64
 	givenName, name, surname, zi, hao, rank, recordType string
+	famSurname                                          string // 本族姓（settings.family_surname）：只用于判断「是不是外姓」，不外显
 	clanType                                            string
 	birth, death, burial                                string
 	birthLunar, birthGanzhi, birthEra                   string
@@ -106,7 +108,7 @@ type chuiZhuNode struct {
 
 type chuiZhuSpouse struct {
 	id                                int64
-	surname, name, typ                string
+	surname, givenName, name, typ     string
 	birth, death                      string
 	birthLunar, birthGanzhi, birthEra string
 	deathLunar, deathGanzhi, deathEra string
@@ -126,6 +128,11 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			showDaughters = v != "0"
 		}
 	}
+	// 本族姓：行传/垂珠体传统上只写「名」（姓是共用的）。外姓成员若也只写名，
+	// 谱书上就看不出他姓什么 → 这类成员改写全名（见 chuiZhuName）。
+	famSurname := ""
+	_ = h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'family_surname'), '')`).Scan(&famSurname)
+	famSurname = strings.TrimSpace(famSurname)
 
 	bcond, bargs := BranchScope(c, h.DB, "branch_id")
 	mq := `SELECT id, generation, surname, given_name, name, zi, hao, rank, gender, father_id,
@@ -157,9 +164,10 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		}
 		nodes = append(nodes, n)
 		byID[n.id] = n
+		n.famSurname = famSurname
 	}
 
-	spq := `SELECT id, member_id, COALESCE(surname,''), COALESCE(name,''), COALESCE(type,''),
+	spq := `SELECT id, member_id, COALESCE(surname,''), COALESCE(given_name,''), COALESCE(name,''), COALESCE(type,''),
 		COALESCE(birth_gregorian,''), COALESCE(death_gregorian,''),
 		COALESCE(birth_lunar,''), COALESCE(birth_ganzhi,''), COALESCE(birth_era,''),
 		COALESCE(death_lunar,''), COALESCE(death_ganzhi,''), COALESCE(death_era,'')
@@ -177,7 +185,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 	for spRows.Next() {
 		var mid int64
 		s := chuiZhuSpouse{}
-		if err := spRows.Scan(&s.id, &mid, &s.surname, &s.name, &s.typ, &s.birth, &s.death,
+		if err := spRows.Scan(&s.id, &mid, &s.surname, &s.givenName, &s.name, &s.typ, &s.birth, &s.death,
 			&s.birthLunar, &s.birthGanzhi, &s.birthEra, &s.deathLunar, &s.deathGanzhi, &s.deathEra); err != nil {
 			continue
 		}
@@ -596,8 +604,9 @@ func chuiZhuToMember(n *chuiZhuNode) ChuiZhuMember {
 	spouses := []ChuiZhuSpouse{}
 	for _, s := range n.spouses {
 		spouses = append(spouses, ChuiZhuSpouse{
-			Name: chuiZhuSpouseName(s),
-			Rel:  spouseRelLabel(s.typ),
+			Name:         chuiZhuSpouseName(s),
+			PersonalName: chuiZhuSpousePersonalName(s),
+			Rel:          spouseRelLabel(s.typ),
 			BirthDeath: formatBirthDeathCN(s.birth, s.birthLunar, s.birthGanzhi, s.birthEra,
 				s.death, s.deathLunar, s.deathGanzhi, s.deathEra),
 			Bio: s.bio,
@@ -641,6 +650,27 @@ func chuiZhuSpouseName(s chuiZhuSpouse) string {
 		return s.surname + "氏"
 	}
 	return s.name
+}
+
+// 行傳配偶本人的名字：王秀兰 / 公孙大娘。
+// 老譜數據常把配偶只寫成「王氏」（surname=王、name=王氏，given_name 空）→ 保持「王氏」；
+// 有 given_name 時拼成「王秀兰」；name 本身已是全名（如「公孙大娘」）→ 原樣返回。
+func chuiZhuSpousePersonalName(s chuiZhuSpouse) string {
+	name := strings.TrimSpace(s.name)
+	full := strings.TrimSpace(s.surname + s.givenName)
+	if strings.HasSuffix(name, "氏") && full != "" && full != name {
+		return full
+	}
+	if name != "" {
+		return name
+	}
+	if full != "" {
+		return full
+	}
+	if s.surname != "" {
+		return s.surname + "氏"
+	}
+	return ""
 }
 
 // 行傳配偶列關係字：配 / 繼配 / 側室
@@ -687,6 +717,16 @@ func cnRank(n int) string {
 }
 
 func chuiZhuName(n *chuiZhuNode) string {
+	// 外姓成员（姓与 settings.family_surname 不同）：行传/垂珠体写全名，
+	// 否则谱书上只剩「名」，看不出他是外姓入谱的。本族姓仍按传统只写名。
+	if n.surname != "" && n.famSurname != "" && n.surname != n.famSurname {
+		if n.name != "" {
+			return n.name
+		}
+		if n.givenName != "" {
+			return n.surname + n.givenName
+		}
+	}
 	if n.givenName != "" {
 		return n.givenName
 	}

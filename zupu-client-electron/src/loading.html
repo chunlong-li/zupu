@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>族谱客户端</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: "Microsoft YaHei UI", "Noto Sans CJK SC", "PingFang SC", system-ui, sans-serif;
+    background: #F4F5F7; color: #17181A;
+    display: flex; align-items: center; justify-content: center;
+    -webkit-user-select: none; user-select: none;
+  }
+  .wrap { text-align: center; width: 460px; }
+  .logo {
+    width: 56px; height: 56px; margin: 0 auto 18px; border-radius: 14px;
+    background: linear-gradient(135deg, #3B6FE0, #6E8FF0);
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-size: 24px; font-weight: 700;
+    box-shadow: 0 6px 18px rgba(59,111,224,.28);
+  }
+  h1 { font-size: 19px; margin: 0 0 8px; font-weight: 600; }
+  .status { color: #6B7280; font-size: 13.5px; min-height: 22px; margin-bottom: 20px; }
+  .bar { height: 4px; border-radius: 2px; background: #E3E6EB; overflow: hidden; }
+  .bar i {
+    display: block; height: 100%; width: 38%; border-radius: 2px;
+    background: linear-gradient(90deg, #3B6FE0, #7C9BF0);
+    animation: run 1.25s ease-in-out infinite;
+  }
+  @keyframes run {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(280%); }
+  }
+  .hint { margin-top: 26px; color: #9AA1AC; font-size: 12.5px; line-height: 1.8; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="logo">族</div>
+    <h1>族谱客户端</h1>
+    <div class="status" id="status">正在启动…</div>
+    <div class="bar"><i></i></div>
+    <div class="hint" id="hint">正在连接服务器</div>
+  </div>
+<script>
+  (function () {
+    const el = document.getElementById('status');
+    const hint = document.getElementById('hint');
+    if (window.zupuClient && window.zupuClient.onBootStatus) {
+      window.zupuClient.onBootStatus(function (p) {
+        if (p && p.text) el.textContent = p.text;
+        if (p && p.attempt > 4) hint.textContent = '服务器还没响应，正在继续等待（最多 90 秒）…';
+      });
+    }
+  })();
+</script>
+</body>
+</html>

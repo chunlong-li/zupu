@@ -212,11 +212,12 @@ func (h *DraftHandler) applyDraft(d *EditDraft) error {
 		case "rename":
 			var req struct {
 				GivenName string `json:"given_name"`
+				Surname   string `json:"surname"` // 外姓入谱开关开时随草稿一起提交；关时忽略
 			}
 			if err := json.Unmarshal([]byte(d.Payload), &req); err != nil {
 				return err
 			}
-			_, err := mh.applyRename(d.EntityID, req.GivenName, changedBy, changedByName)
+			_, err := mh.applyRename(d.EntityID, req.Surname, req.GivenName, changedBy, changedByName)
 			return err
 		case "delete":
 			return mh.applyDelete(d.EntityID, changedBy, changedByName)

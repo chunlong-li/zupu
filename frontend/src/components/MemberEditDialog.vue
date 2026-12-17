@@ -2,7 +2,7 @@
     <el-dialog :model-value="modelValue" @update:model-value="v => emit('update:modelValue', v)" :title="editForm.id ? '编辑成员' : '新增成员'" width="750px">
       <el-form :model="editForm" label-width="90px">
         <el-row :gutter="12">
-          <el-col :span="8"><el-form-item label="姓"><el-input v-model="editForm.surname" disabled /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="姓"><el-input v-model="editForm.surname" :disabled="!allowForeignSurname" :placeholder="allowForeignSurname ? '可填外姓，留空=本族姓' : ''" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="名"><div class="hz-inline"><el-input v-model="editForm.given_name" placeholder="输入名" /><el-button size="small" text type="primary" @click="openHanzi('given_name')">生僻字</el-button></div></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="世代">
             <template v-if="editForm.record_type === '外纪'">
@@ -116,6 +116,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import { normalizeDeathFields } from '../utils/dateFormat'
 import { canViewDNA } from '../utils/auth'
+import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
 import HanziPicker from './HanziPicker.vue'
 import AccountPwDialog from './AccountPwDialog.vue'
 
@@ -126,7 +127,11 @@ const props = defineProps({
   member: { type: Object, default: null },     // 传 null = 新增
   members: { type: Array, default: () => [] }, // 父母/子女下拉的候选
   branches: { type: Array, default: () => [] },
-  familySurname: { type: String, default: '' }
+  familySurname: { type: String, default: '' },
+  // 外姓入谱（外姓同宗）开关：开时姓氏栏可自由填写/修改；关时固定本族姓（改前行为）
+  allowForeignSurname: { type: Boolean, default: false },
+  // 复姓表（后端 /settings/family-surname 下发）：姓 1 字 + 名 2 字以上时检测「疑似复姓」
+  compoundSurnames: { type: Array, default: () => [] }
 })
 const emit = defineEmits(['update:modelValue', 'saved'])
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -147,6 +152,9 @@ function onHanziPick(ch) {
   editForm[k] = (editForm[k] || '') + ch
 }
 const originalBranchId = ref(0)  // 打开编辑时的原房支，用于判断房支是否变更
+// 复姓检测：记住「打开时的姓名」，只在姓名被改动/新增时提示；同一次弹窗里选「否」后不再重复问
+const originalFullName = ref('')
+const compoundAsked = ref('')
 const clanTypes = ['本生', '嗣子', '兼祧', '入赘', '养子', '出继外姓']
 const fatherCandidates = computed(() => {
   if (editForm.record_type === '外纪') {
@@ -307,6 +315,8 @@ function openEdit() {
   Object.keys(editForm).forEach(k => delete editForm[k])
   Object.assign(editForm, copy)
   originalBranchId.value = (props.member || {}).branch_id || 0
+  originalFullName.value = `${(props.member || {}).surname || ''}${(props.member || {}).given_name || ''}`
+  compoundAsked.value = ''
   if (!editForm.surname) editForm.surname = props.familySurname || ''
   // 初始化出生日期字段（只用本成员自己的生年）
   editForm.birth_calendar = editForm.birth_calendar || 'solar'
@@ -356,6 +366,23 @@ function countDescendants(memberId) {
 
 async function saveMember() {
   await convertDate()  // 确保转换已执行
+  // 复姓检测：新增/编辑成员时，姓 1 字 + 名 2 字以上且「姓+名首字」在复姓表 → 弹一次提示。
+  // 外姓入谱关闭时本族成员锁定本族姓，不弹（属主口径）；选「否/关闭」后同一次弹窗不再重复问。
+  if (props.allowForeignSurname) {
+    const full = `${editForm.surname || ''}${editForm.given_name || ''}`
+    const compound = detectCompoundSplit(editForm.surname, editForm.given_name, props.compoundSurnames)
+    if (compound && compound !== compoundAsked.value && full !== originalFullName.value) {
+      const yes = await confirmCompoundSurname(compound)
+      if (yes) {
+        // 是：姓 = 两字复姓，名 = 去掉首字
+        editForm.surname = compound
+        editForm.given_name = Array.from(String(editForm.given_name).trim()).slice(1).join('')
+      } else {
+        // 否：保持首字拆（姓=欧、名=阳修），本次弹窗内不再重复问
+        compoundAsked.value = compound
+      }
+    }
+  }
   const payload = { ...editForm }
   // 选择框空着是 null，提交前统一回 0
   ;['father_id', 'mother_id', 'mother_spouse_id', 'son_id'].forEach(k => { if (!payload[k]) payload[k] = 0 })

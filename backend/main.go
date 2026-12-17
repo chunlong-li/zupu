@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -81,17 +82,33 @@ func main() {
 
 	r := router.Setup(cfg, database, &scheduler)
 
-	addr := ":" + cfg.Port
+	// 监听地址：默认 0.0.0.0（只绑 IPv4）。用 ":"+port 会让 Go 监听 [::]（IPv6 全地址），
+	// 应用商店审核会判为「暴露风险」；需要 IPv6 可用 FAMILY_TREE_HOST=:: 放开。
+	host := cfg.Host
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	addr := net.JoinHostPort(host, cfg.Port)
 	var ver string
 	database.QueryRow(`SELECT value FROM settings WHERE key = 'version'`).Scan(&ver)
 	// 局域网广播发现（手机 App 自动找服务用；FAMILY_TREE_DISCOVERY=0 可关）
 	if discovery.Enabled() {
 		p, _ := strconv.Atoi(cfg.Port)
-		discovery.Start(p, ver)          // 可选：UDP 广播（容器需映射 UDP 端口）
-		discovery.StartMDNS(p, ver)      // mDNS/Bonjour（非容器安装可直接被发现；容器需 host 网络）
+		discovery.Start(p, ver)     // 可选：UDP 广播（容器需映射 UDP 端口）
+		discovery.StartMDNS(p, ver) // mDNS/Bonjour（非容器安装可直接被发现；容器需 host 网络）
 	}
 	log.Printf("族谱系统 v%s 已启动，监听 %s", ver, addr)
-	if err := r.Run(addr); err != nil {
+	// 显式指定网络族：`net.Listen("tcp", "0.0.0.0:port")` 在 Linux 上仍可能落到双栈（[::]），
+	// 应用商店审核会判「IPv6 全地址监听」。要 IPv6 就设 FAMILY_TREE_HOST=::（走 tcp6）。
+	netw := "tcp4"
+	if strings.Contains(host, ":") {
+		netw = "tcp6"
+	}
+	ln, err := net.Listen(netw, addr)
+	if err != nil {
+		log.Fatalf("服务启动失败: %v", err)
+	}
+	if err := r.RunListener(ln); err != nil {
 		log.Fatalf("服务启动失败: %v", err)
 	}
 }

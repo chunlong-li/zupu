@@ -682,14 +682,24 @@ type importRow struct {
 	BirthEraText     string // 出生日期列里填的是年号纪年（乾隆9年…）→ 同步进 birth_era
 	DeathEraText     string // 同上，对应 death_era
 
-	MemberID   int64
-	Name       string
-	Surname    string
-	GivenName  string
-	Generation int
-	Gender     int
-	BranchID   int64
-	BranchName string
+	MemberID  int64
+	Name      string
+	Surname   string
+	GivenName string
+
+	// CompoundHit 姓名前两字命中复姓表（且文件没给「姓」列）→ 预览时汇总成一次提示；
+	// CompoundApplied 用户选择「全部应用」后已按复姓拆开。
+	CompoundHit     string
+	CompoundApplied bool
+
+	// OldName 更新前的姓名（仅更新行，用于同步同名登录账号）；
+	// NameMismatch =「姓名」与「姓+名」不一致（Excel 只改了一格），由 prepareUpdate 按旧记录取舍。
+	OldName      string
+	NameMismatch bool
+	Generation   int
+	Gender       int
+	BranchID     int64
+	BranchName   string
 
 	FatherID       int64
 	MotherID       int64
@@ -722,6 +732,11 @@ type importAnalysis struct {
 	Update    int
 	Skip      int
 	SpouseAdd int
+
+	// 复姓：CompoundCandidates 供前端一次弹框；CompoundMode = apply/ignore/空（未选择）
+	CompoundCandidates []compoundCandidate
+	CompoundMode       string
+	CompoundApplied    int
 }
 
 type importRowView struct {
@@ -729,6 +744,8 @@ type importRowView struct {
 	Action     string   `json:"action"`
 	MemberID   int64    `json:"member_id"`
 	Name       string   `json:"name"`
+	Surname    string   `json:"surname"`
+	GivenName  string   `json:"given_name"`
 	Generation int      `json:"generation"`
 	Gender     string   `json:"gender"`
 	Branch     string   `json:"branch"`
@@ -763,6 +780,7 @@ func (r *importRow) view() importRowView {
 	}
 	return importRowView{
 		RowNo: r.RowNo, Action: r.Action, MemberID: r.MemberID, Name: r.Name,
+		Surname: r.Surname, GivenName: r.GivenName,
 		Generation: r.Generation, Gender: gender, Branch: r.BranchName,
 		Father: father, Mother: mother,
 		Reasons: r.Reasons, Warnings: r.Warns, Changes: r.Changes, SpouseAdd: r.SpouseAdd,
@@ -800,6 +818,10 @@ func (h *MemberIOHandler) Preview(c *gin.Context) {
 		"file_type":       fileType,
 		"columns":         a.Columns,
 		"death_conflicts": deathConflicts,
+		// 复姓：前端拿到 candidates 后只弹一次（全部应用/全部忽略），再带 compound 参数重新预览/导入
+		"compound_mode":       a.CompoundMode,
+		"compound_applied":    a.CompoundApplied,
+		"compound_candidates": a.CompoundCandidates,
 		"stats": gin.H{
 			"total": a.Total, "valid": a.Valid, "invalid": a.Invalid,
 			"create": a.Create, "update": a.Update, "skip": a.Skip, "spouse_add": a.SpouseAdd,
@@ -858,6 +880,7 @@ func (h *MemberIOHandler) Import(c *gin.Context) {
 		"ok": true, "mode": mode, "file_type": fileType,
 		"created": res.Created, "updated": res.Updated, "skipped": res.Skipped,
 		"spouse_add": res.SpouseAdd, "invalid": a.Invalid,
+		"compound_mode": a.CompoundMode, "compound_applied": a.CompoundApplied,
 		"created_ids": res.CreatedIDs, "updated_ids": res.UpdatedIDs,
 		"failures": failureViews(a.Rows, res.ApplyFailures),
 		"stats": gin.H{"total": a.Total, "valid": a.Valid, "invalid": a.Invalid,
@@ -943,6 +966,9 @@ func (a *importAnalysis) Warnings() []string {
 	}
 	if a.Invalid > 0 {
 		w = append(w, fmt.Sprintf("有 %d 行未通过校验，导入时会被跳过", a.Invalid))
+	}
+	if a.CompoundApplied > 0 {
+		w = append(w, "复姓：已按「复姓处理」拆分 "+formatCompoundCandidates(a.CompoundCandidates))
 	}
 	return w
 }
@@ -1070,6 +1096,43 @@ func (h *MemberIOHandler) analyzeTable(table [][]string, c *gin.Context) (*impor
 	seenID := map[int64]int{}
 	for _, r := range a.Rows {
 		h.validateBasics(r, seenID)
+	}
+
+	// 复姓检测：只对「文件没给姓列、只给了姓名」的行做（导出文件带姓列，重新导入不会反复弹框）。
+	// 外姓入谱关闭时不提示：本族成员姓氏锁本族姓，复姓=外姓，按原逻辑走。
+	// compound=apply → 姓取前两字；compound=ignore → 按首字拆（与提示里的「否」一致）；
+	// 未选择 → 不改变既有拆分逻辑（兼容只调 API 的老调用方）。
+	compoundMode := normalizeCompoundMode(c.PostForm("compound"))
+	if compoundMode != "" && !AllowForeignSurname(h.DB) {
+		compoundMode = ""
+	}
+	a.CompoundMode = compoundMode
+	if AllowForeignSurname(h.DB) {
+		for _, r := range a.Rows {
+			if r.Action == "error" {
+				continue
+			}
+			if strings.TrimSpace(r.Raw["surname"]) != "" {
+				continue // 文件已明确给姓，尊重填表人的选择
+			}
+			comp, rest, ok := SplitCompoundSurname(r.Name)
+			if !ok {
+				continue
+			}
+			r.CompoundHit = comp
+			a.CompoundCandidates = append(a.CompoundCandidates, compoundCandidate{
+				RowNo: r.RowNo, MemberID: r.MemberID, Name: r.Name, Compound: comp, Given: rest,
+			})
+			switch compoundMode {
+			case compoundModeApply:
+				r.Surname, r.GivenName = comp, rest
+				r.CompoundApplied = true
+				a.CompoundApplied++
+			case compoundModeIgnore:
+				rs := []rune(r.Name)
+				r.Surname, r.GivenName = string(rs[0]), string(rs[1:])
+			}
+		}
 	}
 
 	// 数据库索引
@@ -1376,8 +1439,15 @@ func (h *MemberIOHandler) validateBasics(r *importRow, seenID map[int64]int) {
 	}
 	if surname != "" && given != "" {
 		if name != surname+given {
-			r.fail(fmt.Sprintf("「姓名」(%s) 与「姓」+「名」(%s+%s) 不一致", name, surname, given))
-			return
+			if r.MemberID > 0 {
+				// 更新行：导出后在 Excel 里常常只改「姓名」一格（姓/名两列还是旧值），
+				// 不能因此整行判废；先记下来，prepareUpdate 会按「相对旧记录真正改了哪边」取舍。
+				r.NameMismatch = true
+				r.Warns = append(r.Warns, "「姓名」与「姓 + 名」不一致，导入时以实际改动的一边为准")
+			} else {
+				r.fail(fmt.Sprintf("「姓名」(%s) 与「姓」+「名」(%s+%s) 不一致", name, surname, given))
+				return
+			}
 		}
 	}
 	r.Name = name
@@ -1497,6 +1567,23 @@ func firstNonEmptyStr(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// appendFormerName 把旧名追加进曾用名（「、」分隔、去重），与 MemberHandler.applyRename 的口径一致。
+func appendFormerName(former, oldName string) string {
+	oldName = strings.TrimSpace(oldName)
+	if oldName == "" {
+		return former
+	}
+	if strings.TrimSpace(former) == "" {
+		return oldName
+	}
+	for _, p := range strings.Split(former, "、") {
+		if strings.TrimSpace(p) == oldName {
+			return former
+		}
+	}
+	return former + "、" + oldName
 }
 
 // 解析「勾选了要覆盖的行号」列表（逗号/空格分隔），用于已故覆盖具体卒年的确认框
@@ -1824,11 +1911,23 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 	surname := r.Surname
 	given := r.GivenName
 	name := r.Name
+	allowForeign := AllowForeignSurname(h.DB) // 外姓入谱开关：开=不把姓氏硬套成本族姓
 	if surname == "" || given == "" {
 		// 拆分：姓氏优先用设置里的家族姓氏
 		fam := ""
 		_ = h.DB.QueryRow(`SELECT value FROM settings WHERE key='family_surname'`).Scan(&fam)
 		fam = strings.TrimSpace(fam)
+		// 开了「外姓入谱」且整行只给了「姓名」时：姓名不以本族姓开头 → 用首字当姓，
+		// 不能硬套本族姓（否则「陈某某」会被拼成「李陈某某」——外姓被吞进名里）。
+		if surname == "" && given == "" && allowForeign && name != "" && !strings.HasPrefix(name, fam) {
+			if rs := []rune(name); len(rs) > 1 {
+				surname, given = string(rs[0]), string(rs[1:])
+			}
+		}
+		// 「姓名」+「名」都填了、只有姓空着：姓名去掉名就是姓（外姓也认得出）
+		if surname == "" && allowForeign && given != "" && name != "" && strings.HasSuffix(name, given) && len([]rune(name)) > len([]rune(given)) {
+			surname = strings.TrimSuffix(name, given)
+		}
 		if surname == "" {
 			surname = fam
 		}
@@ -1940,21 +2039,84 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 		return fmt.Errorf("ID %d 不存在", r.MemberID)
 	}
 	old.DecryptSensitive(h.EncKey)
-	// 文件里提供了姓名就以文件为准（支持改名）；只有没填姓名时才沿用旧值
-	if strings.TrimSpace(r.Name) != "" || strings.TrimSpace(r.GivenName) != "" {
+	// 文件里提供了姓名/姓/名就以文件为准（支持改名）；只有一列都没填时才沿用旧值。
+	// ⚠️ 这里是「导入更新不落姓名」的修复点之一：算出的新姓/名必须写回 old（r.Member），
+	// 不能只在 r 上算一遍、最后还是把合并后的旧对象写库（见下面 changes 处的赋值）。
+	rawName := strings.TrimSpace(r.Raw["name"])
+	rawSur := strings.TrimSpace(r.Raw["surname"])
+	rawGiven := strings.TrimSpace(r.Raw["given_name"])
+	// 导出→只改一格：文件里「姓名」和「姓+名」不一致时，按「相对旧记录真正改了哪边」取舍。
+	if r.NameMismatch {
+		nameChanged := rawName != "" && rawName != old.Name
+		partsChanged := rawSur+rawGiven != old.Name
+		switch {
+		case nameChanged && !partsChanged:
+			// 只改了「姓名」→ 按姓名重新拆（丢掉旧的姓/名）
+			rawSur, rawGiven = "", ""
+			r.Surname, r.GivenName = "", ""
+		case partsChanged && !nameChanged:
+			// 只改了「姓」或「名」→ 以「姓+名」为准（姓名列是旧值，忽略）
+			rawName = rawSur + rawGiven
+			r.Name = rawName
+			r.Surname, r.GivenName = rawSur, rawGiven
+		default:
+			// 两边都改且仍不一致 → 以「姓名」为准（与改名前姓名的直觉一致），并提示
+			rawSur, rawGiven = "", ""
+			r.Surname, r.GivenName = "", ""
+			if nameChanged && partsChanged {
+				r.Warns = append(r.Warns, "「姓名」与「姓 + 名」都改了且不一致，按「姓名」处理")
+			}
+		}
+	}
+	if rawName != "" || rawSur != "" || rawGiven != "" {
 		fam := ""
 		_ = h.DB.QueryRow(`SELECT value FROM settings WHERE key='family_surname'`).Scan(&fam)
 		fam = strings.TrimSpace(fam)
-		if strings.TrimSpace(r.GivenName) == "" && r.Name != "" {
-			if fam != "" && strings.HasPrefix(r.Name, fam) {
-				r.Surname, r.GivenName = fam, strings.TrimPrefix(r.Name, fam)
-			} else if r.Surname != "" && strings.HasPrefix(r.Name, r.Surname) {
-				r.GivenName = strings.TrimPrefix(r.Name, r.Surname)
+		allowForeign := AllowForeignSurname(h.DB)
+		oldSur := strings.TrimSpace(old.Surname)
+		switch {
+		case r.CompoundApplied && rawSur == "":
+			// 复姓「全部应用」：以 analyzeTable 的复姓拆分为准（文件里可能还带着按单姓拆的旧「名」列）
+		case rawSur != "" && rawGiven != "":
+			// 姓、名都给了：直接采用（validateBasics 已保证与姓名一致）
+			r.Surname, r.GivenName = rawSur, rawGiven
+		case rawSur != "":
+			// 只给了姓：名从「姓名」里去掉姓
+			r.Surname = rawSur
+			if rawName != "" && strings.HasPrefix(rawName, rawSur) && len([]rune(rawName)) > len([]rune(rawSur)) {
+				r.GivenName = strings.TrimPrefix(rawName, rawSur)
 			} else {
-				r.GivenName = r.Name
-				if r.Surname == "" {
+				r.GivenName = rawName
+			}
+		case rawGiven != "":
+			// 只给了名：姓名去掉名就是姓（外姓也认得出）；否则沿用原姓/本族姓
+			if rawName != "" && strings.HasSuffix(rawName, rawGiven) && len([]rune(rawName)) > len([]rune(rawGiven)) {
+				r.Surname = strings.TrimSuffix(rawName, rawGiven)
+			}
+			if r.Surname == "" {
+				if allowForeign {
+					r.Surname = oldSur
+				} else {
 					r.Surname = fam
 				}
+			}
+			r.GivenName = rawGiven
+		default:
+			// 只给了「姓名」：先看复姓是否已由 analyzeTable 拆好，再按原姓/本族姓/首字拆
+			rs := []rune(rawName)
+			switch {
+			case r.Surname != "":
+				// 复姓「全部应用」或「全部忽略」：analyzeTable 已把 r.Surname/r.GivenName 拆好
+			case fam != "" && strings.HasPrefix(rawName, fam) && len(rs) > len([]rune(fam)):
+				r.Surname, r.GivenName = fam, string(rs[len([]rune(fam)):])
+			case oldSur != "" && strings.HasPrefix(rawName, oldSur) && len(rs) > len([]rune(oldSur)):
+				r.Surname, r.GivenName = oldSur, string(rs[len([]rune(oldSur)):])
+			case allowForeign:
+				// 外姓入谱开：姓名首字当姓（不能硬套本族姓，否则「陈某某」被吞成「李陈某某」）
+				r.Surname, r.GivenName = string(rs[0]), string(rs[1:])
+			default:
+				// 外姓入谱关：沿用改前逻辑（本族姓 + 整串姓名）
+				r.Surname, r.GivenName = fam, rawName
 			}
 		}
 		if r.Surname == "" {
@@ -1998,6 +2160,17 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 	}
 
 	changes := []string{}
+	// 姓名写回：updateMemberTx 写库的是 r.Member（合并后的 old 对象），
+	// 这里必须把文件中算出的新姓/名落到 old 上；否则前面算得再对，UPDATE 写的还是旧值。
+	if r.Name != old.Name {
+		// 曾用名与「改名」一致：旧名追加进曾用名；文件里显式给了曾用名则以文件为准（下面的 setStr 覆盖）
+		if strings.TrimSpace(r.Raw["former_name"]) == "" {
+			old.FormerName = appendFormerName(old.FormerName, old.Name)
+		}
+		changes = append(changes, "姓名")
+		r.OldName = old.Name
+		old.Surname, old.GivenName, old.Name = r.Surname, r.GivenName, r.Name
+	}
 	setStr := func(key, label string, dst *string) {
 		v := r.Raw[key]
 		if v == "" {
@@ -2367,6 +2540,10 @@ func (h *MemberIOHandler) updateMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 		m.DNAHaploid, m.DNADiploid, m.DNAMito, m.ID)
 	if err != nil {
 		return err
+	}
+	// 姓名变了 → 同步同名登录账号（与「改名」applyRename 一致；账号名冲突不阻断导入）
+	if r.OldName != "" && r.OldName != m.Name {
+		_, _ = tx.Exec(`UPDATE users SET username=? WHERE username=?`, m.Name, r.OldName)
 	}
 	snap := *m
 	if err := snap.DecryptSensitive(h.EncKey); err != nil {

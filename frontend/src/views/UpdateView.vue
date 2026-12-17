@@ -161,6 +161,31 @@
     <el-card class="section update-log">
       <template #header><span>版本更新日志</span></template>
       <el-collapse v-model="activeLogs">
+                                      <el-collapse-item name="logStable143">
+            <template #title>
+              <span class="log-title">v1.4.3</span>
+              <span class="log-count">2026-12-17 发布</span>
+            </template>
+            <div class="log-entry">
+              <div class="log-entry-head">
+                <span class="log-ver">v1.4.3</span>
+                <span class="log-date">2026-12-17</span>
+              </div>
+              <div class="log-entry-body">
+                <p><b>外姓入谱与复姓</b></p>
+                <p>· 家族设置新增「外姓入谱」开关（默认关）：开＝新增/编辑/改名都可填外姓，留空仍自动填本族姓；关＝保持原有本族姓限制，且不改动已有外姓成员。谱书行传/垂珠体里外姓成员显示全名，添加子女默认随父姓。</p>
+                <p>· 新增复姓检测（内置 256 条两字复姓表）：新增/编辑成员时，「姓 1 字 + 名 2 字以上」且前两字命中复姓（如 欧＋阳修 → 欧阳修）会提示是否按复姓拆分；成员导入预览一次汇总提示，可「全部应用 / 全部忽略」。</p>
+                <p><b>成员导入</b></p>
+                <p>· 导入更新行支持只改一格：Excel 只改了「姓名」或只改了「姓 / 名」时，按相对旧记录真正改动的一边为准，不再整行判废；预览新增「姓 / 名」列；改名草稿在审核中心显示完整姓名。</p>
+                <p><b>谱书</b></p>
+                <p>· 新增「配偶名稱」开关（谱书工具栏）：打开后垂珠体、行传、世系图的配偶列显示本人姓名（如 王秀兰），关闭保持传统「王氏」写法；开关即时保存并重排。</p>
+                <p>· 竖排日期/数字改逐字直立（upright）：2026-08-02 这类日期不再旋转 90°；按字切列时不切断日期与西文串。</p>
+                <p>· 垂珠体内封横排、固定字号、长标题自动换行；「✏️ 自定義」弹窗（修次 / 堂號 / 內封標題 / 牌記四行）；世系圖章节拖动排序 + 懒加载窗口按真实位置；左侧菜单随更新包下发 web/menu.json（Web / App / 桌面端共用）；工具栏说明文字精简。</p>
+                <p><b>服务端</b></p>
+                <p>· 服务默认监听 0.0.0.0 并强制 tcp4（不再监听 IPv6 全地址），修复飞牛应用商店审核的「IPv6 全地址监听」问题。</p>
+              </div>
+            </div>
+          </el-collapse-item>
                                       <el-collapse-item name="logStable142">
             <template #title>
               <span class="log-title">v1.4.2</span>
@@ -2095,7 +2120,7 @@ function compareVersion(a, b) {
 onMounted(async () => {
   try {
     const { data } = await api.get('/settings/version')
-    currentVersion.value = data.version || '1.4.2'
+    currentVersion.value = data.version || '1.4.3'
   } catch (e) { /* ignore */ }
   checkManifestUpdate() // 打开页面自动检查一次更新
 })

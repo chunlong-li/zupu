@@ -10,6 +10,8 @@
       <el-switch v-model="showWushi" size="small" class="no-print" />
       <span class="hint">目錄排序</span>
       <el-switch v-model="tocEditing" size="small" class="no-print" />
+      <span class="hint">配偶名稱</span>
+      <el-switch v-model="spouseShowName" size="small" class="no-print" @change="onSpouseShowNameChange" />
       <span class="hint">裝訂</span>
       <el-switch v-model="bind" size="small" />
       <span class="hint">邊距</span>
@@ -103,7 +105,7 @@
                           <div class="m-name">{{ m.name }}</div>
                           <div class="m-detail">
                             <template v-for="(d, di) in detailColsOf(m)" :key="di">
-                              <div v-if="d.t === 'text'" class="d-col">{{ d.v }}</div>
+                              <div v-if="d.t === 'text'" class="d-col"><TcyText :text="d.v" /></div>
                               <div v-else class="d-col son-block">
                                 <div class="sg-label">{{ d.label }}</div>
                                 <div class="sg-names" v-if="d.list && d.list.length">
@@ -206,7 +208,7 @@
         <!-- 正式渲染：分頁後的版面（垂珠體頁 + 行傳頁，頁碼連續）。世系圖按章節順序插在其中。 -->
         <template v-for="(sh, si) in sheets" :key="'s' + si">
         <div v-if="si === wushiPos && showWushi && sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
-          <DiejiBookPages embedded :compact="true" :tanghao="tanghao"
+          <DiejiBookPages embedded :compact="true" :tanghao="tanghao" :spouse-show-name="spouseShowName"
                               :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
                               @pages="wushiCount = $event" />
         </div>
@@ -227,7 +229,7 @@
                         <div v-if="c.showName" class="m-name">{{ c.m.name }}</div>
                         <div class="m-detail">
                           <template v-for="(d, di) in c.cols" :key="di">
-                            <div v-if="d.t === 'text'" class="d-col">{{ d.v }}</div>
+                            <div v-if="d.t === 'text'" class="d-col"><TcyText :text="d.v" /></div>
                             <div v-else class="d-col son-block">
                               <div class="sg-label">{{ d.label }}</div>
                               <div class="sg-names" v-if="d.list && d.list.length">
@@ -253,7 +255,7 @@
                         <div v-if="c.showName" class="m-name">{{ c.m.name }}</div>
                         <div class="m-detail">
                           <template v-for="(d, di) in c.cols" :key="di">
-                            <div v-if="d.t === 'text'" class="d-col">{{ d.v }}</div>
+                            <div v-if="d.t === 'text'" class="d-col"><TcyText :text="d.v" /></div>
                             <div v-else class="d-col son-block">
                               <div class="sg-label">{{ d.label }}</div>
                               <div class="sg-names" v-if="d.list && d.list.length">
@@ -294,11 +296,12 @@
                   <!-- 左半：讀序在後 -->
                   <div class="bio-half left">
                     <div v-for="p in sh.left" :key="'bl' + p.key" class="p-col" :class="{ 'p-cont': p.cont }"
-                         :data-cid="p.cid" :data-chunk="p.chunk" :data-kind="p.cont ? 'cont' : 'person'">
+                         :data-cid="p.cid" :data-chunk="p.chunk" :data-kind="p.cont ? 'cont' : 'person'"
+                         :data-spouse="p.spouse ? '1' : null">
                       <div class="p-gen" :class="{ filled: p.gen }">{{ p.gen ? cnNum(p.gen) + '世' : '' }}</div>
                       <div class="p-rel"><span class="rel2" v-if="relParts(p.rel).f" :style="{ fontSize: relFs(p.rel) }"><span class="rel2-f">{{ relParts(p.rel).f }}</span><span class="rel2-r" v-if="relParts(p.rel).r">{{ relParts(p.rel).r }}</span></span></div>
-                      <div class="p-name"><span class="p-v">{{ p.name }}</span></div>
-                      <div class="p-text">{{ p.text }}<span v-if="p.src" class="p-src">{{ p.src }}</span></div>
+                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span></div>
+                      <div class="p-text"><TcyText :text="p.text" /><span v-if="p.src" class="p-src"><TcyText :text="p.src" /></span></div>
                     </div>
                     <div v-for="b in sh.leftBlank" :key="'blb' + b" class="p-col blank">
                       <div class="p-gen"></div><div class="p-rel"></div><div class="p-name"></div><div class="p-text"></div>
@@ -308,11 +311,12 @@
                   <!-- 右半：讀序在前 -->
                   <div class="bio-half right">
                     <div v-for="p in sh.right" :key="'br' + p.key" class="p-col" :class="{ 'p-cont': p.cont }"
-                         :data-cid="p.cid" :data-chunk="p.chunk" :data-kind="p.cont ? 'cont' : 'person'">
+                         :data-cid="p.cid" :data-chunk="p.chunk" :data-kind="p.cont ? 'cont' : 'person'"
+                         :data-spouse="p.spouse ? '1' : null">
                       <div class="p-gen" :class="{ filled: p.gen }">{{ p.gen ? cnNum(p.gen) + '世' : '' }}</div>
                       <div class="p-rel"><span class="rel2" v-if="relParts(p.rel).f" :style="{ fontSize: relFs(p.rel) }"><span class="rel2-f">{{ relParts(p.rel).f }}</span><span class="rel2-r" v-if="relParts(p.rel).r">{{ relParts(p.rel).r }}</span></span></div>
-                      <div class="p-name"><span class="p-v">{{ p.name }}</span></div>
-                      <div class="p-text">{{ p.text }}<span v-if="p.src" class="p-src">{{ p.src }}</span></div>
+                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span></div>
+                      <div class="p-text"><TcyText :text="p.text" /><span v-if="p.src" class="p-src"><TcyText :text="p.src" /></span></div>
                     </div>
                     <div v-for="b in sh.rightBlank" :key="'brb' + b" class="p-col blank">
                       <div class="p-gen"></div><div class="p-rel"></div><div class="p-name"></div><div class="p-text"></div>
@@ -344,8 +348,8 @@
                          class="ph-col" :class="'is-' + c.kind">
                       <div class="ph-blank" v-if="c.kind === 'blank'"></div>
                       <div class="ph-type" v-else-if="c.kind === 'type'">{{ c.text }}</div>
-                      <div class="ph-title" v-else-if="c.kind === 'title'">{{ c.text }}</div>
-                      <div class="ph-text" v-else>{{ c.text }}</div>
+                      <div class="ph-title" v-else-if="c.kind === 'title'"><TcyText :text="c.text" /></div>
+                      <div class="ph-text" v-else><TcyText :text="c.text" /></div>
                     </div>
                   </div>
                   <div class="ph-gap"></div>
@@ -354,8 +358,8 @@
                          class="ph-col" :class="'is-' + c.kind">
                       <div class="ph-blank" v-if="c.kind === 'blank'"></div>
                       <div class="ph-type" v-else-if="c.kind === 'type'">{{ c.text }}</div>
-                      <div class="ph-title" v-else-if="c.kind === 'title'">{{ c.text }}</div>
-                      <div class="ph-text" v-else>{{ c.text }}</div>
+                      <div class="ph-title" v-else-if="c.kind === 'title'"><TcyText :text="c.text" /></div>
+                      <div class="ph-text" v-else><TcyText :text="c.text" /></div>
                     </div>
                   </div>
                 </div>
@@ -521,7 +525,7 @@
 
         <!-- 世系圖（五世一提）排在最後一章時，插在 sheets 之後 -->
         <div v-if="showWushi && sheets.length && wushiPos >= sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
-          <DiejiBookPages embedded :compact="true" :tanghao="tanghao"
+          <DiejiBookPages embedded :compact="true" :tanghao="tanghao" :spouse-show-name="spouseShowName"
                               :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
                               @pages="wushiCount = $event" />
         </div>
@@ -570,6 +574,8 @@ import ShrinePage from '../components/book/ShrinePage.vue'
 import GravePage from '../components/book/GravePage.vue'
 import { fetchShrineGrave } from '../utils/shrineGrave'
 import EventsPage from '../components/book/EventsPage.vue'
+import TcyText from '../components/TcyText.vue'
+import { sliceVerticalText } from '../utils/verticalText'
 
 // 條首小字「某公第幾子」→ 固定兩段：{ f: 父名＋公, r: 行第 }（缓存，模板每格只解析一次）
 const relPartCache = new Map()
@@ -792,6 +798,9 @@ const wushiPagesUsed = ref(-1) // 上次排版時世系圖佔了幾頁（回報�
 // ===== 章節順序（目錄拖動排序，2026-11-24 屬主定：真改頁序）=====
 const bookOrder = ref([])      // unit key 列表（含 'gallery:<i>'），空 = 用自然順序
 const tocEditing = ref(false)  // 目錄排序模式（此模式下點條目不跳頁，只拖動）
+// 譜書「配偶名稱」開關（伺服器設定，預設關）：關 = 傳統「王氏」；開 = 配偶本人姓名「王秀兰」。
+// 只影響譜書渲染（垂珠體圖上配偶列 / 行傳配偶列 / 世系圖配偶列），不影響成員管理與世系圖頁。
+const spouseShowName = ref(false)
 const dragUnit = ref('')
 const dragOverUnit = ref('')
 // 書頁版用的成員：直接摊平宿主已取到的 /members/chuizhu 分頁資料（同一房支/分支口徑）
@@ -980,18 +989,25 @@ function rowRank(g) {
 // 每列竖排能放多少字（按行高与字号估），超过就折成下一列 → 长生卒不会被截断
 const DETAIL_PER_COL = 8    // 字号保持 24px，一列 8 字（行高 0.95、无字距）
 function splitCol(text) {
-  const chars = Array.from(String(text || ''))
-  const out = []
-  for (let i = 0; i < chars.length; i += DETAIL_PER_COL) {
-    out.push(chars.slice(i, i + DETAIL_PER_COL).join(''))
-  }
-  return out
+  return sliceVerticalText(text, DETAIL_PER_COL)
+}
+// 圖上配偶列文案：關 = 後端既有「配王氏」；開 = 「配王秀兰」（關係字沿用配/繼配/側室）。
+// 用後端同時下發的 personal_name，切換開關時不必重新請求接口，直接重排即可。
+function spouseBookText(m) {
+  if (!spouseShowName.value) return m.spouse
+  const sps = Array.isArray(m.spouses) ? m.spouses : []
+  if (!sps.length) return m.spouse
+  return sps.map((s) => {
+    const n = s.personal_name || s.name || ''
+    return n ? (s.rel || '配') + n : ''
+  }).join('')
 }
 function fields(m) {
   const raw = []
   if (m.zihao) raw.push(m.zihao)
   if (m.birth_death_short || m.birth_death) raw.push(m.birth_death_short || m.birth_death)
-  if (m.spouse) raw.push(m.spouse)
+  const spText = spouseBookText(m)
+  if (spText) raw.push(spText)
   if (m.burial) raw.push(m.burial)
   const a = []
   raw.forEach(t => { splitCol(t).forEach(x => a.push(x)) })   // 超长字段折成多列，继续往左排
@@ -1027,6 +1043,16 @@ function spouseText(s) {
   if (s.birth_death) a.push(s.birth_death)
   if (s.bio) a.push(s.bio)
   return a.join('。')
+}
+
+// 行傳配偶名豎排字號：名諱格固定 90px 高，2~3 字沿用 26px；4 字以上按字數收一檔，
+// 保證「公孙大娘」這類 4 字名（開關打開後才出現）不裁字、不溢出格線。
+function spouseNameFont(name) {
+  const n = Array.from(String(name || '')).length
+  if (n >= 6) return '14px'
+  if (n >= 5) return '16px'
+  if (n >= 4) return '18px'
+  return ''
 }
 
 // 中文數字（書耳分頁 / 行傳世次）
@@ -1426,7 +1452,8 @@ const bioCols = computed(() => {
       out.push({ key: 'm' + (m.uid || m.id), id: m.id, gen, rel: m.rel || '', name: m.name, text: bioText(m),
                  foot: sourceFoot(sourceMap.value, m.id, '據：') })
       ;(m.spouses || []).forEach((s, i) => {
-        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: s.rel || '配', name: s.name, text: spouseText(s), foot: '' })
+        const spName = spouseShowName.value ? (s.personal_name || s.name) : s.name
+        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: s.rel || '配', name: spName, text: spouseText(s), foot: '', spouse: true })
       })
       const ct = childText(m)
       if (ct) out.push({ key: 'c' + m.id, id: 0, gen: 0, rel: '', name: '', text: ct, foot: '' })
@@ -1447,7 +1474,7 @@ function phColumnsOf(cat, title, text) {
   out.push({ kind: 'title', text: String(title || '').trim() || (PH_CAT_TRAD[cat] || cat), cat })
   const body = phCleanText(text)
   const cap = Math.max(20, PH_CHARS_PER_COL - PH_CAP_SAFETY_CHARS)   // 單行上限（格內不折行）
-  const chunks = body ? String(body).match(new RegExp('.{1,' + cap + '}', 'gs')) : []
+  const chunks = body ? sliceBioText(body, cap) : []
   if (!chunks || !chunks.length) out.push({ kind: 'text', text: '（本文待補）', cont: false, cat })
   else chunks.forEach((t, i) => out.push({ kind: 'text', text: t, cont: i > 0, cat }))
   return out
@@ -1657,6 +1684,7 @@ function buildSheets() {
         key: it.key + '#' + ci, cid: it.key, chunk: ci, cont: ci > 0,
         id: ci === 0 ? it.id : 0, gen: ci === 0 ? it.gen : 0,
         rel: ci === 0 ? it.rel : '', name: ci === 0 ? it.name : '',
+        spouse: ci === 0 ? it.spouse : false,
         text: c.text, src: c.src,
       })
     })
@@ -1898,6 +1926,8 @@ async function loadAll() {
     surname.value = (b.data && b.data.family_surname) || ''
     tanghao.value = (b.data && b.data.tanghao) || ''
     xiuci.value = (b.data && b.data.xiuci) || '重修'   // 修次（服务器设置，默认「重修」）
+    // 譜書配偶顯示名稱（服务器设置，默认关；旧库没有该键 → false，行为不变）
+    spouseShowName.value = !!(b.data && b.data.spouse_show_name)
     // 內封面標題（服务器设置）：空串 = 用預設 coverTitle（舊版沒有這個鍵 → 也是空串，行為不變）
     innerCoverTitle.value = (b.data && b.data.inner_cover_title) || ''
     // 牌記四行（服务器设置）：空串 = 用預設生成（堂號／修次／歲次干支／X堂藏板）；舊庫無鍵時同樣是空串
@@ -2174,6 +2204,19 @@ async function rebuildAfterReorder() {
   sheets.value = []
   await nextTick()
   buildSheets()
+}
+
+// 譜書「配偶名稱」：切換 → 存伺服器（欄位級部分更新，不動別鍵）+ 立即重排書頁（不用刷新）。
+// 世系圖子組件靠 :spouse-show-name prop 自行重排；垂珠體圖／行傳的文案在 buildSheets 裡生成，故重建一次。
+async function onSpouseShowNameChange(v) {
+  const on = !!v
+  try {
+    await api.put('/settings/family-surname', { spouse_show_name: on })
+    ElMessage.success(on ? '譜書配偶已顯示本人姓名' : '譜書配偶已恢復「王氏」寫法')
+  } catch (e) {
+    ElMessage.error('配偶名稱設定保存失敗：' + (e?.response?.data?.error || e?.message || e))
+  }
+  await rebuildAfterReorder()
 }
 
 function jumpToPage(pageNo) {
@@ -2480,8 +2523,9 @@ onBeforeUnmount(() => {
    格內可用：寬 49px（只能排 1 條豎列）、高 877px → 每格 36 字（見 script 的 BIO_TEXT_*）。
    世次 34 / 關係 74 / 名諱 90 / 正文剩餘 886.7，padding 6px 4px 一律不動。 */
 .p-text { flex: 1 1 0; min-height: 0; overflow: hidden;
-          /* mixed：漢字仍直立，西文/數字按豎排慣例旋轉 90°（upright 下每個數字佔 ~36px 縱向，
-             混排資料（如 "2026-08-02"）容易把一格撐破；mixed 下數字只佔 ~12px，36 字必放得下） */
+          /* mixed：漢字仍直立，西文/數字按豎排慣例旋轉 90°；1~4 字數字/西文組由 TcyText 做縱中橫
+             （2026-08-02 → 2026 / 08 / 02，各組橫向嵌在豎列裡），避免日期被旋轉成「倒的」。
+             每組只佔 1em 縱向，且仍按 1 字計入每格 36 字容量，故不會撐破格子。 */
           writing-mode: vertical-rl; text-orientation: mixed;
           /* nowrap 關鍵：每格文字已由 JS 按「28 字/格」切好，格內必須是「一條豎列、不折行」。
              否則 "2026-08-02" 之類的連字號會成為換行點 → 折出第 2 列 → 橫向溢出被裁。 */

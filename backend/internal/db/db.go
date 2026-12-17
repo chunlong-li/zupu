@@ -500,6 +500,8 @@ CREATE TABLE IF NOT EXISTS geocode_cache (
 
 INSERT OR IGNORE INTO settings (key, value) VALUES ('family_name', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('family_surname', '');
+-- 外姓入谱开关（外姓同宗）：默认关。开=成员姓氏可自由填写/修改，不再强制本族姓
+INSERT OR IGNORE INTO settings (key, value) VALUES ('allow_foreign_surname', '0');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('tanghao', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('junwang', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('zuji', '');
@@ -516,7 +518,7 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_max_tokens', '2048');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_timeout_sec', '180');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_path', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('biography_criteria', '');
-INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.2');
+INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.3');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('deployed_at', CAST(strftime('%s','now') AS TEXT));
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_enabled', '0');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_submitters', '[]');

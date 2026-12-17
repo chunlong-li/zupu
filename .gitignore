@@ -37,3 +37,10 @@ docs/TO-openclaw-*.md
 *.pid
 frontend/public/zupu-test/
 *.bak.png
+
+# 飞牛开发者证书（私钥绝不入库）
+fnos-cert/
+# Python 缓存 / 本地验收临时配置 / 私有部署固定配置（含环境密钥）
+__pycache__/
+frontend/vite.e2e.config.mjs
+deploy/prod-fixed/

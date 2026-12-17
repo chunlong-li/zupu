@@ -179,7 +179,7 @@
     <el-dialog v-model="editVisible" :title="editForm.id ? '编辑成员' : '新增成员'" width="640px">
       <el-form :model="editForm" label-width="80px">
         <el-row :gutter="12">
-          <el-col :span="8"><el-form-item label="姓"><el-input v-model="editForm.surname" disabled /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="姓"><el-input v-model="editForm.surname" :disabled="!allowForeignSurname" :placeholder="allowForeignSurname ? '可填外姓，留空=本族姓' : ''" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="名"><el-input v-model="editForm.given_name" placeholder="输入名" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="世代">
             <template v-if="editForm.record_type === '外纪'">
@@ -274,6 +274,7 @@ import { ArrowDown } from '@element-plus/icons-vue'
 import { formatLifeDates, normalizeDeathFields } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR } from '../utils/memberFlags'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
+import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
 
 const router = useRouter()
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -294,6 +295,12 @@ const unassignedDesc = ref([])
 const pendingBranchId = ref(null)
 const pendingBranchName = ref('')
 const familySurname = ref('')
+// 外姓入谱开关（默认关）：开时世系图里的编辑弹窗也允许改姓
+const allowForeignSurname = ref(false)
+// 复姓表（后端下发）与「本次编辑是否已问过」的记忆
+const compoundSurnames = ref([])
+const originalFullName = ref('')
+const compoundAsked = ref('')
 const portraitLoad = ref('thumb') // 'off' | 'thumb' | 'full'
 // 用构建版本号打破浏览器不可变缓存（头像更换后缩略图刷新）
 const buildId = __BUILD_ID__ || 'dev'
@@ -857,6 +864,8 @@ async function load() {
   try {
     const { data: fsData } = await api.get('/settings/family-surname')
     familySurname.value = fsData.family_surname || ''
+    allowForeignSurname.value = !!fsData.allow_foreign_surname
+    compoundSurnames.value = fsData.compound_surnames || []
   } catch (e) { /* ignore */ }
   try {
     const { data: brData } = await api.get('/branches')
@@ -962,12 +971,28 @@ function editMember(m) {
   if (!editForm.surname) editForm.surname = familySurname.value
   editForm.birth_calendar = editForm.birth_calendar || 'solar'
   editForm.birth_date = editForm.birth_gregorian || ''
+  originalFullName.value = `${copy.surname || ''}${copy.given_name || ''}`
+  compoundAsked.value = ''
   dialogVisible.value = false
   editVisible.value = true
 }
 
 async function saveMember() {
   await convertDate()  // 确保转换已执行
+  // 复姓检测（与成员管理里的编辑弹窗同一口径）：姓 1 字 + 名 2 字以上时弹一次；
+  // 外姓入谱关闭 → 本族成员锁定本族姓，不弹。选「否」后同一次编辑不再重复问。
+  if (allowForeignSurname.value) {
+    const full = `${editForm.surname || ''}${editForm.given_name || ''}`
+    const compound = detectCompoundSplit(editForm.surname, editForm.given_name, compoundSurnames.value)
+    if (compound && compound !== compoundAsked.value && full !== originalFullName.value) {
+      if (await confirmCompoundSurname(compound)) {
+        editForm.surname = compound
+        editForm.given_name = Array.from(String(editForm.given_name).trim()).slice(1).join('')
+      } else {
+        compoundAsked.value = compound
+      }
+    }
+  }
   const payload = { ...editForm }
   payload.name = (payload.surname || '') + (payload.given_name || '')
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era

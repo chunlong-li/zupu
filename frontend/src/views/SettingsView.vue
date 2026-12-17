@@ -9,6 +9,14 @@
         <el-form-item label="家族名称">
           <el-input v-model="form.family_name" placeholder="自动生成" />
         </el-form-item>
+        <el-form-item label="外姓入谱">
+          <el-switch v-model="form.allow_foreign_surname" active-text="允許外姓入譜（外姓同宗）" />
+          <span class="form-hint">
+            默认关。关：成员姓氏固定为本族姓（新成员不填姓自动填本族姓，姓氏栏不可改）。
+            开：成员可用非本族姓氏，新增/编辑/改名都能改姓；新建时不填姓仍自动填本族姓。
+            切换回关不会改动已有外姓成员的数据。
+          </span>
+        </el-form-item>
         <el-form-item label="堂口">
           <el-input v-model="form.tanghao" placeholder="如：陇西堂（选填）" clearable />
           <span class="form-hint">宗族堂号/堂口，可不填；祠堂牌匾中间优先显示堂号，未填则显示姓氏</span>
@@ -327,7 +335,8 @@ const form = reactive({
   dieji_show_sisters: true,
   chuizhu_show_daughters: true,
   xiuci: '重修',                 // 修次：創修/初修/二修/三修/四修/五修/重修/續修（或自定义）
-  title_with_xiuci: false        // 题名含修次（默认不勾）→「李氏創修族譜」
+  title_with_xiuci: false,       // 题名含修次（默认不勾）→「李氏創修族譜」
+  allow_foreign_surname: false   // 外姓入谱（外姓同宗）：默认关；开=成员可用非本族姓氏且可改
 })
 const XIUCI_OPTS = ['創修', '初修', '二修', '三修', '四修', '五修', '重修', '續修']
 
@@ -614,6 +623,7 @@ onMounted(async () => {
     form.xiuci = data.xiuci || '重修'
     form.title_with_xiuci = !!data.title_with_xiuci
     form.chuizhu_show_daughters = data.chuizhu_show_daughters !== false
+    form.allow_foreign_surname = !!data.allow_foreign_surname
   } catch (e) { /* ignore */ }
 })
 
@@ -659,6 +669,7 @@ async function saveSettings() {
     totem_image: form.totem_image, totem_style: form.totem_style, totem_font_size: Number(form.totem_font_size),
     dieji_show_sisters: form.dieji_show_sisters,
     chuizhu_show_daughters: form.chuizhu_show_daughters,
+    allow_foreign_surname: form.allow_foreign_surname,
     xiuci: form.xiuci,
     title_with_xiuci: form.title_with_xiuci
   })

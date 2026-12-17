@@ -11,6 +11,7 @@ import (
 type Config struct {
 	Port        string // 监听端口
 	DataDir     string // 数据根目录（宿主机映射）
+	Host        string // 监听地址（0.0.0.0 = 仅 IPv4 全部网卡；避免 Go 默认的 :port 同时监听 IPv6 全地址）
 	AdminUser   string // 管理员账号
 	AdminPass   string // 管理员密码
 	Timezone    string // 时区
@@ -68,6 +69,7 @@ func Load() *Config {
 	return &Config{
 		Port:        getEnv("FAMILY_TREE_PORT", getEnv("PORT", "8080")), // 云托管会注入 PORT，优先用自己的变量
 		DataDir:     getEnv("FAMILY_TREE_DATA_DIR", defaultDataDir()),
+		Host:        getEnv("FAMILY_TREE_HOST", "0.0.0.0"),
 		AdminUser:   getEnv("FAMILY_TREE_ADMIN_USER", "admin"),
 		AdminPass:   getEnv("FAMILY_TREE_ADMIN_PASS", "admin123"),
 		Timezone:    getEnv("FAMILY_TREE_TIMEZONE", "Asia/Shanghai"),

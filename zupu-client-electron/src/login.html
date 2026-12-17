@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+<title>登录 · 族谱客户端</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+    font-family: "Microsoft YaHei UI", "Noto Sans CJK SC", "PingFang SC", system-ui, sans-serif;
+    background: #F4F5F7; color: #17181A;
+    -webkit-user-select: none; user-select: none;
+  }
+  .card { width: 420px; background: #fff; border-radius: 14px; box-shadow: 0 10px 30px rgba(16,24,40,.12); padding: 30px 30px 24px; }
+  .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+  .logo {
+    width: 44px; height: 44px; border-radius: 12px; flex: none;
+    background: linear-gradient(135deg, #3B6FE0, #7C9BF0);
+    color: #fff; display: flex; align-items: center; justify-content: center;
+    font-size: 20px; font-weight: 700; box-shadow: 0 6px 16px rgba(59,111,224,.28);
+  }
+  h1 { font-size: 18px; margin: 0; }
+  .sub { font-size: 12px; color: #9AA1AC; margin-top: 3px; }
+  label { display: block; font-size: 12.5px; font-weight: 600; margin: 14px 0 6px; color: #4B5563; }
+  input[type=text], input[type=password] {
+    width: 100%; height: 38px; padding: 0 12px; font-size: 14px; font-family: inherit;
+    border: 1px solid #D5D9E0; border-radius: 8px; outline: none;
+  }
+  input:focus { border-color: #3B6FE0; box-shadow: 0 0 0 3px rgba(59,111,224,.12); }
+  .row { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: #4B5563; }
+  .row input { width: 15px; height: 15px; accent-color: #3B6FE0; }
+  .msg { min-height: 20px; margin-top: 12px; font-size: 12.5px; }
+  .msg.err { color: #C23B3B; }
+  .msg.ok { color: #1D8F4E; }
+  .actions { display: flex; gap: 10px; margin-top: 8px; }
+  button {
+    flex: 1; height: 40px; border-radius: 8px; border: 1px solid transparent;
+    font-family: inherit; font-size: 14px; cursor: pointer;
+  }
+  .primary { background: #3B6FE0; color: #fff; font-weight: 600; }
+  .primary:hover { background: #3163CC; }
+  .primary:disabled { background: #A9BEEF; cursor: default; }
+  .ghost { background: #fff; border-color: #D5D9E0; color: #17181A; flex: 0 0 auto; padding: 0 14px; }
+  .ghost:hover { background: #F7F8FA; }
+  .foot { margin-top: 16px; font-size: 11.5px; color: #9AA1AC; display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">
+      <div class="logo">族</div>
+      <div>
+        <h1>族谱客户端</h1>
+        <div class="sub" id="ver">正在启动…</div>
+      </div>
+    </div>
+
+    <label for="server">服务器地址</label>
+    <input id="server" type="text" placeholder="http://192.168.1.190:8080" spellcheck="false" autocomplete="off">
+
+    <label for="user">姓名</label>
+    <input id="user" type="text" placeholder="请输入姓名" spellcheck="false" autocomplete="username">
+
+    <label for="pass">密码</label>
+    <input id="pass" type="password" placeholder="请输入密码" autocomplete="current-password">
+
+    <div class="row">
+      <input id="remember" type="checkbox" checked>
+      <label for="remember" style="margin:0;font-weight:400">记住密码（下次自动进入）</label>
+    </div>
+
+    <div class="msg" id="msg"></div>
+
+    <div class="actions">
+      <button class="ghost" id="quit">退出</button>
+      <button class="primary" id="login">登录</button>
+    </div>
+
+    <div class="foot">
+      <a href="#" id="settings-link" style="color:#3B6FE0;text-decoration:none">⚙ 设置（安装服务端 / 客户端设置）</a>
+      <span id="only-remote"></span>
+    </div>
+  </div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const api = window.zupuLogin;
+
+  function setMsg(text, kind) {
+    const m = $('msg');
+    m.textContent = text || '';
+    m.className = 'msg' + (kind ? ' ' + kind : '');
+  }
+
+  (async () => {
+    if (!api) { setMsg('预加载脚本未生效', 'err'); return; }
+    const c = await api.getInfo();
+    $('ver').textContent = `版本 ${c.version}`;
+    $('server').value = c.serverUrl || '';
+    $('user').value = c.lastUser || '';
+    $('login').dataset.reuse = c.hasToken ? '1' : '0';
+    if (c.remember === false) $('remember').checked = false;
+    if (c.savedPassword) $('pass').value = c.savedPassword;
+    if (c.hasToken) setMsg('已保存登录状态，可直接登录；换账号请输入姓名密码', 'ok');
+    ($('user').value && !$('pass').value ? $('pass') : ($('user').value ? $('login') : $('server'))).focus();
+  })();
+
+  $('login').addEventListener('click', doLogin);
+  $('pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+  $('user').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('pass').focus(); });
+  $('quit').addEventListener('click', () => api.quit());
+  $('settings-link').addEventListener('click', (e) => { e.preventDefault(); api.openSettings(); });
+
+  let busy = false;
+  async function doLogin() {
+    if (busy) return;
+    const server = $('server').value.trim();
+    const user = $('user').value.trim();
+    const pass = $('pass').value;
+
+    if (!server) { setMsg('请填写服务器地址', 'err'); $('server').focus(); return; }
+    if (!user) { setMsg('请填写姓名', 'err'); $('user').focus(); return; }
+
+    busy = true;
+    $('login').disabled = true;
+    setMsg('正在登录…');
+
+    // 不填密码且已有登录状态时，直接复用 token
+    if (!pass && $('login').dataset.reuse === '1') {
+      const r = await api.useSaved(server);
+      busy = false; $('login').disabled = false;
+      if (!r.ok) { setMsg(r.error || '保存的登录状态已失效，请输入密码', 'err'); $('login').dataset.reuse = '0'; $('pass').focus(); }
+      return;
+    }
+
+    const r = await api.login({ server, user, pass, remember: $('remember').checked });
+    busy = false;
+    $('login').disabled = false;
+    if (!r.ok) { setMsg(r.error || '登录失败', 'err'); $('pass').select(); return; }
+    setMsg('登录成功，正在打开…', 'ok');
+  }
+</script>
+</body>
+</html>

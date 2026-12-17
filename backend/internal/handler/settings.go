@@ -96,12 +96,21 @@ func (h *SettingsHandler) GetVersion(c *gin.Context) {
 	var val string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'version'`).Scan(&val)
 	if val == "" {
-		val = "1.4.2"
+		val = "1.4.3"
 	}
 	var sinceStr string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'deployed_at'`).Scan(&sinceStr)
 	since, _ := strconv.ParseInt(sinceStr, 10, 64)
 	c.JSON(http.StatusOK, gin.H{"version": val, "since": since})
+}
+
+// AllowForeignSurname 外姓入谱（外姓同宗）开关，默认关。
+// 含义：关=成员姓氏固定为本族姓（新成员不填姓自动填本族姓）；
+// 开=成员可用非本族姓氏，且姓氏可自由修改。已有外姓成员数据在开关关闭后照常保留。
+func AllowForeignSurname(db *sql.DB) bool {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'allow_foreign_surname'), '0')`).Scan(&v)
+	return v == "1" || v == "true"
 }
 
 // GetFamilySurname 获取家族姓氏
@@ -110,6 +119,7 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	var shizuName, shizuBio, shiqianzuName, shiqianzuPlace string
 	var diejiShowSisters string
 	var chuizhuShowDaughters string
+	var spouseShowName string
 	var xiuci, titleWithXiuci string
 	var innerCoverTitle string
 	// 牌記（版權頁）四行自定義文案：堂號／修次／紀年／藏板。
@@ -130,6 +140,8 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'dieji_show_sisters'), '1')`).Scan(&diejiShowSisters)
 	// 苏氏垂珠体是否显示女儿：默认开（值为 '0' 时关闭）
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_daughters'), '1')`).Scan(&chuizhuShowDaughters)
+	// 谱书配偶是否显示本人姓名：默认关（值是 '0' 或没有该键 → 仍写「王氏」）
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'spouse_show_name'), '0')`).Scan(&spouseShowName)
 	// 修次（創修/初修/二修/三修/四修/五修/重修/續修/自定义）：默认「重修」，保持改动前外观
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'xiuci'), '重修')`).Scan(&xiuci)
 	// 题名是否含修次（默认关）：勾上后谱名如「李氏創修族譜」
@@ -153,13 +165,17 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		"totem_font_size":        totemFontSize,
 		"dieji_show_sisters":     diejiShowSisters != "0",
 		"chuizhu_show_daughters": chuizhuShowDaughters != "0",
-		"xiuci":                  xiuci,
-		"title_with_xiuci":       titleWithXiuci == "1",
-		"inner_cover_title":      innerCoverTitle,
-		"colophon_tanghao":       coloTanghao,
-		"colophon_xiuci":         coloXiuci,
-		"colophon_year":          coloYear,
-		"colophon_cang":          coloCang,
+		"spouse_show_name":       spouseShowName == "1" || spouseShowName == "true",
+		"allow_foreign_surname":  AllowForeignSurname(h.DB),
+		// 复姓表：前端新增/编辑成员时本地判定「疑似复姓」并弹一次提示（与导入预览共用同一份清单）
+		"compound_surnames": CompoundSurnames(),
+		"xiuci":             xiuci,
+		"title_with_xiuci":  titleWithXiuci == "1",
+		"inner_cover_title": innerCoverTitle,
+		"colophon_tanghao":  coloTanghao,
+		"colophon_xiuci":    coloXiuci,
+		"colophon_year":     coloYear,
+		"colophon_cang":     coloCang,
 	})
 }
 
@@ -183,6 +199,8 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		TotemFontSize        *int    `json:"totem_font_size"`
 		DiejiShowSisters     *bool   `json:"dieji_show_sisters"`
 		ChuizhuShowDaughters *bool   `json:"chuizhu_show_daughters"`
+		SpouseShowName       *bool   `json:"spouse_show_name"`
+		AllowForeignSurname  *bool   `json:"allow_foreign_surname"`
 		Xiuci                string  `json:"xiuci"`
 		TitleWithXiuci       *bool   `json:"title_with_xiuci"`
 		InnerCoverTitle      *string `json:"inner_cover_title"`
@@ -255,6 +273,22 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 			v = "0"
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_daughters', ?)`, v)
+	}
+	// 谱书配偶显示本人姓名开关（不传则保持原值）；0/1 存库，与其它开关一致
+	if body.SpouseShowName != nil {
+		v := "0"
+		if *body.SpouseShowName {
+			v = "1"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('spouse_show_name', ?)`, v)
+	}
+	// 外姓入谱开关（不传则保持原值）；0/1 存库，与其它开关一致
+	if body.AllowForeignSurname != nil {
+		v := "0"
+		if *body.AllowForeignSurname {
+			v = "1"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_foreign_surname', ?)`, v)
 	}
 	deref := func(v *string) string {
 		if v == nil {

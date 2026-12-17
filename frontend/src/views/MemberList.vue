@@ -42,6 +42,8 @@
       :members="members"
       :branches="branches"
       :family-surname="familySurname"
+      :allow-foreign-surname="allowForeignSurname"
+      :compound-surnames="compoundSurnames"
       @saved="onMemberSaved" />
 
     <!-- 生僻字查字面板 -->
@@ -146,6 +148,10 @@ import { branchCtx, branchParams, setCurrent, loadBranches, buildFlatOptions } f
 const router = useRouter()
 const members = ref([])
 const familySurname = ref('')
+// 外姓入谱开关（默认关）：开=成员姓氏可自由填写/修改
+const allowForeignSurname = ref(false)
+// 复姓表（后端下发，供新增/编辑弹窗本地检测）
+const compoundSurnames = ref([])
 const branches = ref([])
 const flatBranchOptions = computed(() => buildFlatOptions())
 // 关键词过滤（姓名/字/号/字辈/籍贯/现居地/曾用名）；「当前筛选」导出用的就是这份结果
@@ -359,6 +365,8 @@ async function load() {
   try {
     const { data: fsData } = await api.get('/settings/family-surname')
     familySurname.value = fsData.family_surname || ''
+    allowForeignSurname.value = !!fsData.allow_foreign_surname
+    compoundSurnames.value = fsData.compound_surnames || []
   } catch (e) { /* ignore */ }
   try {
     const { data: bData } = await api.get('/branches')

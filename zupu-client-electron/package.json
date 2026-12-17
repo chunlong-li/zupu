@@ -1,0 +1,66 @@
+{
+    "name":  "zupu-client",
+    "productName":  "族谱客户端",
+    "version":  "1.2.0",
+    "zupuBuild":  "1.2.0.1215.3",
+    "description":  "族谱系统桌面客户端（Electron 外壳，加载服务器上的网页应用）",
+    "author":  "族谱系统",
+    "license":  "MIT",
+    "main":  "src/main.js",
+    "scripts":  {
+                    "start":  "electron .",
+                    "dev":  "electron . --dev",
+                    "pack:linux":  "electron-builder --linux AppImage tar.gz",
+                    "pack:win":  "electron-builder --win nsis",
+                    "pack:dir":  "electron-builder --dir"
+                },
+    "devDependencies":  {
+                            "electron":  "^34.0.0",
+                            "electron-builder":  "^25.1.8"
+                        },
+    "build":  {
+                  "appId":  "com.lijiacore.zupu.client",
+                  "productName":  "ZupuClient",
+                  "artifactName":  "族谱客户端安装包v${version}.${ext}",
+                  "files":  [
+                                "src/**/*",
+                                "assets/**/*",
+                                "package.json"
+                            ],
+                  "linux":  {
+                                "target":  [
+                                               "AppImage",
+                                               "tar.gz"
+                                           ],
+                                "category":  "Office",
+                                "icon":  "assets/icon.png",
+                                "desktop":  {
+                                                "Name":  "族谱客户端",
+                                                "Comment":  "族谱系统桌面客户端",
+                                                "Categories":  "Office;Utility;"
+                                            }
+                            },
+                  "win":  {
+                              "target":  [
+                                             "nsis",
+                                             "zip"
+                                         ],
+                              "icon":  "assets/icon.png",
+                              "artifactName":  "ZupuClient-${version}-${arch}.${ext}"
+                          },
+                  "nsis":  {
+                               "oneClick":  true,
+                               "allowToChangeInstallationDirectory":  false,
+                               "createDesktopShortcut":  true,
+                               "shortcutName":  "族谱客户端",
+                               "perMachine":  false
+                           }
+              },
+    "allowScripts":  {
+                         "electron@34.5.8":  true
+                     },
+    "dependencies":  {
+                         "tar":  "^7.5.23",
+                         "ws":  "^8.23.0"
+                     }
+}

@@ -103,7 +103,7 @@
           <div class="col-title">凡例</div>
           <div class="person-col rule-col" v-for="(it, ci) in pg.items" :key="'rc'+pi+'-'+ci" :style="{ '--rule-name-h': pg.nameH + 'px' }">
             <div class="cell-name"><span class="vtext rule-name">{{ it.title }}</span></div>
-            <div class="cell-detail">{{ it.text }}</div>
+            <div class="cell-detail"><TcyText :text="it.text" /></div>
           </div>
           <div class="person-col blank" v-for="b in pg.blanks" :key="'rb'+pi+'-'+b" :style="{ '--rule-name-h': pg.nameH + 'px' }">
             <div class="cell-name"></div>
@@ -123,8 +123,8 @@
               <div class="preface-meta" v-if="pg.article.author || pg.article.year">{{ pg.article.author }}<template v-if="pg.article.author && pg.article.year"> · </template>{{ pg.article.year }}</div>
             </template>
             <div class="vgrid" :class="{ 'rule-vgrid': pg.kind === 'rule' }">
-              <div v-if="pg.isFirst && pg.kind === 'rule'" class="vcol rule-vcol-title">{{ pg.article.title }}</div>
-              <div class="vcol" v-for="(c, ci) in pg.cols" :key="'lc'+pi+'-'+ci">{{ c.text }}</div>
+              <div v-if="pg.isFirst && pg.kind === 'rule'" class="vcol rule-vcol-title"><TcyText :text="pg.article.title" /></div>
+              <div class="vcol" v-for="(c, ci) in pg.cols" :key="'lc'+pi+'-'+ci"><TcyText :text="c.text" /></div>
             </div>
             </div>
         </div>
@@ -182,7 +182,7 @@
             </div>
           </div>
           <div class="vgrid" :style="{ '--vcol-n': bp.maxCols }">
-            <div class="vcol" v-for="(c, ci) in bp.cols" :key="'bc' + bi + '-' + ci">{{ c.text }}</div>
+            <div class="vcol" v-for="(c, ci) in bp.cols" :key="'bc' + bi + '-' + ci"><TcyText :text="c.text" /></div>
           </div>
           </div>
       </div>
@@ -210,7 +210,7 @@
           <div class="cell-rel"><span class="rel2" v-if="relParts(p.rel).f"><span class="rel2-f">{{ relParts(p.rel).f }}</span><span class="rel2-r" v-if="relParts(p.rel).r">{{ relParts(p.rel).r }}</span></span></div>
           <div class="cell-name" :class="{ 'cont-name': p.isCont }"><span class="vtext">{{ p.isCont ? '续' : p.name }}</span></div>
           <div class="cell-detail">
-            <span v-if="p.elder && !p.isCont" class="gen-bar">{{ cn(p.gen) }}世</span>{{ p.contText || detailText(p) }}<span v-if="p.src && !p.isCont" class="src-note">　{{ p.src }}</span>
+            <span v-if="p.elder && !p.isCont" class="gen-bar">{{ cn(p.gen) }}世</span><TcyText :text="p.contText || detailText(p)" /><span v-if="p.src && !p.isCont" class="src-note">　<TcyText :text="p.src" /></span>
           </div>
         </div>
         <!-- 空白列：补满框线 -->
@@ -281,6 +281,8 @@ import ShrinePage from '../components/book/ShrinePage.vue'
 import GravePage from '../components/book/GravePage.vue'
 import { fetchShrineGrave } from '../utils/shrineGrave'
 import EventsPage from '../components/book/EventsPage.vue'
+import TcyText from '../components/TcyText.vue'
+import { sliceVerticalText, safeCutEnd } from '../utils/verticalText'
 
 const route = useRoute()
 const branchId = route.params.id
@@ -359,7 +361,11 @@ function splitByCap(text, cap) {
     if (Array.from(s0).length > cap) {
       if (buf) { pieces.push(buf); buf = '' }
       const a = Array.from(s0)
-      for (let i = 0; i < a.length; i += cap) pieces.push(a.slice(i, i + cap).join(''))
+      for (let i = 0; i < a.length; ) {
+        const end = safeCutEnd(a, i, cap)
+        pieces.push(a.slice(i, end).join(''))
+        i = end
+      }
       continue
     }
     if (buf && Array.from(buf + s0).length > cap) { pieces.push(buf); buf = '' }
@@ -693,9 +699,7 @@ function scheduleMeasure() {
 }
 
 function splitCols(text, cap) {
-  const out = []
-  for (let i = 0; i < text.length; i += cap) out.push(text.slice(i, i + cap))
-  return out
+  return sliceVerticalText(text, cap)
 }
 
 const SHORT_MAX = 120
@@ -737,10 +741,11 @@ const prefacePages = computed(() => {
       // 逐列填充：每竖行塞满该页可用高度（首页有标题→first 容量，续页→cont 容量）
       const perBody = Math.max(1, PREFACE_GRID_COLS - 1)
       const chunkSize = PREFACE_GRID_CHARS * perBody
-      const totalPages = Math.max(1, Math.ceil(text.length / chunkSize))
+      const pageChunks = sliceVerticalText(text, chunkSize)
+      const totalPages = pageChunks.length
       for (let pi = 0; pi < totalPages; pi++) {
         pages.push({
-          type: 'long-event', article: a, text: text.slice(pi * chunkSize, (pi + 1) * chunkSize),
+          type: 'long-event', article: a, text: pageChunks[pi],
           title: (a.title || ''), category: a.category || '', part: pi + 1, total: totalPages, pageNo: pages.length + 1,
         })
       }
@@ -847,8 +852,9 @@ function splitBioCols(text, b) {
     const cap = Math.max(6, Math.floor(gridH / step * 0.98 / sc))
     const cols = []
     while (cols.length < maxCols && i < chars.length) {
-      cols.push({ text: chars.slice(i, i + cap).join('') })
-      i += cap
+      const end = safeCutEnd(chars, i, cap)
+      cols.push({ text: chars.slice(i, end).join('') })
+      i = end
     }
     if (cols.length) pages.push({ cols, maxCols, gridH })
   }

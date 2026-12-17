@@ -83,6 +83,7 @@ const props = defineProps({
   embedded: { type: Boolean, default: false },   // 并入宿主正文：不渲染工具条、不注入 @page
   compact: { type: Boolean, default: true },     // 保留给宿主（本版式已是固定「一档一段」）
   pageNoBase: { type: Number, default: 1 },      // 页码顺接宿主正文
+  spouseShowName: { type: Boolean, default: false },  // 谱书「配偶名稱」开关：true = 配偶列写本人姓名
   highlightPage: { type: [Number, String], default: null }   // 目录点击后要高亮的页码
 })
 const rootRef = ref(null)
@@ -124,6 +125,15 @@ const BLOCK_FILL = 0.76   // 每提只用这么宽就换下一提（1/4 的余�
 const MAX_ROOMS = 5       // 每提最多排几个「房」（属主：有配偶的 5 竖、没配偶的 7 竖，统一成 5 竖）
 
 const nm = m => m.name || ((m.surname || '') + (m.given_name || '')) || '（无名）'
+// 配偶列文案：默认（关）= 与改动前逐字一致（name → 姓+名 → 氏）。
+// 开 = 配偶本人姓名；老谱数据只写「王氏」（name 以「氏」结尾、given_name 是闺名）时拼成「王秀兰」。
+function spouseBookName(sp) {
+  if (!props.spouseShowName) return sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'
+  const raw = String(sp.name || '').trim()
+  const full = String((sp.surname || '') + (sp.given_name || '')).trim()
+  if (/氏$/.test(raw) && full && full !== raw) return full
+  return raw || full || '氏'
+}
 const cnNum = (n) => {
   const CN = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
   if (n <= 10) return CN[n] || String(n)
@@ -187,7 +197,7 @@ const pages = computed(() => {
       const out = []
       let off = 0
       sps.forEach((sp) => {
-        const chs = Array.from(sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏')
+        const chs = Array.from(spouseBookName(sp))
         const nCols = Math.max(1, Math.ceil(chs.length / SP_COL_MAX))
         const per = Math.ceil(chs.length / nCols)
         const cols = []

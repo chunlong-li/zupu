@@ -115,6 +115,9 @@
         <el-table-column prop="name" label="姓名" width="110" show-overflow-tooltip>
           <template #default="{ row }">{{ row.name || '—' }}</template>
         </el-table-column>
+        <el-table-column label="姓 / 名" width="100" show-overflow-tooltip>
+          <template #default="{ row }">{{ (row.surname || '') + ' / ' + (row.given_name || '') }}</template>
+        </el-table-column>
         <el-table-column prop="generation" label="世代" width="70">
           <template #default="{ row }">{{ row.generation ? `第${row.generation}世` : '—' }}</template>
         </el-table-column>
@@ -150,6 +153,15 @@
           </el-table>
         </el-collapse-item>
       </el-collapse>
+
+      <div v-if="preview && preview.compound_candidates && preview.compound_candidates.length" class="mode-row compound-row">
+        <span class="mode-label">复姓：</span>
+        <span>
+          {{ preview.compound_candidates.length }} 行疑似复姓（{{ compoundNames }}），当前
+          <b>{{ compoundChoice === 'apply' ? '按复姓处理' : '按单姓处理' }}</b>
+        </span>
+        <el-button size="small" text type="primary" :disabled="busy" @click="askCompound(true)">重新选择</el-button>
+      </div>
 
       <div class="mode-row">
         <span class="mode-label">写入策略：</span>
@@ -216,7 +228,7 @@
     <template #footer>
       <el-button @click="onVisible(false)">取消</el-button>
       <el-button v-if="step === 1" @click="step = 0">上一步</el-button>
-      <el-button v-if="step === 0" type="primary" :disabled="!file" :loading="busy" @click="doPreview">
+      <el-button v-if="step === 0" type="primary" :disabled="!file" :loading="busy" @click="doPreview()">
         下一步：预览校验
       </el-button>
       <el-button v-else-if="step === 1" type="primary" :loading="busy" @click="doImport">
@@ -262,7 +274,7 @@
 
 <script setup>
 import { ref, computed } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import { saveBlob, filenameFromDisposition } from '../utils/download'
 
@@ -278,6 +290,15 @@ const busy = ref(false)
 const downloading = ref(false)
 const rowFilter = ref('all')
 const mode = ref('abort')
+// 复姓：''=尚未选择；apply=全部按复姓；ignore=全部按单姓。
+// 同一批文件只问一次，选择后带 compound 参数重新预览（预览表里的「姓/名」随之更新），导入时沿用。
+const compoundChoice = ref('')
+const compoundNames = computed(() => {
+  const cands = (preview.value && preview.value.compound_candidates) || []
+  const seen = []
+  cands.forEach(c => { if (c.compound && !seen.includes(c.compound)) seen.push(c.compound) })
+  return seen.length > 6 ? seen.slice(0, 6).join('、') + '…' : seen.join('、')
+})
 
 const shownRows = computed(() => {
   const rows = (preview.value && preview.value.rows) || []
@@ -303,6 +324,7 @@ function reset() {
   deathConflicts.value = []
   deathChecked.value = []
   mode.value = 'abort'
+  compoundChoice.value = ''
 }
 
 function onFileChange(f, list) {
@@ -312,11 +334,13 @@ function onFileChange(f, list) {
   file.value = f && f.raw ? f.raw : null
   preview.value = null
   result.value = null
+  compoundChoice.value = '' // 换文件 = 重新开始一批，复姓选择不继承
 }
 
 function onFileRemove() {
   file.value = null
   fileList.value = []
+  compoundChoice.value = ''
 }
 
 function onExceed(files) {
@@ -327,15 +351,17 @@ function onExceed(files) {
   file.value = f
   preview.value = null
   result.value = null
+  compoundChoice.value = ''
 }
 
 function formData() {
   const fd = new FormData()
   fd.append('file', file.value, file.value.name || 'import')
+  if (compoundChoice.value) fd.append('compound', compoundChoice.value)
   return fd
 }
 
-async function doPreview() {
+async function doPreview(silent = false) {
   if (!file.value) { ElMessage.warning('请先选择文件'); return }
   busy.value = true
   try {
@@ -346,11 +372,42 @@ async function doPreview() {
     preview.value = data
     step.value = 1
     if (data.stats.valid === 0) ElMessage.warning('没有任何一行通过校验，请按原因修改后再导入')
+    // 第一次预览且文件里有疑似复姓行 → 只弹一次（全部应用/全部忽略）
+    if (!silent && !compoundChoice.value && (data.compound_candidates || []).length) {
+      await askCompound(false)
+    }
   } catch (e) {
     ElMessage.error(e?.response?.data?.error || e.message || '预览失败')
   } finally {
     busy.value = false
   }
+}
+
+// 复姓确认：同一批只问一次；选完带 compound 参数重新预览，让「姓/名」列显示最终拆分。
+async function askCompound(force = false) {
+  const cands = (preview.value && preview.value.compound_candidates) || []
+  if (!cands.length) return
+  if (!force && compoundChoice.value) return
+  const names = []
+  cands.forEach(c => { if (c.compound && !names.includes(c.compound)) names.push(c.compound) })
+  const label = names.length > 6 ? names.slice(0, 6).join('、') + '…' : names.join('、')
+  try {
+    await ElMessageBox.confirm(
+      `检测到「${label}」可能是复姓（共 ${cands.length} 行），是否按复姓处理？`,
+      '复姓检测',
+      {
+        confirmButtonText: '全部应用（按复姓）',
+        cancelButtonText: '全部忽略（按单姓）',
+        type: 'info',
+        showClose: false,
+        closeOnClickModal: false
+      }
+    )
+    compoundChoice.value = 'apply'
+  } catch (e) {
+    compoundChoice.value = 'ignore'
+  }
+  await doPreview(true)
 }
 
 // 已故 / 已逝 覆盖具体卒年：必须逐条确认。默认全选，取消 = 一条都不覆盖。

@@ -230,6 +230,8 @@
       :members="allMembers"
       :branches="branches"
       :family-surname="familySurname"
+      :allow-foreign-surname="allowForeignSurname"
+      :compound-surnames="compoundSurnames"
       @saved="load" />
 
     <!-- 生僻字查字面板 -->
@@ -278,13 +280,15 @@
         <template #title>改名后，该成员同名登录账号也会同步改名，请谨慎操作。</template>
       </el-alert>
       <el-form :model="renameForm" label-width="80px" class="rename-form">
+        <el-form-item label="姓">
+          <el-input v-if="allowForeignSurname" v-model="renameForm.surname" placeholder="可填外姓（留空=沿用原姓）" />
+          <el-input v-else :model-value="member.surname || '—'" disabled />
+        </el-form-item>
         <el-form-item label="新名">
-          <el-input v-model="renameForm.given_name" placeholder="请输入新名（姓氏不可改）">
-            <template #prepend>{{ member.surname || '—' }}</template>
-          </el-input>
+          <el-input v-model="renameForm.given_name" :placeholder="allowForeignSurname ? '请输入新名' : '请输入新名（姓氏不可改）'" />
         </el-form-item>
       </el-form>
-      <div class="rename-tip">姓氏不可修改，仅可修改名字部分。</div>
+      <div class="rename-tip">{{ allowForeignSurname ? '已开启「外姓入谱」，姓氏可改。' : '姓氏不可修改，仅可修改名字部分。' }}</div>
       <div class="rename-tip">当前姓名：{{ member.name }}<template v-if="member.former_name">（曾用名：{{ member.former_name }}）</template></div>
       <template #footer>
         <el-button @click="renameVisible = false">取消</el-button>
@@ -598,6 +602,10 @@ const isVideo = (a) => a.category === '视频'
 const isAudio = (a) => a.category === '音频'
 const isPhoto = (a) => !isVideo(a) && !isAudio(a)
 const familySurname = ref('')
+// 外姓入谱开关（默认关）：开=成员姓氏可自由填写/修改（含「改名」弹窗里改姓）
+const allowForeignSurname = ref(false)
+// 复姓表（后端下发，供新增/编辑弹窗本地检测）
+const compoundSurnames = ref([])
 // 资料页生卒一行：已故但无具体卒年时，明确写「已故（卒年未詳）」，
 // 不能只显示「卒年未詳」——列表里写着「已故」，这里却看不出来，属主会以为没生效。
 const lifeDatesText = computed(() => {
@@ -789,6 +797,8 @@ async function toggleLostContact(val) {
 async function load() {  try {
     const { data: fsData } = await api.get('/settings/family-surname')
     familySurname.value = fsData.family_surname || ''
+    allowForeignSurname.value = !!fsData.allow_foreign_surname
+    compoundSurnames.value = fsData.compound_surnames || []
   } catch (e) { /* ignore */ }
   loadBioCount()
   const { data } = await api.get(`/members/${memberId}/detail`)
@@ -1123,7 +1133,9 @@ function openAddChild() {
   const autoMotherId = motherSpouseCandidates.value.length > 0 ? motherSpouseCandidates.value[0].id : 0
   Object.assign(editForm, {
     id: 0,
-    surname: familySurname.value,
+    // 开关开时子女默认随父亲的姓（外姓父亲的孩子别一律填本族姓，会拼成「李陈某某」）；
+    // 关时仍是本族姓（改前行为，不放松）
+    surname: (allowForeignSurname.value ? (member.surname || familySurname.value) : familySurname.value),
     given_name: '',
     gender: 1,
     rank: '',
@@ -1278,7 +1290,8 @@ function openRename() {
 async function confirmRename() {
   const given = (renameForm.given_name || '').trim()
   if (!given) { ElMessage.warning('名不能为空'); return }
-  const surname = member.surname || familySurname.value || ''
+  // 姓氏：开关开时用填的（留空 = 沿用原姓）；关时沿用原姓（后端也会忽略改姓）
+  const surname = (allowForeignSurname.value ? (renameForm.surname || '').trim() : '') || member.surname || familySurname.value || ''
   const newName = surname + given
   try {
     await ElMessageBox.confirm(

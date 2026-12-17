@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+<title>连接设置 · 族谱客户端</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0;
+    font-family: "Microsoft YaHei UI", "Noto Sans CJK SC", "PingFang SC", system-ui, sans-serif;
+    background: #F4F5F7; color: #17181A;
+    display: flex; align-items: flex-start; justify-content: center;
+    min-height: 100vh; padding-top: 64px;
+  }
+  .card {
+    width: 640px; background: #fff; border-radius: 14px;
+    box-shadow: 0 8px 28px rgba(16,24,40,.10);
+    padding: 32px 34px 28px;
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: .5px; }
+  .sub { color: #6B7280; font-size: 13px; margin-bottom: 26px; }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 0 0 8px; }
+  .row { display: flex; gap: 10px; }
+  input[type=text] {
+    flex: 1; height: 40px; padding: 0 12px; font-size: 14px;
+    border: 1px solid #D5D9E0; border-radius: 8px; outline: none;
+    font-family: inherit;
+  }
+  input[type=text]:focus { border-color: #3B6FE0; box-shadow: 0 0 0 3px rgba(59,111,224,.12); }
+  button {
+    font-family: inherit; font-size: 14px; cursor: pointer;
+    border-radius: 8px; border: 1px solid transparent;
+    padding: 0 18px; height: 40px;
+  }
+  .btn-primary { background: #3B6FE0; color: #fff; font-weight: 600; }
+  .btn-primary:hover { background: #3163CC; }
+  .btn-ghost { background: #fff; border-color: #D5D9E0; color: #17181A; }
+  .btn-ghost:hover { background: #F7F8FA; }
+  .opts { margin: 22px 0 4px; display: flex; flex-direction: column; gap: 10px; }
+  .opt { display: flex; align-items: center; gap: 9px; font-size: 13.5px; color: #2B2F36; }
+  .opt input { width: 16px; height: 16px; accent-color: #3B6FE0; }
+  .msg { margin-top: 16px; font-size: 13px; min-height: 20px; }
+  .msg.ok { color: #1D8F4E; }
+  .msg.err { color: #C23B3B; }
+  .foot { margin-top: 26px; display: flex; justify-content: space-between; align-items: center; }
+  .ver { color: #9AA1AC; font-size: 12px; }
+  .actions { display: flex; gap: 10px; }
+  .hint { margin-top: 18px; padding: 12px 14px; background: #F7F8FA; border-radius: 8px; color: #6B7280; font-size: 12.5px; line-height: 1.7; }
+
+  .remote { margin-top: 22px; padding-top: 18px; border-top: 1px solid #EDEFF3; }
+  .rhead { display: flex; align-items: center; justify-content: space-between; }
+  .rstate { font-size: 12px; color: #9AA1AC; }
+  .rstate.on { color: #1D8F4E; }
+  .rinfo { margin-top: 12px; background: #F7F8FA; border-radius: 8px; padding: 12px 14px; font-size: 12.5px; color: #4B5563; line-height: 1.9; }
+  .rinfo b { color: #17181A; font-size: 14px; letter-spacing: 1px; }
+  .rurl { margin-top: 4px; word-break: break-all; color: #3B6FE0; -webkit-user-select: text; user-select: text; }
+  .rtip { margin-top: 6px; color: #9AA1AC; font-size: 12px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>连接设置</h1>
+    <div class="sub">填写族谱服务器的地址。局域网一般是 <code>http://192.168.x.x:8080</code>，本机安装则用 <code>http://127.0.0.1:8080</code>。</div>
+
+    <label for="server">服务器地址</label>
+    <div class="row">
+      <input id="server" type="text" placeholder="http://192.168.1.190:8080" autocomplete="off" spellcheck="false">
+      <button id="test" class="btn-ghost">测试连接</button>
+    </div>
+
+    <div class="opts">
+      <label class="opt"><input id="autostart" type="checkbox"> 开机自动启动客户端</label>
+      <label class="opt"><input id="tray" type="checkbox"> 关闭窗口时最小化到托盘</label>
+    </div>
+
+    <div class="remote">
+      <div class="rhead">
+        <label class="opt" style="margin:0"><input id="remote" type="checkbox"> 允许被控（局域网同步）</label>
+        <span class="rstate" id="rstate">未开启</span>
+      </div>
+      <div class="rinfo" id="rinfo" hidden>
+        <div>配对码 <b id="rpin">—</b>　端口 <b id="rport">—</b></div>
+        <div class="rurl" id="rurl">—</div>
+        <div class="rtip">在安卓/平板浏览器打开上面的地址，横屏即是同样的界面；手机上的操作会同步到这里。</div>
+      </div>
+    </div>
+
+    <div id="msg" class="msg"></div>
+
+    <div class="foot">
+      <span class="ver" id="ver"></span>
+      <div class="actions">
+        <button id="quit" class="btn-ghost">退出</button>
+        <button id="save" class="btn-primary">保存并连接</button>
+      </div>
+    </div>
+
+    <div class="hint">
+      连不上？先确认服务端已启动：<br>
+      · 本机安装：在客户端设置里「安装服务端」，或手动启动 Docker 容器<br>
+      · 局域网：浏览器能打开 <code>http://服务器IP:8080</code> 说明服务正常
+    </div>
+  </div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  function setMsg(text, kind) {
+    const m = $('msg');
+    m.textContent = text || '';
+    m.className = 'msg' + (kind ? ' ' + kind : '');
+  }
+
+  (async () => {
+    const api = window.zupuClient;
+    if (!api) { setMsg('预加载脚本未生效', 'err'); return; }
+    const c = await api.getConfig();
+    $('server').value = c.serverUrl || '';
+    $('autostart').checked = !!c.autostart;
+    $('tray').checked = c.closeToTray !== false;
+    $('ver').textContent = `版本 ${c.version} · ${c.platform}`;
+    await refreshRemote();
+  })();
+
+  async function refreshRemote() {
+    const api = window.zupuClient;
+    if (!api || !api.getRemote) return;
+    const r = await api.getRemote();
+    $('remote').checked = !!r.enabled;
+    $('rstate').textContent = r.enabled ? `已开启${r.clients ? `（已连 ${r.clients} 台）` : ''}` : '未开启';
+    $('rstate').className = 'rstate' + (r.enabled ? ' on' : '');
+    $('rinfo').hidden = !r.enabled;
+    if (r.enabled) {
+      $('rpin').textContent = r.pin || '—';
+      $('rport').textContent = r.port || '—';
+      $('rurl').textContent = (r.urls && r.urls[0]) || `${r.host}:${r.port}`;
+    }
+  }
+
+  $('remote').addEventListener('change', async () => {
+    const api = window.zupuClient;
+    const on = $('remote').checked;
+    setMsg(on ? '正在开启…' : '正在关闭…');
+    const r = await api.setRemote(on);
+    if (!r.ok) {
+      setMsg('开启失败：' + (r.error || '未知错误'), 'err');
+    } else {
+      setMsg(on ? '已开启局域网同步' : '已关闭局域网同步', 'ok');
+    }
+    await refreshRemote();
+  });
+
+  $('test').addEventListener('click', async () => {
+    const api = window.zupuClient;
+    setMsg('正在测试…');
+    const r = await api.testConnection($('server').value);
+    if (r.ok) setMsg(`连接成功：${r.serverUrl}`, 'ok');
+    else setMsg(`连不上 ${r.serverUrl}，请检查地址或服务端是否启动`, 'err');
+  });
+
+  $('save').addEventListener('click', async () => {
+    const api = window.zupuClient;
+    const url = $('server').value.trim();
+    if (!url) { setMsg('请先填写服务器地址', 'err'); return; }
+    setMsg('正在连接…');
+    const r = await api.connect(url);
+    if (!r.ok) { setMsg(r.error || '连接失败', 'err'); return; }
+    await api.saveConfig({
+      closeToTray: $('tray').checked,
+      autostart: $('autostart').checked
+    });
+    setMsg('已保存，正在打开…', 'ok');
+  });
+
+  $('quit').addEventListener('click', () => window.zupuClient.quit());
+</script>
+</body>
+</html>
