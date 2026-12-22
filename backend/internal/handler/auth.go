@@ -213,6 +213,8 @@ func verifyPassword(stored, input string) (ok bool, needsRehash bool) {
 type LoginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	// Client 客户端标识：手机 App 传 "app" → 发长效 token（存 user_tokens，不覆盖 users.token）
+	Client string `json:"client"`
 }
 
 // UserInfo 用户信息
@@ -260,7 +262,8 @@ func (h *AuthHandler) resolveLoginUser(username string) (loginUser, bool, error)
 		}
 		return u, false, e
 	}
-	autoPw := deriveNamePassword(memberName, h.memberPwSalt())
+	// 初始密码：家族设置开了「固定初始密码」→ 用固定值；否则按姓名派生 12 位（原行为）
+	autoPw := InitialPassword(h.DB, func() string { return deriveNamePassword(memberName, h.memberPwSalt()) })
 	pwHash := hashPassword(autoPw)
 	res, e := h.DB.Exec(`INSERT INTO users (username, password, role, need_change_pw) VALUES (?, ?, ?, 1)`,
 		memberName, pwHash, RoleMember)
@@ -324,7 +327,21 @@ func (h *AuthHandler) Login(c *gin.Context) {
 
 	// 生成 token
 	token := generateToken()
-	h.DB.Exec(`UPDATE users SET token = ? WHERE id = ?`, token, id)
+	if strings.EqualFold(strings.TrimSpace(req.Client), "app") {
+		// 手机 App：长效 token 存 user_tokens，**不覆盖** users.token（不顶掉网页端），
+		// 多台手机也能同时在线；有效期 AppTokenDays 天。
+		exp := time.Now().AddDate(0, 0, AppTokenDays).Format("2006-01-02 15:04:05")
+		if _, err := h.DB.Exec(
+			`INSERT INTO user_tokens (token, user_id, client, created_at, expires_at, last_used_at)
+			 VALUES (?, ?, 'app', CURRENT_TIMESTAMP, ?, CURRENT_TIMESTAMP)`, token, id, exp); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "登录失败：保存 token 出错"})
+			return
+		}
+		// 顺手清掉该用户已过期的 App token
+		h.DB.Exec(`DELETE FROM user_tokens WHERE user_id = ? AND expires_at IS NOT NULL AND expires_at != '' AND expires_at < CURRENT_TIMESTAMP`, id)
+	} else {
+		h.DB.Exec(`UPDATE users SET token = ? WHERE id = ?`, token, id)
+	}
 
 	// 记录登录成功日志
 	writeLog(h.DB, id, "登录", "账号", "用户登录", username, clientIP)
@@ -466,6 +483,8 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	// 改密码后：其它设备（含 App 长效 token）全部下线，只保留当前这条
+	revokeOtherTokens(h.DB, userID, requestToken(c))
 
 	c.JSON(http.StatusOK, gin.H{"message": "密码修改成功"})
 }
@@ -474,7 +493,13 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 // POST /api/auth/logout
 func (h *AuthHandler) Logout(c *gin.Context) {
 	userID := c.GetInt("user_id")
-	if userID > 0 {
+	tok := requestToken(c)
+	if tok != "" {
+		// App 长效 token：只删这一条（多设备互不影响）；
+		// 网页端 users.token：只有本次请求用的正是它时才清
+		h.DB.Exec(`DELETE FROM user_tokens WHERE token = ?`, tok)
+		h.DB.Exec(`UPDATE users SET token = '' WHERE id = ? AND token = ?`, userID, tok)
+	} else if userID > 0 {
 		h.DB.Exec(`UPDATE users SET token = '' WHERE id = ?`, userID)
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "已登出"})
@@ -507,14 +532,8 @@ func (h *AuthHandler) CheckAuth(c *gin.Context) {
 		return
 	}
 
-	var userID int
-	var username, role, branch string
-	var needChangePw int
-	err := h.DB.QueryRow(
-		`SELECT id, username, role, COALESCE(branch,''), COALESCE(need_change_pw,0)
-		 FROM users WHERE token = ? AND token != ''`, token,
-	).Scan(&userID, &username, &role, &branch, &needChangePw)
-	if err != nil {
+	u, ok := findUserByToken(h.DB, token)
+	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "未登录"})
 		return
 	}
@@ -523,12 +542,12 @@ func (h *AuthHandler) CheckAuth(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"user": UserInfo{
-			ID:           userID,
-			Username:     username,
-			Role:         role,
-			RoleDisplay:  DisplayRole(roleAliases, role),
-			Branch:       branch,
-			NeedChangePw: needChangePw == 1,
+			ID:           u.ID,
+			Username:     u.Username,
+			Role:         u.Role,
+			RoleDisplay:  DisplayRole(roleAliases, u.Role),
+			Branch:       u.Branch,
+			NeedChangePw: u.NeedChangePw == 1,
 		},
 		"role_aliases": BuildRoleAliasesMap(roleAliases),
 	})
@@ -636,8 +655,8 @@ func (h *AuthHandler) CreateUser(c *gin.Context) {
 	pw := strings.TrimSpace(req.Password)
 	autoPw := pw == ""
 	if autoPw {
-		// 未填密码：按用户名（姓名）派生 12 位数字临时密码（需本机密钥才能复算）
-		pw = deriveNamePassword(req.Username, h.memberPwSalt())
+		// 未填密码：家族设置开了「固定初始密码」→ 用固定值；否则按用户名（姓名）派生 12 位数字临时密码
+		pw = InitialPassword(h.DB, func() string { return deriveNamePassword(req.Username, h.memberPwSalt()) })
 	}
 	if len([]byte(pw)) > 72 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "密码过长，最多 72 字节（约 24 个中文字符）"})
@@ -817,7 +836,7 @@ func (h *AuthHandler) SetBranch(c *gin.Context) {
 func (h *AuthHandler) ResetPassword(c *gin.Context) {
 	// 演示模式：前端显示成功，后端不保存
 	if h.isDemoMode() {
-		c.JSON(http.StatusOK, gin.H{"message": "密码已重置", "password": randomNumeric(12)})
+		c.JSON(http.StatusOK, gin.H{"message": "密码已重置", "password": InitialPassword(h.DB, func() string { return randomNumeric(12) })})
 		return
 	}
 
@@ -868,12 +887,16 @@ func (h *AuthHandler) ResetPassword(c *gin.Context) {
 		return
 	}
 
-	// 随机生成 12 位数字临时密码，首次登录需修改
-	pw := randomNumeric(12)
+	// 临时密码：开了「固定初始密码」→ 固定值；否则随机 12 位数字。首次登录仍需修改
+	pw := InitialPassword(h.DB, func() string { return randomNumeric(12) })
 	if _, err := h.DB.Exec(`UPDATE users SET password = ?, need_change_pw = 1 WHERE id = ?`,
 		hashPassword(pw), id); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
+	}
+	// 重置密码后：该用户所有设备（含 App）都要重新登录
+	if uid, e := strconv.Atoi(id); e == nil {
+		revokeAllTokens(h.DB, uid)
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "密码已重置", "password": pw})
 }
@@ -920,6 +943,8 @@ func (h *AuthHandler) DeleteUser(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	// 顺手删掉这个账号的 App 长效 token
+	h.DB.Exec(`DELETE FROM user_tokens WHERE user_id = ?`, targetID)
 
 	c.JSON(http.StatusOK, gin.H{"message": "用户已删除"})
 }
@@ -950,21 +975,17 @@ func AuthMiddleware(db *sql.DB) gin.HandlerFunc {
 		token = strings.TrimPrefix(token, "Bearer ")
 		token = strings.TrimSpace(token)
 
-		var userID int
-		var role string
-		var username string
-		var branch string
-		err := db.QueryRow(`SELECT id, role, COALESCE(username,''), COALESCE(branch,'') FROM users WHERE token = ? AND token != ''`, token).Scan(&userID, &role, &username, &branch)
-		if err != nil {
+		u, ok := findUserByToken(db, token)
+		if !ok {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "登录已过期，请重新登录"})
 			c.Abort()
 			return
 		}
 
-		c.Set("user_id", userID)
-		c.Set("role", role)
-		c.Set("username", username)
-		c.Set("branch", branch)
+		c.Set("user_id", u.ID)
+		c.Set("role", u.Role)
+		c.Set("username", u.Username)
+		c.Set("branch", u.Branch)
 		c.Next()
 	}
 }

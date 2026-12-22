@@ -58,6 +58,7 @@
 import { ref, computed, onMounted } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
+import { adoptInMark } from '../utils/adoptInfo'
 import BookPageChrome from './BookPageChrome.vue'
 
 defineProps({ tanghao: { type: String, default: '族譜' } })
@@ -106,7 +107,7 @@ function rankChars(m) {
 function markCols(m, hasKids) {
   let mark = ''
   if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
-  else if (m.adopt_father_id) mark = (m.father_id || 0) > 0 ? '入继' : '收养'
+  else if (m.adopt_father_id) mark = adoptInMark(m, (m.father_id || 0) > 0)
   else if (m.no_heir && !hasKids) mark = '无嗣'
   const cols = []
   String(mark).split('，').filter(Boolean).forEach((ph) => {

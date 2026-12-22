@@ -149,7 +149,7 @@
         <div class="row"><span class="label">生卒</span><span>{{ formatLifeDates(current) }}</span></div>
         <div class="row" v-if="calcAge(current)"><span class="label">年龄</span><span>{{ calcAge(current) }}</span></div>
         <div class="row" v-if="current.spouses && current.spouses.length"><span class="label">配偶</span><span><span v-for="(s,i) in current.spouses" :key="s.id"><router-link :to="`/spouse/${s.id}`" class="sp-link">{{ s.name }}</router-link>({{ s.type }})<span v-if="i < current.spouses.length - 1">、</span></span></span></div>
-        <div class="row" v-if="current.biography"><span class="label">生平</span><span>{{ current.biography }}</span></div>
+        <div class="row" v-if="current.biography"><span class="label">生平</span><span class="bio-text">{{ current.biography }}</span></div>
       </div>
       <template #footer>
         <el-button @click="dialogVisible = false">关闭</el-button>
@@ -176,52 +176,16 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="editVisible" :title="editForm.id ? '编辑成员' : '新增成员'" width="640px">
-      <el-form :model="editForm" label-width="80px">
-        <el-row :gutter="12">
-          <el-col :span="8"><el-form-item label="姓"><el-input v-model="editForm.surname" :disabled="!allowForeignSurname" :placeholder="allowForeignSurname ? '可填外姓，留空=本族姓' : ''" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="名"><el-input v-model="editForm.given_name" placeholder="输入名" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="世代">
-            <template v-if="editForm.record_type === '外纪'">
-              <el-input :model-value="waijiGenLabel" disabled />
-            </template>
-            <el-input-number v-else v-model="editForm.generation" :min="1" />
-          </el-form-item></el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :span="8"><el-form-item label="性别"><el-select v-model="editForm.gender"><el-option label="男" :value="1" /><el-option label="女" :value="2" /></el-select></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="字"><el-input v-model="editForm.zi" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="号"><el-input v-model="editForm.hao" /></el-form-item></el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :span="8"><el-form-item label="字辈"><el-input v-model="editForm.generation_word" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="宗法"><el-select v-model="editForm.clan_type"><el-option v-for="t in clanTypes" :key="t" :label="t" :value="t" /></el-select></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="类型"><el-select v-model="editForm.record_type" @change="onRecordTypeChange"><el-option label="内纪" value="内纪" /><el-option label="外纪" value="外纪" /></el-select></el-form-item></el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="生父"><el-select v-model="editForm.father_id" filterable clearable style="width:100%" @change="onFatherChange"><el-option v-for="m in fatherCandidates" :key="m.id" :label="`${m.name || (m.surname||'')+(m.given_name||'')}（${genLabel(m)}）`" :value="m.id" /></el-select></el-form-item>
-          </el-col>
-          <el-col :span="12" v-if="editForm.record_type === '外纪'">
-            <el-form-item label="儿子"><el-select v-model="editForm.son_id" filterable clearable placeholder="选择儿子（关键）" style="width:100%" @change="onSonChange"><el-option v-for="m in sonCandidates" :key="m.id" :label="`${m.name || (m.surname||'')+(m.given_name||'')}（${genLabel(m)}）`" :value="m.id" /></el-select>
-              <div v-if="editForm.son_id" style="margin-top:4px;color:#909399;font-size:12px">{{ sonPositionText }}</div></el-form-item>
-          </el-col>
-        </el-row>
-        <el-row :gutter="12" v-if="editForm.record_type !== '外纪'">
-          <el-col :span="12">
-            <el-form-item label="生母"><el-select v-model="editForm.mother_id" filterable clearable style="width:100%"><el-option v-for="m in motherCandidates" :key="m.id" :label="`${m.name || (m.surname||'')+(m.given_name||'')}（第${m.generation}世）`" :value="m.id" /></el-select></el-form-item>
-          </el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :span="12"><el-form-item label="出生"><el-row :gutter="4"><el-col :span="8"><el-select v-model="editForm.birth_calendar" size="small"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select></el-col><el-col :span="16"><el-input v-model="editForm.birth_date" placeholder="1900-08-01" @blur="convertDate" /></el-col></el-row></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="卒年"><el-input v-model="editForm.death_gregorian" placeholder="留空表示在世" /></el-form-item></el-col>
-        </el-row>
-      </el-form>
-      <template #footer>
-        <el-button @click="editVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveMember">保存</el-button>
-      </template>
-    </el-dialog>
+    <!-- 编辑成员：与成员列表/资料页共用同一个弹窗（宗法/父母/兼祧归属规则只有一份） -->
+    <MemberEditDialog
+      v-model="editVisible"
+      :member="editMemberRow"
+      :members="members"
+      :branches="branches"
+      :family-surname="familySurname"
+      :allow-foreign-surname="allowForeignSurname"
+      :compound-surnames="compoundSurnames"
+      @saved="load" />
 
     <el-dialog v-model="branchPromptVisible" title="房支后代未归入" width="480px" :close-on-click-modal="false" :show-close="false">
       <div class="bp-body">
@@ -261,6 +225,7 @@ import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
@@ -273,7 +238,9 @@ import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { formatLifeDates, normalizeDeathFields } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR } from '../utils/memberFlags'
+import { adoptInMark } from '../utils/adoptInfo'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
+import MemberEditDialog from '../components/MemberEditDialog.vue'
 import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
 
 const router = useRouter()
@@ -281,6 +248,7 @@ const acctPw = ref({ visible: false, name: '', password: '' })
 
 const members = ref([])
 const branches = ref([])
+const editMemberRow = ref(null)   // 公共编辑弹窗（MemberEditDialog）用的成员对象
 const branchFilter = ref('all') // 'all' = 全部，'unassigned' = 未分房，数字 = 房支 id
 const extraShowIds = ref([]) // 选择「不加入但显示」时额外显示的未分房后代 id
 const visibleMembers = computed(() => {
@@ -295,6 +263,7 @@ const unassignedDesc = ref([])
 const pendingBranchId = ref(null)
 const pendingBranchName = ref('')
 const familySurname = ref('')
+const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 // 外姓入谱开关（默认关）：开时世系图里的编辑弹窗也允许改姓
 const allowForeignSurname = ref(false)
 // 复姓表（后端下发）与「本次编辑是否已问过」的记忆
@@ -442,14 +411,21 @@ function unitWOf(m) {
   return NAME_W + AVATAR + spCount * (AVATAR + NAME_W) + (spCount ? (spCount - 1) * GAP_S : 0)
 }
 
-// 兄弟长幼排序：有排行按排行数字，否则按 id
-function sortSiblings(arr) {
+// 兄弟长幼排序：先按母亲分组（同父不同母的子女必须连续，连线才能分开且不交叉），
+// 组内按排行数字，否则按 id（与使用公共口径 utils/spouseGroups.js）。
+function sortSiblings(arr, father) {
   const rankNum = r => {
     if (!r || !r.rank) return null
     const m = String(r.rank).match(/(\d+)/)
     return m ? parseInt(m[1], 10) : null
   }
+  const mg = (m) => {
+    if (!father) return 0
+    return motherGroupIndex(m, father, { spouses: spouseList(father), allSpouses: father.spouses || [], infer: inferMother.value })
+  }
   arr.sort((a, b) => {
+    const ga = mg(a), gb = mg(b)
+    if (ga !== gb) return ga - gb
     const ra = rankNum(a), rb = rankNum(b)
     if (ra != null && rb != null) return ra - rb
     if (ra != null) return -1
@@ -477,7 +453,7 @@ const nodes = computed(() => {
       byId.get(adoptId).children.push(node)
       // 同一件事两面看：同族之间叫「入继」（承嗣父侧）/「出继」（生父侧）；
       // 生父在谱外（外姓、外族）进来的，是「收养」，不叫入继
-      node._inMark = bioId > 0 ? '入继' : '收养'
+      node._inMark = adoptInMark(node, bioId > 0)
       node._outMark = node._outMark || ''
       if (bioId > 0 && byId.has(bioId)) {
         // 生父下挂一个同名副本（只作标记、不带子嗣），标「出继」
@@ -489,7 +465,7 @@ const nodes = computed(() => {
       roots.push(node)
     }
   })
-  byId.forEach(node => sortSiblings(node.children))
+  byId.forEach(node => sortSiblings(node.children, node))
   roots.sort((a, b) => a.generation - b.generation || a.id - b.id)
 
   // 全部节点（含生父下的「出继」副本 —— 它不在 byId 里，必须一起参与布局和绘制）
@@ -777,24 +753,110 @@ const edges = computed(() => {
     // 父头像中心（n.x 即中心）
     const fx = n.x
     const fyBottom = n.y + AVATAR
-    const childTops = n.children.map(k => {
-      const kn = nearest(n, k.id)
-      return kn && typeof kn.x === 'number' ? kn.x : fx
+    const allKids = n.children.map(k => ({ k, kn: nearest(n, k.id) })).filter(x => x.kn)
+    if (!allKids.length) return
+    // 按母亲分组（原配/继配子女分开连线）；正配/无母直连走老画法，继配/侧室在更高一层另画独立横线
+    const spList = spouseList(n)
+    const rawGroups = groupChildrenByMother(
+      n.children, n,
+      { spouses: spList, allSpouses: n.spouses || [], infer: inferMother.value }
+    )
+    const groups = rawGroups.map(g => ({
+      si: g.si,
+      line: g.line,
+      spouse: g.spouse,
+      kids: g.children.map(c => ({ k: c, kn: nearest(n, c.id) })).filter(x => x.kn)
+    })).filter(g => g.kids.length)
+
+    // 现状（无母亲信息）：父头像底 → 竖 → 横杠 → 各子头像顶（与分组前逐像素一致）
+    if (groups.length === 1 && groups[0].si < 0) {
+      if (allKids.length === 1) {
+        const kn = allKids[0].kn
+        result.push({ d: `M${fx} ${fyBottom} L${fx} ${kn.y - 4}` })
+      } else {
+        const midY = n.y + NODE_H + GEN_GAP / 2
+        const xs = allKids.map(x => x.kn.x)
+        const minX = Math.min(...xs), maxX = Math.max(...xs)
+        result.push({ d: `M${fx} ${fyBottom} L${fx} ${midY}` })
+        result.push({ d: `M${minX} ${midY} L${maxX} ${midY}` })
+        allKids.forEach(({ kn }) => result.push({ d: `M${kn.x} ${midY} L${kn.x} ${kn.y - 4}` }))
+      }
+      return
+    }
+
+    const baseBarY = n.y + NODE_H + GEN_GAP / 2   // 老画法的横杠高度
+    const drawOldBar = (kids, barY = baseBarY) => {
+      if (!kids.length) return
+      if (kids.length === 1 && Math.abs(kids[0].kn.x - fx) < 0.5) {
+        const kn = kids[0].kn
+        result.push({ d: `M${fx} ${fyBottom} L${fx} ${kn.y - 4}` })
+        return
+      }
+      const xs = kids.map(x => x.kn.x)
+      const minX = Math.min(...xs), maxX = Math.max(...xs)
+      result.push({ d: `M${fx} ${fyBottom} L${fx} ${barY}` })
+      result.push({ d: `M${Math.min(minX, fx)} ${barY} L${Math.max(maxX, fx)} ${barY}` })
+      kids.forEach(({ kn }) => result.push({ d: `M${kn.x} ${barY} L${kn.x} ${kn.y - 4}` }))
+    }
+
+    // 正配组（与无母直连组合并）走老画法；继配/侧室组在更高一层另画独立横线
+    const { base, extras } = splitMotherGroups(groups)
+    const baseKids = base.flatMap(g => g.kids)
+    const extraInfos = extras.map(g => {
+      const sn = n.spouseNodes[g.si]
+      return {
+        g,
+        // 嗣父线（无配偶端口时）从父亲右侧另起一条竖线，与生父线分开
+        port: sn ? { x: sn.x + AVATAR / 2, y: sn.y + AVATAR } : { x: isFosterLineGroup(g) ? linePortX(g.kids.map(k => k.kn.x), fx) : fx, y: fyBottom },
+        kids: g.kids,
+        xs: g.kids.map(c => c.kn.x)
+      }
     })
-    if (n.children.length === 1) {
-      const kn = nearest(n, n.children[0].id)
-      const childY = kn ? kn.y - 4 : n.y + NODE_H + GEN_GAP - 4
-      result.push({ d: `M${fx} ${fyBottom} L${fx} ${childY}` })
-    } else {
-      const midY = n.y + NODE_H + GEN_GAP / 2
-      const minX = Math.min(...childTops)
-      const maxX = Math.max(...childTops)
-      result.push({ d: `M${fx} ${fyBottom} L${fx} ${midY}` })
-      result.push({ d: `M${minX} ${midY} L${maxX} ${midY}` })
-      n.children.forEach(k => {
-        const kn = nearest(n, k.id)
-        if (kn) {
-          result.push({ d: `M${kn.x} ${midY} L${kn.x} ${kn.y - 4}` })
+    // 顶部可用线：配偶卡片底 + 竖排姓名/类型的墨迹下沿（保证不压字）
+    const spouseInkBottom = (n.spouseNodes || []).reduce((m, sn) => Math.max(m,
+      sn.textStartY + sn.nameChars.length * LINE_H + sn.typeChars.length * SUB_LINE_H + 4), fyBottom)
+    const topY = Math.max(spouseInkBottom, ...extraInfos.map(i => i.port.y)) + 2
+    const childBarY = Math.min(baseBarY + 6, Math.min(...allKids.map(x => x.kn.y - 4)) - 2)
+    const layerPlan = extraInfos.length ? planExtraLayers(extraInfos.length, baseBarY, topY) : { ys: [] }
+    let plans = null
+    if (extraInfos.length) {
+      if (layerPlan && childBarY > baseBarY + 0.5) {
+        plans = []
+        let allOk = true
+        extraInfos.forEach((info, i) => {
+          const p = extraMotherLinePlan({
+            portX: info.port.x, kidXs: info.xs,
+            baseX: baseKids.length ? fx : null,
+            yH: layerPlan.ys[i], baseY: baseBarY, childBarY
+          })
+          if (!p.ok) allOk = false
+          plans.push(p)
+        })
+        if (!allOk) plans = null
+        if (plans && !staggerSplitChildBars(plans, {
+          baseY: baseBarY, minChildEnd: Math.min(...allKids.map(x => x.kn.y - 4)),
+          startOffset: 6, gap: 4, minMargin: 1.5
+        })) plans = null
+      }
+      if (!plans) {
+        console.warn('[世系圖] 配偶连线空间不足，回退父亲单线', n.id, extraInfos.length)
+        drawOldBar(allKids)
+        return
+      }
+    }
+    drawOldBar(baseKids)
+    if (extraInfos.length) {
+      extraInfos.forEach((info, i) => {
+        const p = plans[i]
+        const port = info.port
+        result.push({ d: `M${port.x} ${port.y} L${port.x} ${p.y}` })
+        result.push({ d: `M${p.x1} ${p.y} L${p.x2} ${p.y}` })
+        if (p.mode === 'bar') {
+          info.kids.forEach(({ kn }) => result.push({ d: `M${kn.x} ${p.y} L${kn.x} ${kn.y - 4}` }))
+        } else {
+          result.push({ d: `M${p.dropX} ${p.y} L${p.dropX} ${p.childBarY}` })
+          result.push({ d: `M${p.barX1} ${p.childBarY} L${p.barX2} ${p.childBarY}` })
+          info.kids.forEach(({ kn }) => result.push({ d: `M${kn.x} ${p.childBarY} L${kn.x} ${kn.y - 4}` }))
         }
       })
     }
@@ -864,6 +926,7 @@ async function load() {
   try {
     const { data: fsData } = await api.get('/settings/family-surname')
     familySurname.value = fsData.family_surname || ''
+    inferMother.value = !!fsData.mother_default
     allowForeignSurname.value = !!fsData.allow_foreign_surname
     compoundSurnames.value = fsData.compound_surnames || []
   } catch (e) { /* ignore */ }
@@ -964,14 +1027,11 @@ function calcAge(o) {
 }
 function goSpouseDetail(sn) { spouseDialogVisible.value = false; router.push(`/spouse/${sn.spouseId}`) }
 function editMember(m) {
-  const copy = JSON.parse(JSON.stringify(m))
-  // 先清空：birth_date 是纯 UI 字段（接口不返回），不清会串到下一个成员
-  Object.keys(editForm).forEach(k => delete editForm[k])
-  Object.assign(editForm, copy)
-  if (!editForm.surname) editForm.surname = familySurname.value
-  editForm.birth_calendar = editForm.birth_calendar || 'solar'
-  editForm.birth_date = editForm.birth_gregorian || ''
-  originalFullName.value = `${copy.surname || ''}${copy.given_name || ''}`
+  // 用接口原始成员对象（含 adoptions），不走带布局字段的树节点副本
+  const id = Number(m && m.id) || 0
+  const raw = id ? (members.value || []).find(x => Number(x.id) === id) : null
+  editMemberRow.value = raw || m || null
+  originalFullName.value = `${(raw || m || {}).surname || ''}${(raw || m || {}).given_name || ''}`
   compoundAsked.value = ''
   dialogVisible.value = false
   editVisible.value = true
@@ -994,6 +1054,9 @@ async function saveMember() {
     }
   }
   const payload = { ...editForm }
+  // biography 是展示用的条目聚合文本；members.biography 原值在 biography_raw，编辑时原样回写
+  if (Object.prototype.hasOwnProperty.call(editForm, 'biography_raw')) payload.biography = editForm.biography_raw || ''
+  delete payload.biography_raw
   payload.name = (payload.surname || '') + (payload.given_name || '')
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era
   normalizeDeathFields(payload)
@@ -1078,8 +1141,20 @@ function centerOnPoint(cx, cy, targetZoom = 2) {
 }
 function clearLock() { lockPoint = null }
 
-function zoomIn() { zoom.value = Math.min(zoom.value * 1.2, 3) }
-function zoomOut() { zoom.value = Math.max(zoom.value / 1.2, 0.1) }
+// 缩放按钮：以可视区中心为焦点（与滚轮的「以鼠标为中心」同口径）
+function zoomAtViewCenter(factor) {
+  clearLock()
+  const vw = (wrap.value && wrap.value.clientWidth) || 1
+  const vh = (wrap.value && wrap.value.clientHeight) || 1
+  const cx = vw / 2, cy = vh / 2
+  const nz = Math.min(Math.max(zoom.value * factor, 0.1), 3)
+  const ratio = nz / zoom.value
+  pan.x = cx - (cx - pan.x) * ratio
+  pan.y = cy - (cy - pan.y) * ratio
+  zoom.value = nz
+}
+function zoomIn() { zoomAtViewCenter(1.2) }
+function zoomOut() { zoomAtViewCenter(1 / 1.2) }
 function resetZoom() { clearLock(); fitToView() }
 
 // 将整棵世系图缩放并居中到可视区域内（解决画布边界截断问题）
@@ -1370,6 +1445,7 @@ svg.tf-on text, svg.tf-on tspan { font-family: var(--tree-font); }
 .node-sub { font-size: 10px; }
 .member-card .row { display: flex; margin-bottom: 8px; }
 .member-card .label { width: 70px; color: #8c5a3c; flex-shrink: 0; }
+.member-card .bio-text { white-space: pre-wrap; word-break: break-word; min-width: 0; }
 .member-card em { color: #8c5a3c; font-style: normal; margin-left: 6px; }
 .dialog-header { text-align: center; margin-bottom: 12px; }
 .sp-link { color: #3a3226; text-decoration: none; }

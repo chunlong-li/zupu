@@ -74,6 +74,8 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
+import { adoptInMark } from '../utils/adoptInfo'
+import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import BookPageChrome from './BookPageChrome.vue'
 
 const emit = defineEmits(['pages'])
@@ -84,6 +86,7 @@ const props = defineProps({
   compact: { type: Boolean, default: true },     // 保留给宿主（本版式已是固定「一档一段」）
   pageNoBase: { type: Number, default: 1 },      // 页码顺接宿主正文
   spouseShowName: { type: Boolean, default: false },  // 谱书「配偶名稱」开关：true = 配偶列写本人姓名
+  inferMother: { type: Boolean, default: null },  // 无母归正配（null = 读全局设置 mother_default；默认关，不改老外观）
   highlightPage: { type: [Number, String], default: null }   // 目录点击后要高亮的页码
 })
 const rootRef = ref(null)
@@ -91,6 +94,8 @@ const members = ref([])
 const errMsg = ref('')
 const loadErr = ref('')
 const loading = ref(false)
+const inferMotherLocal = ref(false)
+const inferMother = computed(() => (props.inferMother === null ? inferMotherLocal.value : !!props.inferMother))
 
 /* ===== 纸张几何：1 SVG 单位 = 1 纸面 px =====
    .page 1587×1123 −页边 9×2 −外框(1+5)×2 −书芯边框 3×2 −书耳 44 = 1507 × 1087 */
@@ -153,7 +158,7 @@ function rankChars(m) {
 function markCols(m, hasKids) {
   let mark = ''
   if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
-  else if (m.adopt_father_id) mark = (m.father_id || 0) > 0 ? '入继' : '收养'
+  else if (m.adopt_father_id) mark = adoptInMark(m, (m.father_id || 0) > 0)
   else if (m.no_heir && !hasKids) mark = '无嗣'
   const cols = []
   String(mark).split('，').filter(Boolean).forEach((ph) => {
@@ -182,7 +187,17 @@ const pages = computed(() => {
       childrenOf.get(f).push(m)
     })
     const rk = (s) => { const t = String(s || '').match(/\d+/); return t ? parseInt(t[0], 10) : 9999 }
-    childrenOf.forEach(a => a.sort((x, y) => rk(x.rank) - rk(y.rank) || x.id - y.id))
+    // 子女顺序按「母亲组」排：无母亲信息（或未启用推断时）0 → 配偶1 → 配偶2 …
+    // （连线要从各自配偶名下引出，组必须连续，否则不同组的横线必然交叉）
+    // 组内仍按排行、再按 id；同一父亲没有母亲信息时（老数据绝大多数）顺序与改动前完全一致。
+    // 规则与各世系视图共用 utils/spouseGroups.js。
+    const motherGroupIndex = (m) => {
+      const f = byId.get(m.father_id || 0)
+      if (!f) return 0
+      return motherGroupIndexOf(m, f, { infer: inferMother.value })
+    }
+    childrenOf.forEach(a => a.sort((x, y) =>
+      motherGroupIndex(x) - motherGroupIndex(y) || rk(x.rank) - rk(y.rank) || x.id - y.id))
     const kidsOf = id => childrenOf.get(id) || []
     const subtree = (id) => {           // 任意深度的后代
       const out = [], st = [id]
@@ -203,7 +218,7 @@ const pages = computed(() => {
         const cols = []
         for (let i = 0; i < nCols; i++) cols.push(chs.slice(i * per, (i + 1) * per))
         const dx = off + SPW
-        out.push({ dx, cols, right: dx + (nCols - 1) * SP_COL_STEP + 13, typeChars: Array.from(sp.type || '配') })
+        out.push({ id: sp.id, type: sp.type || '', dx, cols, right: dx + (nCols - 1) * SP_COL_STEP + 13, typeChars: Array.from(sp.type || '配') })
         off += SPW + (nCols - 1) * SP_COL_STEP
       })
       return out
@@ -362,11 +377,28 @@ const pages = computed(() => {
       const groups = plan.groups
       const blocks = groups.flatMap(g => g.pieces)
       const cont = blocks.some(b => b.cont)
-      // 每组的祖先链：最深的那个祖先若已在上方画过 → 整条链省掉，改成「从上面引线下来」
+      // 每组的祖先链：最深的那个祖先若已在上方画过 → 整条链省掉，改成「从上面引线下来」。
+      // 例外：如果这位祖先的子女按母亲分成了多组（原配/继配…），跨段引线会把不同母亲的
+      // 子女又并成一条线（李渊这类被拆段的祖先就是如此），所以此时只重画「最后一位祖先」
+      // （带配偶列）在续段上方，让母子线仍能从各自配偶名下引出。
       const ginfo = groups.map((g) => {
         const ch = g.chain || []
         const skip = ch.length > 0 && skipSet.has(ch[ch.length - 1])
-        return { g, chain: skip ? [] : ch, skipFrom: skip ? ch[ch.length - 1] : 0 }
+        let chain = skip ? [] : ch
+        let skipFrom = skip ? ch[ch.length - 1] : 0
+        if (skip) {
+          const lastId = ch[ch.length - 1]
+          const father = byId.get(lastId)
+          if (father) {
+            const gs = groupChildrenByMother(
+              childrenOf.get(lastId) || [],
+              father,
+              { spouses: spousePlan(lastId), allSpouses: father.spouses || [], infer: inferMother.value }
+            )
+            if (gs.length > 1) { chain = [lastId]; skipFrom = 0 }
+          }
+        }
+        return { g, chain, skipFrom }
       })
       const remainChain = [...new Set(ginfo.flatMap(x => x.chain))]
       let minG = Math.min(...blocks.map(b => b.L.minG))
@@ -400,6 +432,125 @@ const pages = computed(() => {
       })
       let minX = 0, maxX = LABEL_COL          // 世代标签列本身占 [0, LABEL_COL]
       const rects = []
+      // ===== 母子连线公共几何：单组沿用原画法；多组按母亲分组、独立横线分层，互不交叉 =====
+      // 文字墨迹下沿估算（最后一行基线 + 4）：给多组连线分层用，保证不压字
+      const inkBottom = (top, count, lh, start = 12) =>
+        top + start + Math.max(0, count - 1) * lh + 4
+      const spouseInkBottom = (n, sp) => {
+        let b = inkBottom(n.top, 1, 17)
+        sp.cols.forEach(col => { b = Math.max(b, inkBottom(n.top, col.length, 17)) })
+        if (sp.typeChars.length) b = Math.max(b, inkBottom(n.top, sp.typeChars.length, 11, 6))
+        return b
+      }
+      const nodeInkBottom = (n) => {
+        let b = inkBottom(n.top, Math.max(1, n.chars.length), NAME_LH)
+        if (n.rankChars.length) b = Math.max(b, inkBottom(n.top, n.rankChars.length, 15))
+        if (n.markCols.length) {
+          b = Math.max(b, inkBottom(n.top, Math.max(...n.markCols.map(c => c.length)), 14))
+        }
+        ;(n.spouses || []).forEach(sp => { b = Math.max(b, spouseInkBottom(n, sp)) })
+        return b
+      }
+      // 给一个父节点（普通节点 / 祖先链末节点）到它的子女节点画连线（2026-12-21 属主定）：
+      // · 正配组（与无母直连组合并）→ 完全沿用分组前老画法（父名 → 竖 → 横杠 → 各子）；
+      // · 继配/侧室组 → 在正配线更高一层（y 更小）各画一条独立横线，竖线从该配偶名下引下来；
+      // · 多配偶按配偶顺序逐层往上叠；空间不足/绕不开父竖线时才回退父亲单线。
+      const buildKidLines = (parent, kidNodes) => {
+        const lines = []
+        const kids = (kidNodes || []).filter(Boolean)
+        if (!kids.length) return { lines, bar: null }
+        const xsAll = kids.map(k => k.x)
+        const xMin = Math.min(...xsAll), xMax = Math.max(...xsAll)
+        const barY = Math.min(...kids.map(k => k.top)) - 22
+        const kidEnd = (k) => k.top - 14
+        const pBottom = parent.top + 12 + parent.chars.length * NAME_LH + 4
+        const sps = parent.spouses || []
+        const fatherRaw = byId.get(parent.id) || {}
+        const nodeOf = new Map(kids.map(k => [k.id, k]))
+        const rawGroups = groupChildrenByMother(
+          kids.map(k => byId.get(k.id)).filter(Boolean),
+          fatherRaw,
+          { spouses: sps, allSpouses: fatherRaw.spouses || sps, infer: inferMother.value }
+        )
+        const groups = rawGroups
+          .map(g => ({ si: g.si, line: g.line, spouse: g.spouse, kids: g.children.map(c => nodeOf.get(c.id)).filter(Boolean) }))
+          .filter(g => g.kids.length)
+        const drawFatherBar = () => {
+          lines.push(`M${parent.x} ${pBottom} L${parent.x} ${barY}`)
+          lines.push(`M${xMin} ${barY} L${xMax} ${barY}`)
+          kids.forEach(k => lines.push(`M${k.x} ${barY} L${k.x} ${kidEnd(k)}`))
+        }
+        if (groups.length === 1 && groups[0].si < 0) {
+          drawFatherBar()
+        } else {
+          // 正配组（与无母直连组合并）走老画法；继配/侧室组在更高一层另画独立横线
+          const drawOldBar = (list) => {
+            if (!list.length) return
+            const xs = list.map(k => k.x)
+            lines.push(`M${parent.x} ${pBottom} L${parent.x} ${barY}`)
+            lines.push(`M${Math.min(...xs, parent.x)} ${barY} L${Math.max(...xs, parent.x)} ${barY}`)
+            list.forEach(k => lines.push(`M${k.x} ${barY} L${k.x} ${kidEnd(k)}`))
+          }
+          const { base, extras } = splitMotherGroups(groups)
+          const baseKids = base.flatMap(g => g.kids)
+          const baseX = baseKids.length ? parent.x : null
+          const extraInfos = extras.map(g => {
+            const sp = sps[g.si]
+            return {
+              g,
+              // 嗣父线（无配偶端口时）从父名靠子女那一侧另起竖线
+              port: { x: sp ? parent.x + sp.dx : (isFosterLineGroup(g) ? linePortX(g.kids.map(k => k.x), parent.x) : parent.x), y: sp ? spouseInkBottom(parent, sp) + 2 : pBottom },
+              kids: g.kids,
+              xs: g.kids.map(k => k.x)
+            }
+          })
+          const topY = nodeInkBottom(parent) + 2
+          const childBarY = Math.min(barY + 4, Math.min(...kids.map(k => k.top)) - 16)
+          const layerPlan = extraInfos.length ? planExtraLayers(extraInfos.length, barY, topY) : { ys: [] }
+          let plans = null
+          if (extraInfos.length) {
+            if (layerPlan && childBarY > barY + 0.5) {
+              plans = []
+              let allOk = true
+              extraInfos.forEach((info, i) => {
+                const pl = extraMotherLinePlan({
+                  portX: info.port.x, kidXs: info.xs,
+                  baseX, yH: layerPlan.ys[i], baseY: barY, childBarY
+                })
+                if (!pl.ok) allOk = false
+                plans.push(pl)
+              })
+              if (!allOk) plans = null
+              if (plans && !staggerSplitChildBars(plans, {
+                baseY: barY, minChildEnd: Math.min(...kids.map(k => kidEnd(k))),
+                startOffset: 4, gap: 2, minMargin: 1
+              })) plans = null
+            }
+            if (!plans) {
+              console.warn('[世系圖] 多配偶连线空间不足，回退父亲单线', parent.id, extraInfos.length)
+              drawFatherBar()
+            }
+          }
+          if (!extraInfos.length || plans) {
+            drawOldBar(baseKids)
+            if (extraInfos.length) {
+              extraInfos.forEach((info, i) => {
+                const pl = plans[i]
+                lines.push(`M${info.port.x} ${info.port.y} L${info.port.x} ${pl.y}`)
+                lines.push(`M${pl.x1} ${pl.y} L${pl.x2} ${pl.y}`)
+                if (pl.mode === 'bar') {
+                  info.kids.forEach(k => lines.push(`M${k.x} ${pl.y} L${k.x} ${kidEnd(k)}`))
+                } else {
+                  lines.push(`M${pl.dropX} ${pl.y} L${pl.dropX} ${pl.childBarY}`)
+                  lines.push(`M${pl.barX1} ${pl.childBarY} L${pl.barX2} ${pl.childBarY}`)
+                  info.kids.forEach(k => lines.push(`M${k.x} ${pl.childBarY} L${k.x} ${kidEnd(k)}`))
+                }
+              })
+            }
+          }
+        }
+        return { lines, bar: { y: barY, xL: xMin, xR: xMax } }
+      }
       const segBlocks = placed.map(({ b, bx }) => {
         const dy = yShift + (b.L.minG - minG) * ROW_H
         const ax = (id) => bx + b.L.X.get(id)
@@ -418,28 +569,26 @@ const pages = computed(() => {
           if (spousesOf.length) rx = Math.max(rx, x + spousesOf[spousesOf.length - 1].right + 2)
           minX = Math.min(minX, lx); maxX = Math.max(maxX, rx)
           const spMax = spousesOf.length ? Math.max(...spousesOf.map(sp => Math.max(...sp.cols.map(c => c.length)))) : 0
-          const inkBottom = ay(id) + 12 + Math.max((Array.from(nm(m)).length) * NAME_LH, NAME_LH + spMax * 17) + 4
-          rects.push({ l: lx, r: rx, t: ay(id) - 14, b: inkBottom })
+          const nodeBottom = ay(id) + 12 + Math.max((Array.from(nm(m)).length) * NAME_LH, NAME_LH + spMax * 17) + 4
+          rects.push({ l: lx, r: rx, t: ay(id) - 14, b: nodeBottom })
           return {
             id, x, top: ay(id), chars: Array.from(nm(m)),
             rankChars: rankCharsOf, markCols: markColsOf, spouses: spousesOf
           }
         })
         // 直角连线：父名下方 → 竖 → 横杠 → 各子名上方（本段一档，无需跨带绕线）
+        // 原配/继配等不同配偶所生的子女：按母亲分组成各自独立的「母子横线」，从该配偶名下引出；
+        // 没有母亲信息（未填 / 不是父亲的配偶 / 被隐私脱敏 / 未启用推断）的子女归「父亲直连」组。
         const lines = []
         const bars = {}
+        const nodeById = new Map(nodes.map(n => [n.id, n]))
         b.ids.forEach((id) => {
           const ks = kidsIn(id)
           if (!ks.length) return
-          const px = ax(id)
-          const chs = Array.from(nm(byId.get(id)))
-          const pBottom = ay(id) + 12 + chs.length * NAME_LH + 4
-          const barY = Math.min(...ks.map(k => ay(k))) - 22
-          lines.push(`M${px} ${pBottom} L${px} ${barY}`)
-          const xs = ks.map(k => ax(k))
-          lines.push(`M${Math.min(...xs)} ${barY} L${Math.max(...xs)} ${barY}`)
-          ks.forEach((k) => lines.push(`M${ax(k)} ${barY} L${ax(k)} ${ay(k) - 14}`))
-          bars[id] = { y: barY, xL: Math.min(...xs), xR: Math.max(...xs) }
+          const nd = nodeById.get(id)
+          const res = buildKidLines(nd, ks.map(k => ({ id: k, x: ax(k), top: ay(k) })))
+          res.lines.forEach(l => lines.push(l))
+          if (res.bar) bars[id] = res.bar
         })
         return { x: bx, w: b.L.w, nodes, lines, bars }
       })
@@ -470,25 +619,28 @@ const pages = computed(() => {
           const cnodes = info.chain.map((id) => {
             const m = byId.get(id)
             const top = yShift + (genOf(m) - minG) * ROW_H + TOP_PAD
-            minX = Math.min(minX, cx - nameHalf); maxX = Math.max(maxX, cx + nameHalf)
-            return { id, x: cx, top, chars: Array.from(nm(m)), rankChars: [], markCols: [], spouses: [] }
+            const spousesOf = spousePlan(id)
+            let lx = cx - nameHalf, rx = cx + nameHalf
+            if (spousesOf.length) rx = Math.max(rx, cx + spousesOf[spousesOf.length - 1].right + 2)
+            minX = Math.min(minX, lx); maxX = Math.max(maxX, rx)
+            return { id, x: cx, top, chars: Array.from(nm(m)), rankChars: [], markCols: [], spouses: spousesOf }
           })
           const clines = []
           cnodes.forEach((n, k) => {
             const pBottom = n.top + 12 + n.chars.length * NAME_LH + 4
             if (k < cnodes.length - 1) {
               clines.push(`M${n.x} ${pBottom} L${n.x} ${cnodes[k + 1].top - 14}`)
-            } else {
-              const barY = Math.min(...headNodes.map(h => h.top)) - 22
-              clines.push(`M${n.x} ${pBottom} L${n.x} ${barY}`)
-              const hxs = headNodes.map(h => h.x)
-              if (headNodes.length > 1) {
-                clines.push(`M${Math.min(...hxs)} ${barY} L${Math.max(...hxs)} ${barY}`)
-              }
-              headNodes.forEach(h => clines.push(`M${h.x} ${barY} L${h.x} ${h.top - 14}`))
-              chainBars[n.id] = { y: barY, xL: Math.min(...hxs), xR: Math.max(...hxs) }
             }
           })
+          if (cnodes.length) {
+            // 末位祖先 = 下面各房首的父亲：同样按母亲分组、从各自配偶名下引出。
+            // 祖先链节点以前不画配偶（spouses: []），李渊这类被拆成祖先链的节点看起来就「没有配偶」；
+            // 现在补上配偶列，并让母子线先从配偶名下引出再落到各房首。
+            const last = cnodes[cnodes.length - 1]
+            const res = buildKidLines(last, headNodes)
+            res.lines.forEach(l => clines.push(l))
+            if (res.bar) chainBars[last.id] = res.bar
+          }
           chainCols.push({ x: 0, w: 0, nodes: cnodes, lines: clines })
         })
       }
@@ -515,7 +667,13 @@ const pages = computed(() => {
       Object.assign(bars, chainBars)
       // 祖先链节点也算矩形（引线不能压它们）
       chainCols.forEach((cc) => cc.nodes.forEach((n) => {
-        rects.push({ l: n.x - 9, r: n.x + 9, t: n.top - 14, b: n.top + 12 + n.chars.length * NAME_LH + 4 })
+        let r = n.x + 9
+        let b = n.top + 12 + n.chars.length * NAME_LH + 4
+        ;(n.spouses || []).forEach((sp) => {
+          r = Math.max(r, n.x + sp.right + 2)
+          b = Math.max(b, spouseInkBottom(n, sp))
+        })
+        rects.push({ l: n.x - 9, r, t: n.top - 14, b })
       }))
       return {
         s: K * shrink, h, minG, maxG, rows, bars, rects, contText, chainCols, skipHooks, links: [],
@@ -652,6 +810,12 @@ function goBack() {
 onMounted(async () => {
   loading.value = true
   loadErr.value = ''
+  // 全局开关「无母归正配」（默认关）：宿主没传 prop 时自己取一次
+  if (props.inferMother === null) {
+    api.get('/settings/family-surname')
+      .then(({ data }) => { inferMotherLocal.value = !!(data && data.mother_default) })
+      .catch(() => {})
+  }
   try {
     if (Array.isArray(props.membersIn) && props.membersIn.length) {
       members.value = props.membersIn

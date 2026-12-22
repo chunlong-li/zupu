@@ -3,9 +3,9 @@
     <div class="toolbar">
       <span class="title">纯文字世系图</span>
       <el-checkbox v-model="showGenLabel" label="世代/字辈" size="small" />
-      <el-button size="small" @click="zoom = Math.min(2, +(zoom + 0.1).toFixed(2))">放大</el-button>
-      <el-button size="small" @click="zoom = Math.max(0.4, +(zoom - 0.1).toFixed(2))">缩小</el-button>
-      <el-button size="small" @click="zoom = 1">复位</el-button>
+      <el-button size="small" @click="zoomIn">放大</el-button>
+      <el-button size="small" @click="zoomOut">缩小</el-button>
+      <el-button size="small" @click="zoomReset">复位</el-button>
       <el-dropdown size="small" trigger="click" @command="doExport">
         <el-button size="small">导出<el-icon class="el-icon--right"><arrow-down /></el-icon></el-button>
         <template #dropdown>
@@ -22,8 +22,9 @@
     <div ref="wrapRef" class="canvas-wrap"
          @wheel.prevent="onWheel"
          @mousedown="onDown" @mousemove="onMove" @mouseup="onUp" @mouseleave="onUp"
-         @dblclick="zoom = 1"
+         @dblclick="zoomReset"
          @touchstart.passive="onTouchStart" @touchmove="onTouchMove" @touchend="onTouchEnd">
+      <div class="stage" :style="stageStyle">
       <svg :width="width * zoom" :height="height * zoom" :viewBox="`0 0 ${width} ${height}`">
         <g v-for="(n, i) in visibleNodes" :key="n.id">
           <!-- 排行：竖排（行/一 各占一行），中文数字 -->
@@ -60,6 +61,7 @@
                 fill="#b9b0a0" text-anchor="start">{{ w.word }}</text>
         </g>
       </svg>
+      </div>
     </div>
   </div>
 </template>
@@ -68,11 +70,14 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
+import { adoptInMark } from '../utils/adoptInfo'
+import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import { ArrowDown } from '@element-plus/icons-vue'
 
 const members = ref([])
 const zoom = ref(1)
 const showGenLabel = ref(true)
+const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 
 const NAME_LH = 18      // 竖排每字行高
 const TOP = 28          // 顶部留白
@@ -110,6 +115,20 @@ function rankLabel(r) {
 
 // ===== 交互：滚轮缩放、双指捏合、拖拽平移、双击复位 =====
 const wrapRef = ref(null)
+// 内容（SVG）比视口小时浏览器无法把 scrollLeft/Top 变负，画布会贴住左边/上边，缩放到某个体积后
+// 鼠标下的点就保不住。这里用虚拟滚动位置 ex/ey（= scrollLeft - shiftX）统一表示视野偏移：
+// 能滚的部分放进 scrollLeft/Top，滚不动的差额用 .stage 的 translate 补，内容溢出后再折回 scroll。
+// SVG 本身不加 transform，导出（clone SVG）不受影响。
+const shiftX = ref(0)
+const shiftY = ref(0)
+const stageStyle = computed(() => {
+  const style = {
+    width: `${width.value * zoom.value}px`,
+    height: `${height.value * zoom.value}px`
+  }
+  if (shiftX.value || shiftY.value) style.transform = `translate(${shiftX.value}px, ${shiftY.value}px)`
+  return style
+})
 // ===== 视野内渲染 =====
 // 500 人时整张 SVG 有 6 千多节点，一次挂载明显卡；只渲染「可视区 + 四周各留 400px」的节点和连线，
 // 滚动/缩放时 rAF 节流重算。SVG 的 width/height 仍是完整尺寸，滚动条长度不变。
@@ -118,30 +137,65 @@ let viewRaf = 0
 function syncView() {
   const el = wrapRef.value
   if (!el) return
-  view.x = el.scrollLeft; view.y = el.scrollTop
+  view.x = el.scrollLeft - shiftX.value; view.y = el.scrollTop - shiftY.value
   view.w = el.clientWidth; view.h = el.clientHeight
 }
 function onCanvasScroll() {
   if (viewRaf) return
   viewRaf = requestAnimationFrame(() => { viewRaf = 0; syncView() })
 }
+function contentSize() {
+  return { w: width.value * zoom.value, h: height.value * zoom.value }
+}
+function maxScroll() {
+  const wrap = wrapRef.value
+  if (!wrap) return { x: 0, y: 0 }
+  const { w, h } = contentSize()
+  return { x: Math.max(0, w - wrap.clientWidth), y: Math.max(0, h - wrap.clientHeight) }
+}
+// 设置虚拟滚动位置：滚动能吸收的写 scrollLeft/Top，剩下（含负数）用 translateX/Y 补差。
+function setEffectiveScroll(ex, ey) {
+  const wrap = wrapRef.value
+  if (!wrap) return
+  const max = maxScroll()
+  const sx = Math.min(Math.max(ex, 0), max.x)
+  const sy = Math.min(Math.max(ey, 0), max.y)
+  if (Math.abs(wrap.scrollLeft - sx) > 0.01) wrap.scrollLeft = sx
+  if (Math.abs(wrap.scrollTop - sy) > 0.01) wrap.scrollTop = sy
+  // 浏览器可能把 scrollLeft/Top 取整（或夹到真实可滚范围），把差额留在 translate 里，保证 ex/ey 精确
+  const ax = wrap.scrollLeft, ay = wrap.scrollTop
+  const nx = ax - ex, ny = ay - ey
+  shiftX.value = Math.abs(nx) < 0.01 ? 0 : nx
+  shiftY.value = Math.abs(ny) < 0.01 ? 0 : ny
+  syncView()
+}
 function setZoomOf(nz, clientX, clientY) {
   const wrap = wrapRef.value
   const z = Math.min(3, Math.max(0.3, +nz.toFixed(2)))
   if (!wrap) { zoom.value = z; return }
+  if (z === zoom.value) return
   const rect = wrap.getBoundingClientRect()
-  const cx = (clientX == null ? rect.left + wrap.clientWidth / 2 : clientX) - rect.left
-  const cy = (clientY == null ? rect.top + wrap.clientHeight / 2 : clientY) - rect.top
+  // 内容视口左上角（去掉边框），鼠标在视口内的坐标
+  const left = rect.left + wrap.clientLeft
+  const top = rect.top + wrap.clientTop
+  const cx = (clientX == null ? left + wrap.clientWidth / 2 : clientX) - left
+  const cy = (clientY == null ? top + wrap.clientHeight / 2 : clientY) - top
   const ratio = z / zoom.value
-  const sx = (wrap.scrollLeft + cx) * ratio - cx
-  const sy = (wrap.scrollTop + cy) * ratio - cy
+  const ex = wrap.scrollLeft - shiftX.value
+  const ey = wrap.scrollTop - shiftY.value
+  const nex = (ex + cx) * ratio - cx
+  const ney = (ey + cy) * ratio - cy
   zoom.value = z
-  nextTick(() => { wrap.scrollLeft = sx; wrap.scrollTop = sy })
+  nextTick(() => { setEffectiveScroll(nex, ney) })
 }
 function onWheel(e) {
   const step = e.deltaY > 0 ? -0.08 : 0.08
   setZoomOf(zoom.value + step, e.clientX, e.clientY)
 }
+// 缩放按钮：不传坐标 → setZoomOf 以视口中心为焦点
+function zoomIn() { setZoomOf(zoom.value + 0.1) }
+function zoomOut() { setZoomOf(zoom.value - 0.1) }
+function zoomReset() { setZoomOf(1) }
 let pinch = null
 function onTouchStart(e) {
   if (e.touches.length === 2) {
@@ -168,14 +222,24 @@ function onDown(e) {
   if (e.button !== 0) return
   const wrap = wrapRef.value
   if (!wrap) return
-  drag = { x: e.clientX, y: e.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop }
+  const max = maxScroll()
+  const ex = wrap.scrollLeft - shiftX.value
+  const ey = wrap.scrollTop - shiftY.value
+  drag = {
+    x: e.clientX, y: e.clientY, ex, ey,
+    // 拖动平移仍按既有边界：内容大于视口时可在 [0, max] 内拖，内容小于视口时拖不动；
+    // 若缩放补差已把视野放到边界外，则允许从当前位置连续拖回，不跳一下。
+    minX: Math.min(0, ex), maxX: Math.max(max.x, ex),
+    minY: Math.min(0, ey), maxY: Math.max(max.y, ey)
+  }
 }
 function onMove(e) {
   if (!drag) return
   const wrap = wrapRef.value
   if (!wrap) return
-  wrap.scrollLeft = drag.sl - (e.clientX - drag.x)
-  wrap.scrollTop = drag.st - (e.clientY - drag.y)
+  const ex = Math.min(Math.max(drag.ex - (e.clientX - drag.x), drag.minX), drag.maxX)
+  const ey = Math.min(Math.max(drag.ey - (e.clientY - drag.y), drag.minY), drag.maxY)
+  setEffectiveScroll(ex, ey)
 }
 function onUp() { drag = null }
 
@@ -271,15 +335,21 @@ const layout = computed(() => {
     if (pid && byId.has(pid)) byId.get(pid).children.push(n)
     else roots.push(n)
   })
-  // 兄弟：组内按排行 → id（同父的子女天然在一组）
-  const sortKids = arr => arr.sort((a, b) => {
+  // 兄弟：先按母亲分组（不同母亲的子女必须连续，连线才能分开且不交叉），
+  // 组内按排行 → id（同父的子女天然在一组）。规则见 utils/spouseGroups.js。
+  const sortKids = (arr, father) => arr.sort((a, b) => {
+    if (father) {
+      const ga = motherGroupIndex(a, father, { spouses: father.spouses || [], infer: inferMother.value })
+      const gb = motherGroupIndex(b, father, { spouses: father.spouses || [], infer: inferMother.value })
+      if (ga !== gb) return ga - gb
+    }
     const ra = rankNum(a.rank), rb = rankNum(b.rank)
     if (ra != null && rb != null && ra !== rb) return ra - rb
     if (ra != null && rb == null) return -1
     if (ra == null && rb != null) return 1
     return a.id - b.id
   })
-  byId.forEach(n => sortKids(n.children))
+  byId.forEach(n => sortKids(n.children, n))
   roots.sort((a, b) => (a.generation || 0) - (b.generation || 0) || a.id - b.id)
 
   // tidy 布局：叶子占槽位，父居中
@@ -307,7 +377,7 @@ const layout = computed(() => {
     } else if (n._outCopy) {
       mark = '出继'
     } else if (n.adopt_father_id) {
-      mark = (n._bioFather || 0) > 0 ? '入继' : '收养'
+      mark = adoptInMark(n, (n._bioFather || 0) > 0)
     } else if (n.no_heir && noKids) {
       mark = '无嗣'
     }
@@ -316,6 +386,7 @@ const layout = computed(() => {
       rankChars: Array.from(rankLabel(n.rank || '')),
       isFemale: Number(n.gender) === 2,
       spouses: (n.spouses || []).map(sp => ({
+        id: sp.id,
         chars: Array.from(sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'),
         typeChars: Array.from(sp.type || '配')
       })),
@@ -334,6 +405,8 @@ const layout = computed(() => {
     pos.set(n.id, node)
   })
   // 连线：父姓名下沿 → 竖 → 横 → 各子姓名上沿
+  // 按母亲分组：正配组（与无母直连组合并）走老画法；继配/侧室组在更高一层各画一条独立横线，
+  // 竖线从该配偶名下引下来（2026-12-21 属主定）。
   byId.forEach(n => {
     const p = pos.get(n.id)
     if (!p || !n.children.length) return
@@ -341,10 +414,107 @@ const layout = computed(() => {
     const kidNodes = n.children.map(c => pos.get(c.id)).filter(Boolean)
     if (!kidNodes.length) return
     const barY = Math.min(...kidNodes.map(k => k.top)) - 20
-    lines.push(`M${p.x} ${pBottom} L${p.x} ${barY}`)
-    const xs = kidNodes.map(k => k.x)
-    lines.push(`M${Math.min(...xs)} ${barY} L${Math.max(...xs)} ${barY}`)
-    kidNodes.forEach(k => lines.push(`M${k.x} ${barY} L${k.x} ${k.top - 6}`))
+    const drawDirect = () => {
+      lines.push(`M${p.x} ${pBottom} L${p.x} ${barY}`)
+      const xs = kidNodes.map(k => k.x)
+      lines.push(`M${Math.min(...xs)} ${barY} L${Math.max(...xs)} ${barY}`)
+      kidNodes.forEach(k => lines.push(`M${k.x} ${barY} L${k.x} ${k.top - 6}`))
+    }
+    const spList = n.spouses || []
+    const rawGroups = groupChildrenByMother(n.children, n, {
+      spouses: spList, allSpouses: spList, infer: inferMother.value
+    })
+    const groups = rawGroups.map(g => ({
+      si: g.si,
+      line: g.line,
+      sp: g.spouse,
+      kids: g.children.map(c => pos.get(c.id)).filter(Boolean)
+    })).filter(g => g.kids.length)
+    if (groups.length === 1 && groups[0].si < 0) {
+      drawDirect()
+      return
+    }
+    const portOf = (g) => {
+      if (g.si < 0 || !g.sp) return { x: p.x, y: pBottom }
+      const sp = (p.spouses || [])[g.si]
+      return { x: p.x + 46 + g.si * 44, y: p.top + 14 + Math.max(1, sp && sp.chars ? sp.chars.length : 1) * 16 }
+    }
+    if (groups.length === 1) {
+      const g = groups[0]
+      const port = portOf(g)
+      const xs = g.kids.map(k => k.x)
+      const minX = Math.min(...xs), maxX = Math.max(...xs)
+      lines.push(`M${port.x} ${port.y} L${port.x} ${barY}`)
+      lines.push(`M${Math.min(port.x, minX)} ${barY} L${Math.max(port.x, maxX)} ${barY}`)
+      g.kids.forEach(k => lines.push(`M${k.x} ${barY} L${k.x} ${k.top - 6}`))
+      return
+    }
+    // 正配组（与无母直连组合并）走老画法；继配/侧室组在更高一层另画独立横线
+    const drawOldBar = (list, y = barY) => {
+      if (!list.length) return
+      const xs = list.map(k => k.x)
+      lines.push(`M${p.x} ${pBottom} L${p.x} ${y}`)
+      lines.push(`M${Math.min(...xs, p.x)} ${y} L${Math.max(...xs, p.x)} ${y}`)
+      list.forEach(k => lines.push(`M${k.x} ${y} L${k.x} ${k.top - 6}`))
+    }
+    const { base, extras } = splitMotherGroups(groups)
+    const baseKids = base.flatMap(g => g.kids)
+    const baseX = baseKids.length ? p.x : null
+    const extraInfos = extras.map(g => {
+      const sp = (p.spouses || [])[g.si]
+      const nameBottom = p.top + 14 + Math.max(1, sp && sp.chars ? sp.chars.length : 1) * 16
+      const typeBottom = p.top + 20 + Math.max(1, sp && sp.typeChars ? sp.typeChars.length : 1) * 11
+      return {
+        g,
+        // 嗣父线（无配偶端口时）从父名右侧另起一条竖线
+        port: { x: (isFosterLineGroup(g) && g.si < 0) ? linePortX(g.kids.map(k => k.x), p.x) : p.x + 46 + g.si * 44, y: Math.max(nameBottom, typeBottom) + 2 },
+        kids: g.kids,
+        xs: g.kids.map(k => k.x)
+      }
+    })
+    const topY = Math.max(...extraInfos.map(i => i.port.y)) + 2
+    const childBarY = Math.min(barY + 4, Math.min(...kidNodes.map(k => k.top)) - 8)
+    const layerPlan = extraInfos.length ? planExtraLayers(extraInfos.length, barY, topY) : { ys: [] }
+    let plans = null
+    if (extraInfos.length) {
+      if (layerPlan && childBarY > barY + 0.5) {
+        plans = []
+        let allOk = true
+        extraInfos.forEach((info, i) => {
+          const pl = extraMotherLinePlan({
+            portX: info.port.x, kidXs: info.xs,
+            baseX, yH: layerPlan.ys[i], baseY: barY, childBarY
+          })
+          if (!pl.ok) allOk = false
+          plans.push(pl)
+        })
+        if (!allOk) plans = null
+        if (plans && !staggerSplitChildBars(plans, {
+          baseY: barY, minChildEnd: Math.min(...kidNodes.map(k => k.top - 6)),
+          startOffset: 4, gap: 3, minMargin: 1.5
+        })) plans = null
+      }
+      if (!plans) {
+        console.warn('[世系圖] 多配偶连线空间不足，回退父亲单线', n.id, extraInfos.length)
+        drawDirect()
+        return
+      }
+    }
+    drawOldBar(baseKids)
+    if (extraInfos.length) {
+      extraInfos.forEach((info, i) => {
+        const pl = plans[i]
+        lines.push(`M${info.port.x} ${info.port.y} L${info.port.x} ${pl.y}`)
+        lines.push(`M${pl.x1} ${pl.y} L${pl.x2} ${pl.y}`)
+        if (pl.mode === 'bar') {
+          info.kids.forEach(k => lines.push(`M${k.x} ${pl.y} L${k.x} ${k.top - 6}`))
+        } else {
+          lines.push(`M${pl.dropX} ${pl.y} L${pl.dropX} ${pl.childBarY}`)
+          lines.push(`M${pl.barX1} ${pl.childBarY} L${pl.barX2} ${pl.childBarY}`)
+          info.kids.forEach(k => lines.push(`M${k.x} ${pl.childBarY} L${k.x} ${k.top - 6}`))
+        }
+      })
+    }
   })
 
   // 右侧世代/字辈标签
@@ -409,6 +579,10 @@ onMounted(async () => {
   } catch (e) {
     members.value = []
   }
+  try {
+    const { data: st } = await api.get('/settings/family-surname')
+    inferMother.value = !!(st && st.mother_default)
+  } catch (e) { /* ignore */ }
   await nextTick()
   syncView()
   const el = wrapRef.value
@@ -429,5 +603,7 @@ onBeforeUnmount(() => {
 .toolbar .title { font-weight: 600; }
 .toolbar .hint { color: #999; font-size: 12px; }
 .canvas-wrap { height: calc(100vh - 150px); overflow: auto; border: 1px solid #eee; background: #fff; touch-action: none; cursor: grab; }
+.stage { will-change: transform; }
+.stage > svg { display: block; }
 .nm { font-family: "Songti SC", "SimSun", serif; }
 </style>

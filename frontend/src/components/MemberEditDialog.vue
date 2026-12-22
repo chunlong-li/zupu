@@ -22,10 +22,53 @@
           <el-col :span="8"><el-form-item label="房支"><el-select v-model="editForm.branch_id" clearable filterable placeholder="选择房支" style="width:100%"><el-option v-for="b in branches" :key="b.id" :label="b.name" :value="b.id" /></el-select></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="8"><el-form-item label="宗法"><el-select v-model="editForm.clan_type"><el-option v-for="t in clanTypes" :key="t" :label="t" :value="t" /></el-select></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="宗法"><el-select v-model="editForm.clan_type" @change="onClanTypeChange"><el-option v-for="t in clanTypes" :key="t" :label="t" :value="t" /></el-select></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="类型"><el-select v-model="editForm.record_type" @change="onRecordTypeChange"><el-option label="内纪" value="内纪" /><el-option label="外纪" value="外纪" /></el-select></el-form-item></el-col>
-          <el-col :span="12"><el-form-item label="出生"><el-row :gutter="4"><el-col :span="8"><el-select v-model="editForm.birth_calendar" size="small"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select></el-col><el-col :span="16"><el-input v-model="editForm.birth_date" placeholder="1900-08-01" @blur="convertDate" /></el-col></el-row></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="卒年"><el-input v-model="editForm.death_gregorian" placeholder="留空=在世" /></el-form-item></el-col>
+          <el-col :span="12">
+            <el-form-item label="出生">
+              <template #label>
+                <span class="form-label-tip">出生
+                  <el-tooltip placement="top" effect="light" :trigger="['hover','click']" :show-after="150">
+                    <template #content>
+                      <div style="max-width:340px;line-height:1.75">
+                        <div><b>出生</b></div>
+                        <div>· 只知年份：填 <b>1951</b></div>
+                        <div>· 知道月日：填 <b>1951-03-15</b></div>
+                        <div>· 农历生日：左侧选「农历」再填，保存时自动换算公历</div>
+                        <div>· 完全不知：<b>留空</b>（显示「生年未詳」）</div>
+                        <div style="margin-top:4px;color:#909399">日期只填数字，不要写「约」「？」；年份用四位。</div>
+                      </div>
+                    </template>
+                    <span class="form-q" tabindex="0" role="button" aria-label="出生填写说明">?</span>
+                  </el-tooltip>
+                </span>
+              </template>
+              <el-row :gutter="4"><el-col :span="8"><el-select v-model="editForm.birth_calendar" size="small"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select></el-col><el-col :span="16"><el-input v-model="editForm.birth_date" placeholder="如 1951" title="出生：只填年份 1951，或填 1951-03-15；农历用左侧下拉；完全不知留空" @blur="convertDate" /></el-col></el-row>
+            </el-form-item>
+          </el-col>
+          <el-col :span="8">
+            <el-form-item label="卒年">
+              <template #label>
+                <span class="form-label-tip">卒年
+                  <el-tooltip placement="top" effect="light" :trigger="['hover','click']" :show-after="150">
+                    <template #content>
+                      <div style="max-width:360px;line-height:1.75">
+                        <div><b>卒年</b></div>
+                        <div>· 只知年份：填 <b>1985</b></div>
+                        <div>· 知道月日：填 <b>1985-07-02</b></div>
+                        <div>· 尚在人世：<b>留空</b>（列表显示「在世」）</div>
+                        <div>· 已故但卒年不详/失考：填 <b>失考</b>（也可填「已故」「已逝」「殁」等）</div>
+                        <div style="margin-top:4px">填「失考」后：列表显示「失考」，资料页显示「卒年失考」，谱书显示「卒失考」。</div>
+                        <div style="margin-top:4px;color:#909399">按公历日期填，只写数字，不要写「约」「？」；农历请先换算成公历。</div>
+                      </div>
+                    </template>
+                    <span class="form-q" tabindex="0" role="button" aria-label="卒年填写说明">?</span>
+                  </el-tooltip>
+                </span>
+              </template>
+              <el-input v-model="editForm.death_gregorian" placeholder="如 1985" title="卒年：填 1985 或 1985-07-02；在世留空；已故但卒年不详可填「失考」" />
+            </el-form-item>
+          </el-col>
         </el-row>
         <el-form-item label="父母">
           <div style="width:100%;display:flex;gap:8px;align-items:flex-start">
@@ -64,6 +107,14 @@
               </div>
             </div>
           </div>
+        </el-form-item>
+        <!-- 兼祧父亲的子女归属：生父线 / 嗣父线（世系图按归属分两条线） -->
+        <el-form-item v-if="fatherIsJiantiao" label="归属">
+          <el-radio-group v-model="editForm.lineage_side">
+            <el-radio-button value="生父">生父线</el-radio-button>
+            <el-radio-button value="嗣父">嗣父线</el-radio-button>
+          </el-radio-group>
+          <span style="margin-left:10px;color:#909399;font-size:12px">{{ fatherJiantiaoName }} 兼祧：子女归生父房 / 嗣父房，世系图分两条线</span>
         </el-form-item>
         <el-row :gutter="12" v-if="editForm.record_type === '外纪'">
           <el-col :span="12">
@@ -114,9 +165,10 @@
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
-import { normalizeDeathFields } from '../utils/dateFormat'
+import { normalizeDeathFields, isDeathMark } from '../utils/dateFormat'
 import { canViewDNA } from '../utils/auth'
 import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
+import { isJiantiao } from '../utils/adoptInfo'
 import HanziPicker from './HanziPicker.vue'
 import AccountPwDialog from './AccountPwDialog.vue'
 
@@ -156,21 +208,29 @@ const originalBranchId = ref(0)  // 打开编辑时的原房支，用于判断�
 const originalFullName = ref('')
 const compoundAsked = ref('')
 const clanTypes = ['本生', '嗣子', '兼祧', '入赘', '养子', '出继外姓']
+// 生父候选：内纪=男性 且 上一世代；外纪=全部男性。
+// 注意 `props.members || [].filter(...)` 的写法是运算符优先级 bug（filter 永远不会执行，
+// 返回的是全员）——必须用括号把 filter 挂在数组上。
 const fatherCandidates = computed(() => {
+  const list = props.members || []
   if (editForm.record_type === '外纪') {
-    return props.members || [].filter(m => m.gender === 1)
+    return list.filter(m => m.gender === 1)
   }
-  return props.members || [].filter(m => m.gender === 1 && m.generation === editForm.generation - 1)
+  const g = Number(editForm.generation) || 0
+  // 新增时还没填世代（null/0）：只按性别筛，别把生父候选筛空
+  return list.filter(m => m.gender === 1 && (!g || (Number(m.generation) || 0) === g - 1))
 })
 
 const motherCandidates = computed(() => {
-  if (editForm.record_type === '外纪') return props.members || [].filter(m => m.gender === 2)
-  return props.members || [].filter(m => m.gender === 2 && m.generation === editForm.generation - 1)
+  const list = props.members || []
+  if (editForm.record_type === '外纪') return list.filter(m => m.gender === 2)
+  const g = Number(editForm.generation) || 0
+  return list.filter(m => m.gender === 2 && (!g || (Number(m.generation) || 0) === g - 1))
 })
 
 function genLabel(m) {
   if (m.record_type === '外纪') {
-    const waiji = props.members || [].filter(x => x.record_type === '外纪')
+    const waiji = (props.members || []).filter(x => x.record_type === '外纪')
     if (waiji.length > 0) {
       const minGen = Math.min(...waiji.map(x => x.generation))
       return `外纪${m.generation - minGen + 1}世`
@@ -182,19 +242,19 @@ function genLabel(m) {
 
 const waijiGenLabel = computed(() => {
   if (!editForm.generation) return '—'
-  const waiji = props.members || [].filter(x => x.record_type === '外纪')
+  const waiji = (props.members || []).filter(x => x.record_type === '外纪')
   if (waiji.length === 0) return `外纪${editForm.generation + 1}世`
   const base = Math.min(...waiji.map(x => x.generation))
   return `外纪${editForm.generation - base + 1}世`
 })
 
 const sonCandidates = computed(() => {
-  return props.members || [].filter(m => m.id !== editForm.id)
+  return (props.members || []).filter(m => m.id !== editForm.id)
 })
 
 const sonPositionText = computed(() => {
   if (!editForm.son_id) return ''
-  const son = props.members || [].find(m => m.id === editForm.son_id)
+  const son = (props.members || []).find(m => m.id === editForm.son_id)
   if (!son) return ''
   return `保存后 ${son.name || (son.surname||'')+(son.given_name||'')} 的生父将自动设为当前成员`
 })
@@ -220,6 +280,8 @@ function onFatherChange(fid) {
     if ((!editForm.branch_id || editForm.branch_id === 0) && father.branch_id) {
       editForm.branch_id = father.branch_id
     }
+    // 兼祧父亲才有归属；非兼祧清掉旧归属（老数据回退单线）
+    if (!isJiantiao(father)) editForm.lineage_side = ''
   }
   loadEditMotherCandidates()
 }
@@ -273,15 +335,43 @@ async function onAdoptFatherChange(a) {
 }
 
 
-// 嗣父/养父选了人 → 宗法自动跟着变（有嗣父＝嗣子，有养父＝养子）
+// 这个成员的父亲是谁（当前编辑的是子女，父亲在候选成员里）→ 是否兼祧
+const fatherIsJiantiao = computed(() => {
+  const fid = Number(editForm.father_id) || 0
+  if (!fid) return false
+  const f = (props.members || []).find(m => Number(m.id) === fid)
+  return isJiantiao(f)
+})
+const fatherJiantiaoName = computed(() => {
+  const fid = Number(editForm.father_id) || 0
+  const f = (props.members || []).find(m => Number(m.id) === fid) || {}
+  return f.name || ((f.surname || '') + (f.given_name || '')) || '父亲'
+})
+// 一条嗣父行的「有效」判定：选了本谱成员或填了谱外姓名，保存后才会真正入 member_adoptions
+function fosterRowFilled(a) { return !!(a && a.kind === '嗣父' && (a.father_id || String(a.father_text || '').trim())) }
+
+// 嗣父/养父选了人 → 宗法自动跟着变：
+//   嗣父 ≥2 条 → 兼祧；=1 条 → 嗣子；有养父 → 养子；都删光 → 原本生（仅当当前是自动设的嗣子/养子/兼祧）
 function syncClanTypeByAdoption() {
   const rows = editForm.adoptions || []
-  const hasFoster = rows.some(a => a.kind === '嗣父' && a.father_id)
-  const hasRaise = rows.some(a => a.kind === '养父' && a.father_id)
-  if (hasFoster) editForm.clan_type = '嗣子'
+  const fosterCount = rows.filter(fosterRowFilled).length
+  const hasRaise = rows.some(a => a.kind === '养父' && (a.father_id || String(a.father_text || '').trim()))
+  if (fosterCount >= 2) editForm.clan_type = '兼祧'
+  else if (fosterCount === 1) editForm.clan_type = '嗣子'
   else if (hasRaise) editForm.clan_type = '养子'
-  // 行删光了：如果当前宗法是自动设上去的（嗣子/养子），回退成「本生」
-  else if (editForm.clan_type === '嗣子' || editForm.clan_type === '养子') editForm.clan_type = '本生'
+  // 行删光了：如果当前宗法是自动设上去的，回退成「本生」
+  else if (['嗣子', '养子', '兼祧'].includes(editForm.clan_type)) editForm.clan_type = '本生'
+}
+
+// 用户在下拉里主动选「兼祧」：不覆盖选择，只保证至少有 2 条「嗣父」行让用户填第二位
+function onClanTypeChange(val) {
+  if (val !== '兼祧') return
+  if (!Array.isArray(editForm.adoptions)) editForm.adoptions = []
+  let fosterRows = editForm.adoptions.filter(a => a.kind === '嗣父').length
+  while (fosterRows < 2) {
+    editForm.adoptions.push({ father_id: null, mother_id: null, father_text: '', kind: '嗣父', note: '' })
+    fosterRows++
+  }
 }
 function removeAdoption(i) {
   editForm.adoptions.splice(i, 1)
@@ -321,13 +411,15 @@ function openEdit() {
   // 初始化出生日期字段（只用本成员自己的生年）
   editForm.birth_calendar = editForm.birth_calendar || 'solar'
   editForm.birth_date = editForm.birth_gregorian || ''
-  // 已故（卒年不详）：把「已故」回显到卒年框，避免显示成「留空=在世」
+  // 已故/失考（卒年不详）：把标记词回显到卒年框，避免显示成「留空=在世」
   {
     const w = String(editForm.death_era || '').trim()
-    if (/已逝|已故|逝世|已卒|殁|病故|亡故|去世/.test(w)) editForm.death_gregorian = w
+    if (isDeathMark(w)) editForm.death_gregorian = w
   }
   // 过继/收养关系（嗣父/养父，可多条）
   editForm.adoptions = JSON.parse(JSON.stringify((props.member || {}).adoptions || []))
+  // 兼祧子女归属（生父线 / 嗣父线）；老数据为空
+  editForm.lineage_side = editForm.lineage_side || ''
   // 0 不是有效 id：转成 null，选择框才会显示灰色「父 / 母」占位
   editForm.father_id = editForm.father_id || null
   editForm.mother_id = editForm.mother_id || null
@@ -366,6 +458,13 @@ function countDescendants(memberId) {
 
 async function saveMember() {
   await convertDate()  // 确保转换已执行
+  // 保存前按嗣父条数再同步一次宗法（≥2=兼祧 / =1=嗣子 / 养父=养子）
+  syncClanTypeByAdoption()
+  // 新增子女且父亲是兼祧：必须选归哪一房（生父线 / 嗣父线），否则分不了两条线
+  if (!editForm.id && fatherIsJiantiao.value && !editForm.lineage_side) {
+    ElMessage.warning('请选择子女归属：生父线 / 嗣父线')
+    return
+  }
   // 复姓检测：新增/编辑成员时，姓 1 字 + 名 2 字以上且「姓+名首字」在复姓表 → 弹一次提示。
   // 外姓入谱关闭时本族成员锁定本族姓，不弹（属主口径）；选「否/关闭」后同一次弹窗不再重复问。
   if (props.allowForeignSurname) {
@@ -383,7 +482,13 @@ async function saveMember() {
       }
     }
   }
-  const payload = { ...editForm }
+  const payload = { ...editForm, lineage_side: editForm.lineage_side || '' }
+  // 接口返回的 biography 是「生平条目聚合文本」（展示用）；members.biography 的库中原值在 biography_raw。
+  // 编辑成员其他字段时把原值原样回写，避免把聚合文本覆盖进旧字段（旧字段保留作无条目时回退）。
+  if (Object.prototype.hasOwnProperty.call(editForm, 'biography_raw')) {
+    payload.biography = editForm.biography_raw || ''
+  }
+  delete payload.biography_raw
   // 选择框空着是 null，提交前统一回 0
   ;['father_id', 'mother_id', 'mother_spouse_id', 'son_id'].forEach(k => { if (!payload[k]) payload[k] = 0 })
   if (Array.isArray(payload.adoptions)) {

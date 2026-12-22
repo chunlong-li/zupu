@@ -66,7 +66,8 @@
                 :stroke-width="n.highlight ? 2 : 1.2"
                 :stroke-dasharray="n.isDaughter ? '4,3' : undefined" />
               <text :x="n.x + NODE_W / 2" :y="n.y + 26" text-anchor="middle"
-                font-family="Kaiti, STKaiti, KaiTi, serif" fill="#3a2a18" font-size="15" font-weight="600">
+                font-family="Kaiti, STKaiti, KaiTi, serif" fill="#3a2a18" :font-size="n.nameSize" font-weight="600"
+                :textLength="n.nameLen || undefined" :lengthAdjust="n.nameLen ? 'spacingAndGlyphs' : undefined">
                 {{ n.displayName }}
               </text>
               <text :x="n.x + NODE_W / 2" :y="n.y + 44" text-anchor="middle"
@@ -90,21 +91,22 @@
               </g>
               </template>
 
-              <!-- 配偶框（夫右妻左，横向并排） -->
+              <!-- 配偶框（在本人左侧，从本人往左依次：正配、继配…；夫右妻左） -->
               <template v-for="(sp, si) in n.spouseNodes" :key="'sp' + sp.id">
-                <rect :x="n.x + NODE_W + si * NODE_W" :y="n.y" :width="NODE_W" :height="NODE_H" rx="4"
+                <rect :x="n.x - (si + 1) * NODE_W" :y="n.y" :width="NODE_W" :height="NODE_H" rx="4"
                   fill="#f5efe0" stroke="#c4a080" stroke-width="1.2" />
-                <text :x="n.x + NODE_W + si * NODE_W + NODE_W / 2" :y="n.y + 26" text-anchor="middle"
-                  font-family="Songti SC, SimSun, serif" fill="#8c5a3c" font-size="14">
+                <text :x="n.x - (si + 0.5) * NODE_W" :y="n.y + 26" text-anchor="middle"
+                  font-family="Songti SC, SimSun, serif" fill="#8c5a3c" :font-size="sp.nameSize"
+                  :textLength="sp.nameLen || undefined" :lengthAdjust="sp.nameLen ? 'spacingAndGlyphs' : undefined">
                   {{ sp.name }}
                 </text>
-                <text :x="n.x + NODE_W + si * NODE_W + NODE_W / 2" :y="n.y + 44" text-anchor="middle"
+                <text :x="n.x - (si + 0.5) * NODE_W" :y="n.y + 44" text-anchor="middle"
                   font-family="Songti SC, SimSun, serif" fill="#c4a080" font-size="11">
                   {{ sp.type }}
                 </text>
                 <!-- 有传记：金色卷轴标记（旋转90°，上半露于方框上沿；点击弹出传记） -->
                 <template v-if="sp.has_bio">
-                <g :transform="`translate(${n.x + NODE_W * (2 + si) - 10} ${n.y}) rotate(90)`" class="bio-mark" @click.stop="openBioSpouse(sp)">
+                <g :transform="`translate(${n.x - si * NODE_W - 10} ${n.y}) rotate(90)`" class="bio-mark" @click.stop="openBioSpouse(sp)">
                 <g opacity="0.20" fill="#5a4632">
                 <rect x="-6.3" y="-8.3" width="14" height="3.6" rx="1.8" />
                 <rect x="-7.3" y="-4.8" width="16" height="11" rx="1.5" />
@@ -123,9 +125,9 @@
           </g>
           <!-- 失考 / 無嗣 標注：節點框下方連線 + 灰框（與寶塔式一致） -->
           <g v-for="n in annotNodes" :key="'mk' + (n._uid || n.id)">
-            <text v-for="(col, ci) in n.mkCols" :key="ci">
+            <text v-for="(col, ci) in n._mkCols" :key="ci">
               <tspan v-for="(ch, li) in col" :key="li"
-                :x="n.x - 10 - ci * 13" :y="n.y + 12 + li * 12"
+                :x="n.x + NODE_W + 10 + ci * 15" :y="n.y + 12 + li * 12"
                 text-anchor="middle" font-size="11" fill="#8c5a3c">{{ ch }}</tspan>
             </text>
           </g>
@@ -142,7 +144,7 @@
           <span class="label">配偶</span>
           <span><span v-for="(s, i) in current.spouses" :key="s.id">{{ s.name || (s.surname + '氏') }}（{{ s.type }}）<span v-if="i < current.spouses.length - 1">、</span></span></span>
         </div>
-        <div class="row" v-if="current.biography"><span class="label">生平</span><span>{{ current.biography }}</span></div>
+        <div class="row" v-if="current.biography"><span class="label">生平</span><span class="bio-text">{{ current.biography }}</span></div>
       </div>
       <template #footer>
         <el-button @click="dialogVisible = false">关闭</el-button>
@@ -182,10 +184,13 @@ import FontPicker from '../components/FontPicker.vue'
 import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { memberKnown, lostContactText, NO_HEIR_TRAD } from '../utils/memberFlags'
+import { adoptInMark } from '../utils/adoptInfo'
+import { groupChildrenByMother, motherGroupIndex, lineGroupRank, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive, sortSpousesByType } from '../utils/spouseGroups'
 
 const router = useRouter()
 
 const members = ref([])
+const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const branches = ref([])
 const branchFilter = ref('all') // 'all' | 'unassigned' | 数字
 const recordFilter = ref('all') // 'all' | '内纪' | '外纪'
@@ -239,8 +244,46 @@ const V_GAP = 90       // 世代間垂直間距
 const LEAF_SPACING = 200  // 每個葉子槽位橫向寬度
 const TOP_MARGIN = 50
 const SIDE_MARGIN = 60
-const SIB_GAP = 0.7    // 兄弟子樹之間的槽位間隙
+const SIB_GAP = 0.7    // 兄弟子樹之間的槽位間隙（改前模型；今僅用於算「改前畫布寬」）
 const WAIGI_GAP = 180  // 外纪/内纪分界間距（拉遠）
+
+// ── 成員單元橫向間距（2026-12-22 屬主定：垂絲圖成員之間的左右間距減半；多配偶按「1 位配偶」口徑） ──
+// 成員單元 = [左側配偶卡 ×N][本人框]；相鄰單元的淨空
+//   = 左邊單元最右內容（本人框右沿 + 右側豎排標注）→ 右邊單元最左內容（最左配偶卡或本人框左沿）
+// 改前：相鄰兄弟中心距 1.7 槽 = 340px（ownLeft/ownRight 各 0.5 槽 + SIB_GAP 0.7 槽），
+//       上述淨空 = 248 - 92×配偶數（0 位 248、1 位 156、2 位 64、≥2 位 64 起飽和）
+// 改後：0 位配偶淨空 78px（中心距 170，= 改前一半）；配偶 ≥1 位時淨空固定 32px（原「1 位配偶」口徑）。
+//       配偶框往左疊、不會佔右側間距，所以多配偶不再遞減（改前 2 位僅 4px 偏擠）。
+const UNIT_GAP_BASE = 78   // 0 位配偶時相鄰單元的淨空（改前 248）
+const UNIT_GAP_SPOUSE = 32 // 配偶 ≥1 位時的固定淨空（= 改前 156 的一半，原 1 位配偶口徑）
+const ROOT_GAP = 254       // 多根（互不相連的分枝）之間的橫向淨空（改前 508 → 減半）
+const ANNOT_PAD = 10       // 右側豎排標注距本人框右沿（與標注繪製一致）
+const ANNOT_COL_GAP = 15   // 右側豎排標注每列間距（與標注繪製一致）
+const ANNOT_TAIL = 8       // 標注文字自身半寬 + 安全距（與標注繪製一致）
+
+function spouseCountOf(node) { return node && node._spList ? node._spList.length : 0 }
+// 成員單元的目標淨空（px）：0 位配偶 78；配偶 ≥1 位固定 32（不隨配偶數遞減）
+function unitGapPx(spCount) { return spCount >= 1 ? UNIT_GAP_SPOUSE : UNIT_GAP_BASE }
+// 框右側豎排標注（失考/無嗣/出繼…）佔的橫向寬度（px）
+function annotWidthPx(node) {
+  const cols = node && node._mkCols ? node._mkCols.length : 0
+  return cols ? ANNOT_PAD + (cols - 1) * ANNOT_COL_GAP + ANNOT_TAIL : 0
+}
+
+// 卡片文字自适应：名字过长时先缩字号，仍超宽再用 textLength 压进框内（不改内容，只防压字/溢框）
+function fitCardText(text, base = 15, maxW = NODE_W - 8) {
+  const s = String(text == null ? '' : text)
+  let em = 0
+  for (const ch of s) {
+    em += /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/.test(ch) ? 1 : 0.58
+  }
+  if (!em) return { fontSize: base, textLength: 0 }
+  const w = em * base
+  if (w <= maxW) return { fontSize: base, textLength: 0 }
+  const minFs = base * 0.72
+  const fs = Math.max(minFs, base * maxW / w)
+  return { fontSize: Math.round(fs * 10) / 10, textLength: em * fs > maxW + 0.01 ? maxW : 0 }
+}
 
 // 排行數字解析：支持「行一/行二…行十」「行11/行12…」「长子/次子」及纯数字
 const CN_NUM = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 }
@@ -265,8 +308,20 @@ function birthSortKey(m) {
   return parseInt(m2[1], 10) * 10000 + parseInt(m2[2] || '0', 10) * 100 + parseInt(m2[3] || '0', 10)
 }
 
-function sortSiblings(arr) {
+function sortSiblings(arr, father) {
+  const mg = (m) => father
+    ? motherGroupIndex(m, father, { spouses: father._spList || spouseList(father), allSpouses: father.spouses || [], infer: inferMother.value, ignoreLine: true })
+    : 0
+  const lg = (m) => father ? lineGroupRank(m, father) : 0
   arr.sort((a, b) => {
+    // 兼祧两房：生父线（含未填归属的老数据）是主干，kids[0] 居右正在父节点下；嗣父线依次往左。
+    const la = lg(a), lb = lg(b)
+    if (la !== lb) return la - lb
+    // 先按母亲分组（同父不同母的子女必须连续，连线才能分开且不交叉）。
+    // 垂丝图「长子居右」：kids[0] 排最右；配偶框在父亲左侧（正配近、继配远），
+    // 所以母亲组按正序排：正配组在右（靠近父/长子），继配组依次往左，与左侧端口顺序一致。
+    const ga = mg(a), gb = mg(b)
+    if (ga !== gb) return ga - gb
     const ra = rankNum(a.rank), rb = rankNum(b.rank)
     if (ra != null && rb != null) return ra - rb
     if (ra != null) return -1
@@ -280,9 +335,10 @@ function sortSiblings(arr) {
   })
 }
 
-// 配偶列表：正配/继配（最多 2 个上主图）
+// 配偶列表：正配/继配，按「正配 → 继配 → …」排序（主图往左依次排开，不限 2 位）
 function spouseList(m) {
-  return (m.spouses || []).filter(s => s.type === '正配' || s.type === '繼配' || s.type === '继配').slice(0, 2)
+  const list = (m.spouses || []).filter(s => s.type === '正配' || s.type === '繼配' || s.type === '继配')
+  return sortSpousesByType(list)
 }
 
 const visibleMembers = computed(() => {
@@ -293,7 +349,7 @@ const visibleMembers = computed(() => {
   // 内纪/外纪筛选
   if (recordFilter.value !== 'all') list = list.filter(m => m.record_type === recordFilter.value)
   // 女兒默認不上主幹
-  if (!includeDaughters.value) list = list.filter(m => m.gender !== 0)
+  if (!includeDaughters.value) list = list.filter(m => m.gender !== 2)
   return list
 })
 
@@ -313,8 +369,9 @@ const tree = computed(() => {
   list.forEach(m => byId.set(m.id, {
     ...m,
     children: [],
-    isDaughter: m.gender === 0,
-    _leftExt: 0.5, _rightExt: 0.5, _offset: 0, _absCenter: 0
+    isDaughter: m.gender === 2,
+    _spList: m.gender === 2 ? [] : spouseList(m),
+    _leftExt: 0.5, _rightExt: 0.5, _offset: 0, _absCenter: 0, _absCenterLegacy: 0
   }))
 
   // 2. 掛父子關係；找不到父的作為根
@@ -327,7 +384,7 @@ const tree = computed(() => {
     const useAdopt = adoptId > 0 && adoptId !== bioId && byId.has(adoptId)
     if (useAdopt) {
       byId.get(adoptId).children.push(node)
-      node._inMark = bioId > 0 ? '入繼' : '收養'
+      node._inMark = adoptInMark(node, bioId > 0, { trad: true })
       node._outMark = node._outMark || ''
       if (bioId > 0 && byId.has(bioId)) {
         byId.get(bioId).children.push({ ...node, children: [], _outMark: '出繼', _inMark: '', _uid: node.id + '-out' })
@@ -340,7 +397,7 @@ const tree = computed(() => {
   })
 
   // 3. 兄弟按長幼排序
-  byId.forEach(node => sortSiblings(node.children))
+  byId.forEach(node => sortSiblings(node.children, node))
   roots.sort((a, b) => a.generation - b.generation || a.id - b.id)
 
   // 全部節點（含生父下的「出繼」副本），參與佈局與繪製
@@ -353,42 +410,93 @@ const tree = computed(() => {
     if (node.isDaughter) node.children = []
   })
 
-  // 4. 長子居右主幹佈局：自底向上算每個節點的子樹左右延伸（相對自身中心，即長子位置）
-  function layoutNode(node) {
-    const kids = node.children
-    if (!kids.length) {
-      node._leftExt = 0.5
-      node._rightExt = 0.5
-      return
-    }
-    kids.forEach(layoutNode)
-    // 長子（kids[0]）居右主幹：offset = 0，其豎線正對父節點
-    kids[0]._offset = 0
-    let leftEdge = kids[0]._leftExt
-    const rightEdge = kids[0]._rightExt
-    // 次子/三子/四子… 按排行依次往左排開
-    for (let i = 1; i < kids.length; i++) {
-      const k = kids[i]
-      k._offset = -(leftEdge + SIB_GAP + k._rightExt)
-      leftEdge = -k._offset + k._leftExt
-    }
-    node._leftExt = leftEdge
-    node._rightExt = rightEdge
+  // 失考 / 無嗣 / 出繼·入繼 等「框右側豎排標注」文本，先算好列（佈局時要把標注寬度計入右延伸）
+  function annotTextOf(n) {
+    const noKids = !(n.children && n.children.length)
+    if (n.lost_contact) return lostContactText(memberKnown(n), !noKids, false)
+    if (n._outMark) return n._outMark
+    if (n._inMark) return n._inMark
+    if (n.no_heir && noKids) return NO_HEIR_TRAD
+    return ''
   }
-
-  // 5. 自頂向下累加絕對中心
-  function assignAbs(node, absCenter) {
-    node._absCenter = absCenter
-    node.children.forEach(k => assignAbs(k, absCenter + k._offset))
+  function annotColsOf(txt) {
+    // 每個短語一列，列內豎排；短語超過 6 字再折列
+    const cols = []
+    String(txt || '').split('，').forEach(ph => {
+      const chars = Array.from(ph)
+      for (let i = 0; i < chars.length; i += 6) cols.push(chars.slice(i, i + 6))
+    })
+    return cols
   }
-
-  // 多根橫向錯開
-  let cursor = 0
-  roots.forEach(r => {
-    layoutNode(r)
-    assignAbs(r, cursor + r._leftExt)
-    cursor += (r._leftExt + r._rightExt) + 2
+  allNodes.forEach(n => {
+    const txt = annotTextOf(n)
+    n._mkCols = txt ? annotColsOf(txt) : null
   })
+
+  // 4. 長子居右主幹佈局：自底向上算每個節點的子樹左右延伸（相對自身中心，即長子位置）
+  //    兩種間距模型（都以「槽位」為單位，1 槽 = LEAF_SPACING px）：
+  //      legacy  = 改前模型（配偶框在右，靠 SIB_GAP 的餘量容納配偶佔位）→ 只用來算「改前畫布寬」，
+  //                保證畫布寬/打印分頁張數與改前一致；
+  //      current = 現在模型（配偶框在左，左右延伸按實際內容算 = 配偶卡 + 本人框 + 右側標注，
+  //                相鄰單元之間只留 unitGapPx() 的淨空）→ 成員之間的左右間距約改前一半。
+  const MODELS = {
+    legacy: {
+      ownLeft: (n) => 0.5 + Math.max(0, spouseCountOf(n) - 2) * NODE_W / LEAF_SPACING,
+      ownRight: () => 0.5,
+      gap: () => SIB_GAP,
+      rootGap: 2
+    },
+    current: {
+      ownLeft: (n) => (NODE_W * (spouseCountOf(n) + 0.5)) / LEAF_SPACING,
+      ownRight: (n) => (NODE_W / 2 + annotWidthPx(n)) / LEAF_SPACING,
+      // 淨空按「右邊那個接觸單元」的配偶數算：配偶卡掛在本人左側，會伸進這段淨空
+      gap: (n) => unitGapPx(spouseCountOf(n)) / LEAF_SPACING,
+      rootGap: ROOT_GAP / LEAF_SPACING
+    }
+  }
+  function layoutAll(model, centerField) {
+    function layoutNode(node) {
+      const kids = node.children
+      const ownLeft = model.ownLeft(node)
+      const ownRight = model.ownRight(node)
+      // 子樹最左內容所在的「成員單元」（決定與左鄰兄弟之間要留多少淨空）
+      node._leftUnit = node
+      if (!kids.length) {
+        node._leftExt = ownLeft
+        node._rightExt = ownRight
+        return
+      }
+      kids.forEach(layoutNode)
+      // 長子（kids[0]）居右主幹：offset = 0，其豎線正對父節點
+      kids[0]._offset = 0
+      let leftEdge = kids[0]._leftExt
+      let leftUnit = kids[0]._leftUnit
+      const rightEdge = kids[0]._rightExt
+      // 次子/三子/四子… 按排行依次往左排開：與右側兄弟子樹（最左那個接觸單元）之間留淨空
+      for (let i = 1; i < kids.length; i++) {
+        const k = kids[i]
+        k._offset = -(leftEdge + model.gap(leftUnit) + k._rightExt)
+        leftEdge = -k._offset + k._leftExt
+        leftUnit = k._leftUnit
+      }
+      node._leftExt = Math.max(leftEdge, ownLeft)
+      node._leftUnit = ownLeft >= leftEdge ? node : leftUnit
+      node._rightExt = Math.max(rightEdge, ownRight)
+    }
+    // 5. 自頂向下累加絕對中心（多根橫向錯開）
+    function assignAbs(node, absCenter) {
+      node[centerField] = absCenter
+      node.children.forEach(k => assignAbs(k, absCenter + k._offset))
+    }
+    let cursor = 0
+    roots.forEach(r => {
+      layoutNode(r)
+      assignAbs(r, cursor + r._leftExt)
+      cursor += (r._leftExt + r._rightExt) + model.rootGap
+    })
+  }
+  layoutAll(MODELS.legacy, '_absCenterLegacy')
+  layoutAll(MODELS.current, '_absCenter')
 
   // 6. 計算 x/y
   const minGen = Math.min(...list.map(m => m.generation))
@@ -397,42 +505,40 @@ const tree = computed(() => {
     const xCenter = node._absCenter * LEAF_SPACING + SIDE_MARGIN
     const x = xCenter - NODE_W / 2
     const y = TOP_MARGIN + (node.generation - minGen) * V_GAP
+    const displayName = node.name || ((node.surname || '') + (node.given_name || ''))
+    const nameFit = fitCardText(displayName, 15)
     layoutNodes.push({
       ...node,
       x,
       y,
       dead: !!node.death_gregorian,
       subAnnot: false, // 副標題為失考/無嗣標注時，加灰色底框
-      displayName: node.name || ((node.surname || '') + (node.given_name || '')),
+      displayName,
+      nameSize: nameFit.fontSize,
+      nameLen: nameFit.textLength || null,
       subLabel: node.isDaughter
         ? (node.married_out ? `適${node.married_out}` : '女')
         : `第${node.generation}世`,
-      spouseNodes: node.isDaughter ? [] : spouseList(node).map(s => ({
-        id: s.id,
-        name: s.name || (s.surname ? s.surname + '氏' : s.type),
-        type: s.type,
-        has_bio: !!s.has_bio
-      }))
+      spouseNodes: (node._spList || []).map(s => {
+        const spName = s.name || (s.surname ? s.surname + '氏' : s.type)
+        const fit = fitCardText(spName, 14)
+        return {
+          id: s.id,
+          name: spName,
+          type: s.type,
+          has_bio: !!s.has_bio,
+          nameSize: fit.fontSize,
+          nameLen: fit.textLength || null
+        }
+      })
     })
   })
 
   // 7. 失考 / 无嗣标注（与宝塔式一致：框下方连線 + 灰框），需为标注预留纵向空间
+  //    列已在佈局前算好（_mkCols，佈局時要把它計入右延伸），這裡只打標記
   layoutNodes.forEach(n => {
-    const noKids = !(n.children && n.children.length)
-    let txt = ''
-    if (n.lost_contact) txt = lostContactText(memberKnown(n), !noKids, false)
-    else if (n._outMark) txt = n._outMark
-    else if (n._inMark) txt = n._inMark
-    else if (n.no_heir && noKids) txt = NO_HEIR_TRAD
-    if (!txt) return
+    if (!n._mkCols || !n._mkCols.length) return
     n.subAnnot = true
-    // 每個短語一列，列內豎排；短語超過 6 字再折列
-    const cols = []
-    String(txt).split('，').forEach(ph => {
-      const chars = Array.from(ph)
-      for (let i = 0; i < chars.length; i += 6) cols.push(chars.slice(i, i + 6))
-    })
-    n.mkCols = cols
   })
   // 8. 外纪/内纪分离：外纪在上、内纪在下，重编号外纪，中间拉远
   const hasWaiji = layoutNodes.some(n => n.record_type === '外纪')
@@ -457,18 +563,38 @@ const tree = computed(() => {
   }
 
   // 8. 整體水平居中
+  //    配偶框在本人左側：實際內容左界 = 本人框 x - 配偶數×NODE_W，右界 = 本人框右沿 + 右側標注列；
+  //    畫布寬取「改後實際內容寬」與「改前（legacy 間距模型）畫布寬」的較大者：
+  //    保證不溢出畫布，同時老數據的畫布寬/分頁張數與改前一致（內容變窄後在畫布內居中）。
   if (layoutNodes.length) {
-    const minX = Math.min(...layoutNodes.map(n => n.x))
-    const maxX = Math.max(...layoutNodes.map(n => n.x + NODE_W * (1 + (n.spouseNodes ? n.spouseNodes.length : 0))))
-    const treeW = maxX - minX
+    const newMinX = Math.min(...layoutNodes.map(n => n.x - (n.spouseNodes ? n.spouseNodes.length : 0) * NODE_W))
+    const newMaxX = Math.max(...layoutNodes.map(n => n.x + NODE_W + annotWidthPx(n)))
+    const contentTreeW = newMaxX - newMinX
     const wrapW = wrap.value ? wrap.value.clientWidth : 0
-    const canvasW = Math.max(treeW + SIDE_MARGIN * 2, wrapW, 1000)
+    // 某個間距模型下的畫布寬（像素）：實際內容寬 與 「配偶在右」寬 的較大者
+    const canvasWidthOf = (centerField) => {
+      let cMin = Infinity, cMax = -Infinity, legacyMin = Infinity, legacyMax = -Infinity
+      allNodes.forEach(node => {
+        if (!Number.isFinite(node[centerField])) return
+        const x = node[centerField] * LEAF_SPACING + SIDE_MARGIN - NODE_W / 2
+        const sp = spouseCountOf(node)
+        cMin = Math.min(cMin, x - sp * NODE_W)
+        cMax = Math.max(cMax, x + NODE_W + annotWidthPx(node))
+        legacyMin = Math.min(legacyMin, x)
+        legacyMax = Math.max(legacyMax, x + NODE_W * (1 + sp))
+      })
+      const treeW = Math.max(cMax - cMin, legacyMax - legacyMin)
+      return Math.max(treeW + SIDE_MARGIN * 2, wrapW, 1000)
+    }
+    const canvasW = Math.max(canvasWidthOf('_absCenter'), canvasWidthOf('_absCenterLegacy'))
     contentW.value = canvasW
-    const offset = (canvasW - treeW) / 2 - minX
+    const offset = (canvasW - contentTreeW) / 2 - newMinX
     layoutNodes.forEach(n => { n.x += offset })
   }
 
   // 9. 垂絲連線
+  //    按母亲分组：正配组（与无母直连组合并）走老画法；继配/侧室组在更高一层各画一条独立横线，
+  //    竖线从该配偶名下引下来（2026-12-21 属主定）。
   const connections = []
   const byIdList = {}
   layoutNodes.forEach(n => { (byIdList[n.id] = byIdList[n.id] || []).push(n) })
@@ -476,6 +602,12 @@ const tree = computed(() => {
     const cands = byIdList[id]
     if (!cands || !cands.length) return null
     if (cands.length === 1) return cands[0]
+    // parent 是 byId 樹節點（還沒坐標）：兼祧分線啟用時用 children 數組引用區分「本人」與「出繼副本」
+    // （老數據沒有歸屬 → 保持改前外觀，不啟用這一步）
+    if (parent && !Number.isFinite(parent.x) && lineSplitActive(parent.children || [], parent)) {
+      const self = cands.find(c => c.children === parent.children)
+      if (self) return self
+    }
     let best = cands[0], bd = Infinity
     for (const c of cands) {
       const d = Math.abs(c.x - parent.x) + Math.abs(c.y - parent.y)
@@ -490,22 +622,118 @@ const tree = computed(() => {
     if (!f) return
     const fx = f.x + NODE_W / 2
     const fyBottom = f.y + NODE_H
-    const kidNodes = kids.map(k => pick(f, k.id) || layoutNodes.find(n => n.id === k.id)).filter(Boolean)
-    if (!kidNodes.length) return
+    const allKids = kids.map(k => ({ k, kn: pick(f, k.id) || layoutNodes.find(n => n.id === k.id) })).filter(x => x.kn)
+    if (!allKids.length) return
+    const kidNodes = allKids.map(x => x.kn)
 
-    if (kids.length === 1) {
-      connections.push({ d: `M${fx} ${fyBottom} L${fx} ${kidNodes[0].y}` })
-    } else {
-      const minChildY = Math.min(...kidNodes.map(kn => kn.y))
-      const midY = (fyBottom + minChildY) / 2
-      const childXs = kidNodes.map(kn => kn.x + NODE_W / 2)
-      const minX = Math.min(...childXs)
-      const maxX = Math.max(...childXs)
+    const spList = node._spList || spouseList(node)
+    const rawGroups = groupChildrenByMother(kids, node, {
+      spouses: spList, allSpouses: node.spouses || [], infer: inferMother.value
+    })
+    const groups = rawGroups.map(g => ({
+      si: g.si,
+      line: g.line,
+      sp: g.spouse,
+      kids: g.children.map(c => ({ k: c, kn: pick(f, c.id) || layoutNodes.find(n => n.id === c.id) })).filter(x => x.kn)
+    })).filter(g => g.kids.length)
+
+    // 现状（无母亲信息）：完全沿用旧画法
+    if (groups.length === 1 && groups[0].si < 0) {
+      if (kids.length === 1) {
+        connections.push({ d: `M${fx} ${fyBottom} L${fx} ${kidNodes[0].y}` })
+      } else {
+        const minChildY = Math.min(...kidNodes.map(kn => kn.y))
+        const midY = (fyBottom + minChildY) / 2
+        const childXs = kidNodes.map(kn => kn.x + NODE_W / 2)
+        const minX = Math.min(...childXs), maxX = Math.max(...childXs)
+        connections.push({ d: `M${fx} ${fyBottom} L${fx} ${midY}` })
+        connections.push({ d: `M${minX} ${midY} L${maxX} ${midY}` })
+        kidNodes.forEach(kn => {
+          const cx = kn.x + NODE_W / 2
+          connections.push({ d: `M${cx} ${midY} L${cx} ${kn.y}` })
+        })
+      }
+      return
+    }
+
+    // 正配组（与无母直连组合并）走老画法；继配/侧室组在更高一层另画独立横线
+    const baseMidY = (fyBottom + Math.min(...allKids.map(x => x.kn.y))) / 2
+    const drawOldBar = (list, midY = baseMidY) => {
+      if (!list.length) return
+      const xs = list.map(x => x.kn.x + NODE_W / 2)
+      if (list.length === 1 && Math.abs(xs[0] - fx) < 0.5) {
+        connections.push({ d: `M${fx} ${fyBottom} L${fx} ${list[0].kn.y}` })
+        return
+      }
+      const minX = Math.min(...xs), maxX = Math.max(...xs)
       connections.push({ d: `M${fx} ${fyBottom} L${fx} ${midY}` })
-      connections.push({ d: `M${minX} ${midY} L${maxX} ${midY}` })
-      kidNodes.forEach(kn => {
+      connections.push({ d: `M${Math.min(minX, fx)} ${midY} L${Math.max(maxX, fx)} ${midY}` })
+      list.forEach(({ kn }) => {
         const cx = kn.x + NODE_W / 2
         connections.push({ d: `M${cx} ${midY} L${cx} ${kn.y}` })
+      })
+    }
+    const { base, extras } = splitMotherGroups(groups)
+    const baseKids = base.flatMap(g => g.kids)
+    const baseX = baseKids.length ? fx : null
+    const extraInfos = extras.map(g => {
+      // 继配/侧室端口：从左侧配偶卡片名下引出（卡片 x = f.x-(si+1)*NODE_W，中心 = f.x-(si+0.5)*NODE_W）；
+      // 嗣父线（无配偶端口时）从父亲中心偏向子女一侧另起竖线；生父线走原来的父单元中心
+      const px = (isFosterLineGroup(g) && g.si < 0) ? linePortX(g.kids.map(c => c.kn.x + NODE_W / 2), fx) : f.x - (g.si + 0.5) * NODE_W
+      return {
+        g,
+        port: { x: px, y: fyBottom },
+        kids: g.kids,
+        xs: g.kids.map(c => c.kn.x + NODE_W / 2)
+      }
+    })
+    const topY = Math.max(fyBottom, ...extraInfos.map(i => i.port.y)) + 2
+    const childBarY = Math.min(baseMidY + 4, Math.min(...allKids.map(x => x.kn.y)) - 2)
+    const layerPlan = extraInfos.length ? planExtraLayers(extraInfos.length, baseMidY, topY) : { ys: [] }
+    let plans = null
+    if (extraInfos.length) {
+      if (layerPlan && childBarY > baseMidY + 0.5) {
+        plans = []
+        let allOk = true
+        extraInfos.forEach((info, i) => {
+          const p = extraMotherLinePlan({
+            portX: info.port.x, kidXs: info.xs,
+            baseX, yH: layerPlan.ys[i], baseY: baseMidY, childBarY
+          })
+          if (!p.ok) allOk = false
+          plans.push(p)
+        })
+        if (!allOk) plans = null
+        if (plans && !staggerSplitChildBars(plans, {
+          baseY: baseMidY, minChildEnd: Math.min(...allKids.map(x => x.kn.y)),
+          startOffset: 4, gap: 3, minMargin: 1.5
+        })) plans = null
+      }
+      if (!plans) {
+        console.warn('[世系圖] 多配偶连线空间不足，回退父亲单线', node.id, extraInfos.length)
+        drawOldBar(allKids)
+        return
+      }
+    }
+    drawOldBar(baseKids)
+    if (extraInfos.length) {
+      extraInfos.forEach((info, i) => {
+        const p = plans[i]
+        connections.push({ d: `M${info.port.x} ${info.port.y} L${info.port.x} ${p.y}` })
+        connections.push({ d: `M${p.x1} ${p.y} L${p.x2} ${p.y}` })
+        if (p.mode === 'bar') {
+          info.kids.forEach(({ kn }) => {
+            const cx = kn.x + NODE_W / 2
+            connections.push({ d: `M${cx} ${p.y} L${cx} ${kn.y}` })
+          })
+        } else {
+          connections.push({ d: `M${p.dropX} ${p.y} L${p.dropX} ${p.childBarY}` })
+          connections.push({ d: `M${p.barX1} ${p.childBarY} L${p.barX2} ${p.childBarY}` })
+          info.kids.forEach(({ kn }) => {
+            const cx = kn.x + NODE_W / 2
+            connections.push({ d: `M${cx} ${p.childBarY} L${cx} ${kn.y}` })
+          })
+        }
       })
     }
   })
@@ -513,10 +741,26 @@ const tree = computed(() => {
   const maxY = Math.max(...layoutNodes.map(n => n.y + NODE_H), 0) + 80
   contentH.value = Math.max(maxY, 700)
 
-  return { layoutNodes, connections }
+  // 實際內容包圍盒（不含畫布左右留白）：畫布寬為「改前寬度」保底，內容變窄後靠它做初次適配
+  let box = null
+  if (layoutNodes.length) {
+    let bx1 = Infinity, bx2 = -Infinity, by1 = Infinity, by2 = -Infinity
+    layoutNodes.forEach(n => {
+      const sp = n.spouseNodes ? n.spouseNodes.length : 0
+      const tail = (n._mkCols && n._mkCols.length) ? 12 + Math.max(...n._mkCols.map(c => c.length)) * 12 : 0
+      bx1 = Math.min(bx1, n.x - sp * NODE_W)
+      bx2 = Math.max(bx2, n.x + NODE_W + annotWidthPx(n))
+      by1 = Math.min(by1, n.y)
+      by2 = Math.max(by2, n.y + NODE_H, n.y + tail)
+    })
+    box = { x: bx1, y: by1, w: bx2 - bx1, h: by2 - by1 }
+  }
+
+  return { layoutNodes, connections, box }
 })
 
 const layoutNodes = computed(() => tree.value.layoutNodes)
+const contentBox = computed(() => tree.value.box || null)
 const annotNodes = computed(() => layoutNodes.value.filter(n => n.subAnnot))
 const connections = computed(() => tree.value.connections)
 
@@ -526,6 +770,10 @@ async function load() {
   try {
     const { data: brData } = await api.get('/branches')
     branches.value = brData || []
+  } catch (e) { /* ignore */ }
+  try {
+    const { data: st } = await api.get('/settings/family-surname')
+    inferMother.value = !!(st && st.mother_default)
   } catch (e) { /* ignore */ }
   await nextTick()
   fitToView()
@@ -566,8 +814,20 @@ function centerOnPoint(cx, cy, targetZoom = 2) {
 }
 function clearLock() { lockPoint = null }
 
-function zoomIn() { clearLock(); zoom.value = Math.min(zoom.value * 1.2, 3) }
-function zoomOut() { clearLock(); zoom.value = Math.max(zoom.value / 1.2, 0.1) }
+// 缩放按钮：以可视区中心为焦点（与滚轮的「以鼠标为中心」同口径）
+function zoomAtViewCenter(factor) {
+  clearLock()
+  const vw = (wrap.value && wrap.value.clientWidth) || 1
+  const vh = (wrap.value && wrap.value.clientHeight) || 1
+  const cx = vw / 2, cy = vh / 2
+  const nz = Math.min(Math.max(zoom.value * factor, 0.1), 3)
+  const ratio = nz / zoom.value
+  pan.x = cx - (cx - pan.x) * ratio
+  pan.y = cy - (cy - pan.y) * ratio
+  zoom.value = nz
+}
+function zoomIn() { zoomAtViewCenter(1.2) }
+function zoomOut() { zoomAtViewCenter(1 / 1.2) }
 function resetView() { clearLock(); fitToView() }
 
 function fitToView() {
@@ -577,12 +837,17 @@ function fitToView() {
   svgW.value = vw
   svgH.value = vh
   const pad = 24
-  const cw = contentW.value || 1
-  const ch = contentH.value || 1
-  const scale = Math.min((vw - pad * 2) / cw, (vh - pad * 2) / ch)
+  // 初次適配按「實際內容包圍盒」而不是畫布：成員間距減半後畫布寬仍保持改前（打印分頁張數不變），
+  // 若按畫布適配，內容變窄會讓樹看起來無故變小。
+  const box = contentBox.value
+  const bw = box && box.w > 0 ? box.w : (contentW.value || 1)
+  const bh = box && box.h > 0 ? box.h : (contentH.value || 1)
+  const bx = box ? box.x : 0
+  const by = box ? box.y : 0
+  const scale = Math.min((vw - pad * 2) / bw, (vh - pad * 2) / bh)
   zoom.value = Math.min(Math.max(scale, 0.1), 3)
-  pan.x = (vw - cw * zoom.value) / 2
-  pan.y = (vh - ch * zoom.value) / 2
+  pan.x = vw / 2 - (bx + bw / 2) * zoom.value
+  pan.y = vh / 2 - (by + bh / 2) * zoom.value
 }
 
 function onWheel(e) {
@@ -758,6 +1023,7 @@ svg.tf-on text, svg.tf-on tspan { font-family: var(--tree-font); }
 .s-node:hover rect { filter: brightness(0.97); }
 .member-card .row { display: flex; margin-bottom: 8px; }
 .member-card .label { width: 70px; color: #8c5a3c; flex-shrink: 0; }
+.member-card .bio-text { white-space: pre-wrap; word-break: break-word; min-width: 0; }
 .bio-mark { cursor: pointer; }
 .bio-mark:hover rect { filter: brightness(1.08); }
 </style>

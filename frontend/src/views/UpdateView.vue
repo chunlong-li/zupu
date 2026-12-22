@@ -161,6 +161,37 @@
     <el-card class="section update-log">
       <template #header><span>版本更新日志</span></template>
       <el-collapse v-model="activeLogs">
+                                      <el-collapse-item name="logStable144">
+            <template #title>
+              <span class="log-title">v1.4.4</span>
+              <span class="log-count">2026-12-22 发布</span>
+            </template>
+            <div class="log-entry">
+              <div class="log-entry-head">
+                <span class="log-ver">v1.4.4</span>
+                <span class="log-date">2026-12-22</span>
+              </div>
+              <div class="log-entry-body">
+                <p><b>兼祧（一子继两房）</b></p>
+                <p>· 宗法随「嗣父」条数自动同步：≥2 位嗣父＝兼祧，1 位＝嗣子，有养父＝养子；下拉选「兼祧」自动带出两条嗣父行。</p>
+                <p>· 兼祧者可给子女选「归属」：生父线 / 嗣父线，六个世系图与谱书按归属分成两条线；老数据不填归属仍按原单线显示。</p>
+                <p>· 谱书行传/五世图：出继文案列全嗣父并注「（兼祧）」，每位嗣父名下注「嗣子某（兼祧）」；入继/收养标注加「兼」；CSV 导入导出末尾新增「归属」列。</p>
+                <p><b>世系图与谱书</b></p>
+                <p>· 原配/继配母子连线分开：新增「无母归正配」设置（默认关）；子女未填生母时单配偶自动归她、多配偶归正配；正配走原父线，继配/侧室在更高一层独立连线，六个视图统一接入。</p>
+                <p>· 苏式垂丝图：配偶框改到本人左侧（正配紧挨、继配依次往左），继配子女线走左侧更高层；成员左右间距减半，长名字自动缩字号，画布取新旧最大值保证老数据分页不变。</p>
+                <p>· 拖动与缩放：垂珠体（/suzhu）支持鼠标/触屏拖动平移与 Ctrl+滚轮以鼠标为中心缩放，按钮以视口中心缩放；修复放大后左侧页面滚不到、纯文字连线（/texttree）内容小于视口时缩放锚点漂移。</p>
+                <p>· 传代树（/test-zupu）：性别统一为 1=男／2=女，修复女性同步后被改成男；历史 gender=0 数据一次性修正为女。</p>
+                <p><b>成员资料</b></p>
+                <p>· 生平数据源统一：以多条「生平」条目聚合为「标题：内容」，无条目时回退旧生平；保存其它字段不会再把聚合文本覆盖回旧字段。</p>
+                <p>· 卒年支持「失考/不详/未详」等去世标记：列表显示「失考」、资料页「卒年失考」、谱书「卒失考」；出生/卒年标签新增 ? 填写说明，移除下方提示行。</p>
+                <p><b>服务端与账号</b></p>
+                <p>· 固定初始密码可配置（默认关）：设定 ≥6 位固定密码后，新建用户、成员首次登录自动建号、重置密码、命令行建号都用它；接口不回显明文。</p>
+                <p>· 手机 App 改用多设备长效 token（存 user_tokens）：不覆盖网页端登录，多台手机可同时在线；改密保留当前设备、重置密码/删用户清空其它设备。</p>
+                <p>· 局域网自动发现（mDNS）默认关闭，可在「系统设置 → 服务器设置」或安装向导开启；仅监听 IPv4 5353/UDP，页面有安全风险提示，需重启应用生效。</p>
+                <p>· 赞助弹窗恢复「赞助支持 / 加我微信」两个标签，不再显示族谱交流群二维码。</p>
+              </div>
+            </div>
+          </el-collapse-item>
                                       <el-collapse-item name="logStable143">
             <template #title>
               <span class="log-title">v1.4.3</span>
@@ -183,6 +214,7 @@
                 <p>· 垂珠体内封横排、固定字号、长标题自动换行；「✏️ 自定義」弹窗（修次 / 堂號 / 內封標題 / 牌記四行）；世系圖章节拖动排序 + 懒加载窗口按真实位置；左侧菜单随更新包下发 web/menu.json（Web / App / 桌面端共用）；工具栏说明文字精简。</p>
                 <p><b>服务端</b></p>
                 <p>· 服务默认监听 0.0.0.0 并强制 tcp4（不再监听 IPv6 全地址），修复飞牛应用商店审核的「IPv6 全地址监听」问题。</p>
+                <p>· 局域网自动发现（mDNS）改为默认关闭：可在「系统设置 → 服务器设置」手动开启，开启后仅监听 IPv4 5353/UDP（不绑定 IPv6）；页面有安全风险提示，修改需重启应用生效。环境变量 <code>FAMILY_TREE_MDNS=0/1</code> 可强制覆盖设置。</p>
               </div>
             </div>
           </el-collapse-item>
@@ -251,9 +283,9 @@
               </div>
               <div class="log-entry-body">
                 <p><b>局域网自动发现</b></p>
-                <p>· 服务启动后会自动在本局域网广播（mDNS/Bonjour，服务类型 _zupu._tcp），手机 App 打开「发现局域网内设备」即可秒找到本机地址，不用再手动输 IP。</p>
-                <p>· 直接装在宿主机（二进制/tar.gz/zip）的系统开箱即用；<b>用 Docker 装的，容器必须用 host 网络</b>才能被搜到（bridge 网络不转发多播）。</p>
-                <p>· 想关掉：环境变量 <code>FAMILY_TREE_MDNS=0</code>；自定义名字：<code>FAMILY_TREE_MDNS_NAME=xxx</code>。</p>
+                <p>· 开启「局域网自动发现」后会在本局域网广播（mDNS/Bonjour，服务类型 _zupu._tcp），手机 App 打开「发现局域网内设备」即可秒找到本机地址，不用再手动输 IP。</p>
+                <p>· 直接装在宿主机（二进制/tar.gz/zip）的系统可用；<b>用 Docker 装的，容器必须用 host 网络</b>才能被搜到（bridge 网络不转发多播）。</p>
+                <p>· 自 v1.4.3 起该功能默认关闭：在「系统设置 → 服务器设置」开启（仅 IPv4 5353/UDP）；也可用环境变量 <code>FAMILY_TREE_MDNS=0/1</code> 强制开关；自定义名字：<code>FAMILY_TREE_MDNS_NAME=xxx</code>。</p>
                 <p><b>修复</b></p>
                 <p>· 成员详情页「添加子女」时，子女姓名会被当前成员姓名覆盖，现已修复（会留空等你填写）。</p>
               </div>
@@ -2120,7 +2152,7 @@ function compareVersion(a, b) {
 onMounted(async () => {
   try {
     const { data } = await api.get('/settings/version')
-    currentVersion.value = data.version || '1.4.3'
+    currentVersion.value = data.version || '1.4.4'
   } catch (e) { /* ignore */ }
   checkManifestUpdate() // 打开页面自动检查一次更新
 })

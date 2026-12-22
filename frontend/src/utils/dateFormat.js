@@ -3,7 +3,7 @@
  *
  * 规则：
  * 1. 生卒完全为空/标记为"不详" → "生卒未詳"
- * 2. 仅生不详 → "生年未詳" + 完整卒日；仅卒不详（已逝标记）→ 完整生日 + "卒年未詳"
+ * 2. 仅生不详 → "生年未詳" + 完整卒日；仅卒不详（去世标记）→ 完整生日 + "卒年未詳/卒年失考"
  * 3. 仅知年份、不知月日 → "生於××年"，不补默认值
  * 4. 仅知大致朝代/时期 → "生於××年間""卒於××季"
  * 5. 统一用繁体汉字
@@ -21,8 +21,9 @@ function lunarMonthDay(lunarStr) {
   return lunarStr.slice(idx + 1)
 }
 
-// 去世标记：表示「已知去世但日期不详」
-const DEATH_MARKS = ['已逝', '已故', '逝世', '已卒', '殁', '病故', '亡故']
+// 去世标记：表示「已知去世但日期不详」。
+// 「失考」按老谱口径单独显示为「卒年失考」；已故/已逝/不详/未详等按「卒年未詳」处理。
+const DEATH_MARKS = ['已逝', '已故', '逝世', '已卒', '殁', '病故', '亡故', '去世', '失考', '不详', '不詳', '未详', '未詳']
 
 // 判断某个字段值是否为去世标记
 export function isDeathMark(val) {
@@ -73,9 +74,17 @@ function formatBirthDate(p) {
   return ''
 }
 
+// 去世标记的显示文案：填「失考」→ 卒年失考；其余（已故/已逝/不详/未详…）→ 卒年未詳
+function deathMarkLabel(val) {
+  const v = String(val || '').trim()
+  if (DEATH_MARKS.includes(v) && v.includes('失考')) return '卒年失考'
+  return '卒年未詳'
+}
+
 function formatDeathDate(p) {
-  // 去世标记优先（death_era 或 death_gregorian 里的「已逝」等）→ 卒年未詳
-  if (isDeathMark(p.death_era) || isDeathMark(p.death_gregorian)) return '卒年未詳'
+  // 去世标记优先（death_era 或 death_gregorian 里的「已故」「失考」等）
+  if (isDeathMark(p.death_era)) return deathMarkLabel(p.death_era)
+  if (isDeathMark(p.death_gregorian)) return deathMarkLabel(p.death_gregorian)
   if (!isEmpty(p.death_era)) {
     const md = lunarMonthDay(p.death_lunar)
     return md ? `卒於${p.death_era.trim()}年${md}` : `卒於${p.death_era.trim()}`
@@ -108,8 +117,8 @@ export function formatLifeDates(p) {
   if (birthUnknown && deathUnknown) return '生卒未詳'
   // 生未详 → 生年未詳（+ 卒年，若有）
   if (birthUnknown) return death ? `生年未詳　${death}` : '生年未詳'
-  // 卒未详（已逝）→ 生於××　卒年未詳
-  if (deathUnknown) return `${birth}　卒年未詳`
+  // 卒未详（去世标记）→ 生於××　卒年未詳 / 卒年失考
+  if (deathUnknown) return `${birth}　${death}`
   // 卒空（在世）→ 生於××
   if (!death) return birth
   // 生卒都有 → 生於×× — 卒於××

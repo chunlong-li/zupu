@@ -1,7 +1,7 @@
 // 族谱成员标记（无嗣 / 迁居外地失联）—— 世系图统一标注文案
 // 老谱惯例：已有的照写，缺啥补啥 + 失考
 
-import { formatBirth, formatDeath } from './dateFormat'
+import { formatBirth, formatDeath, isDeathMark } from './dateFormat'
 
 // 原始成员对象（含 birth_/death_/burial_ 字段）→ 已知项文本
 // 返回 { birth:'生…', death:'殁…', burial:'葬地' }；未知项为 ''（供下方拼「失考」）
@@ -9,8 +9,9 @@ export function memberKnown(m) {
   const p = m || {}
   let birth = formatBirth(p)                                  // '生於…' | '生年未詳'
   birth = (!birth || birth === '生年未詳') ? '' : birth.replace(/^生於/, '生')
-  let death = formatDeath(p)                                  // '卒於…' | '卒年未詳' | ''
-  death = (!death || death === '卒年未詳') ? '' : death.replace(/^卒於/, '殁')
+  let death = formatDeath(p)                                  // '卒於…' | '卒年未詳/卒年失考' | ''
+  // 去世标记（已故/失考/未详…）在「失联补失考」口径里仍算「殁未知」，不要当已知项重复写
+  death = (!death || isDeathMark(p.death_era) || isDeathMark(p.death_gregorian)) ? '' : death.replace(/^卒於/, '殁')
   const burial = String(p.burial_place || '').trim()
   return { birth, death, burial }
 }

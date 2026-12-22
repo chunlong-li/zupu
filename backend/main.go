@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"familytree/internal/discovery"
 	"fmt"
 	"io"
@@ -55,14 +56,46 @@ func main() {
 		runAddAdmin(os.Args)
 		return
 	}
+	// fpk 应用配置页读/写 mDNS 开关（系统设置里已有同名开关，这里只是给 shell 回调用的本地入口）：
+	//   familytree --get-mdns       打印数据库里的开关（0/1；数据库不存在时退出码 3）
+	//   familytree --set-mdns 0|1   写入 settings.mdns_enabled
+	// 不监听端口、不挂 HTTP 路由，只读写本机数据库。
+	if len(os.Args) > 1 && os.Args[1] == "--get-mdns" {
+		runGetMDNS()
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--set-mdns" {
+		runSetMDNS(os.Args)
+		return
+	}
 
 	cfg := config.Load()
 
+	// 首次安装：本次启动前还没有数据库文件（fpk 的 cmd/main 也是按这个路径判断并注入 env）。
+	dbExisted := false
+	if _, err := os.Stat(db.Path(cfg)); err == nil {
+		dbExisted = true
+	}
 	database, err := db.Init(cfg)
 	if err != nil {
 		log.Fatalf("初始化数据库失败: %v", err)
 	}
 	defer database.Close()
+
+	// 首次安装时把安装向导传入的 mDNS 开关（FAMILY_TREE_MDNS）落进 settings.mdns_enabled。
+	// 否则重启后 cmd/main 不再注入 env（避免 env 永久盖住 UI 开关），会退回默认的「关」。
+	if !dbExisted {
+		if v, ok := discovery.MDNSEnvOverride(); ok {
+			if _, e := database.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('mdns_enabled', ?)`, v); e != nil {
+				log.Printf("[发现] 写入 mDNS 初始设置失败：%v", e)
+			} else {
+				log.Printf("[发现] 已按安装向导设置初始化 mDNS=%s（之后以 系统设置→服务器设置 的开关为准）", v)
+				// 已经落库：清掉这次启动的环境变量，后续判定（启动 mDNS、系统设置接口的
+				// env_override）都以数据库设置为准，避免首次启动界面显示「被环境变量强制」。
+				_ = os.Unsetenv("FAMILY_TREE_MDNS")
+			}
+		}
+	}
 
 	// 确保用户表包含 token 和 need_change_pw 列
 	handler.EnsureUserTable(database)
@@ -91,12 +124,14 @@ func main() {
 	addr := net.JoinHostPort(host, cfg.Port)
 	var ver string
 	database.QueryRow(`SELECT value FROM settings WHERE key = 'version'`).Scan(&ver)
-	// 局域网广播发现（手机 App 自动找服务用；FAMILY_TREE_DISCOVERY=0 可关）
+	// 局域网发现（手机 App 自动找服务用）
+	p, _ := strconv.Atoi(cfg.Port)
 	if discovery.Enabled() {
-		p, _ := strconv.Atoi(cfg.Port)
-		discovery.Start(p, ver)     // 可选：UDP 广播（容器需映射 UDP 端口）
-		discovery.StartMDNS(p, ver) // mDNS/Bonjour（非容器安装可直接被发现；容器需 host 网络）
+		discovery.Start(p, ver) // UDP 广播应答（FAMILY_TREE_DISCOVERY=0 可关）
 	}
+	// mDNS/Bonjour：默认关闭，仅当 settings.mdns_enabled=1 或 FAMILY_TREE_MDNS=1 时开启；
+	// 开启后也只监听 IPv4 的 5353/UDP（不绑定 IPv6，见 系统设置 → 服务器设置）。
+	discovery.StartMDNS(p, ver, database)
 	log.Printf("族谱系统 v%s 已启动，监听 %s", ver, addr)
 	// 显式指定网络族：`net.Listen("tcp", "0.0.0.0:port")` 在 Linux 上仍可能落到双栈（[::]），
 	// 应用商店审核会判「IPv6 全地址监听」。要 IPv6 就设 FAMILY_TREE_HOST=::（走 tcp6）。
@@ -225,6 +260,67 @@ func copyFile(src, dst string) error {
 	return err
 }
 
+// runGetMDNS 打印数据库里的 mDNS 开关（0/1）。数据库文件不存在时退出码 3，
+// 供 fpk 应用配置页（cmd/config_init）回填当前状态。
+func runGetMDNS() {
+	cfg := config.Load()
+	p := db.Path(cfg)
+	if _, err := os.Stat(p); err != nil {
+		os.Exit(3)
+	}
+	conn, err := sql.Open("sqlite3", p+"?_busy_timeout=5000")
+	if err != nil {
+		os.Exit(1)
+	}
+	defer conn.Close()
+	var v string
+	if err := conn.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'mdns_enabled'), '0')`).Scan(&v); err != nil {
+		v = "0"
+	}
+	if v == "1" || v == "true" {
+		fmt.Print("1")
+	} else {
+		fmt.Print("0")
+	}
+}
+
+// runSetMDNS 把 mDNS 开关写入 settings.mdns_enabled（0/1）。
+// 供 fpk 应用配置页（cmd/config_callback）保存后同步；数据库还没创建（首次启动前）时跳过，
+// 首次启动会按安装向导的 wizard_mdns 初始化。
+func runSetMDNS(args []string) {
+	if len(args) < 3 {
+		fmt.Fprintln(os.Stderr, "用法: familytree --set-mdns 0|1")
+		os.Exit(1)
+	}
+	v := ""
+	switch strings.ToLower(strings.TrimSpace(args[2])) {
+	case "1", "true", "on", "yes":
+		v = "1"
+	case "0", "false", "off", "no":
+		v = "0"
+	default:
+		fmt.Fprintln(os.Stderr, "用法: familytree --set-mdns 0|1")
+		os.Exit(1)
+	}
+	cfg := config.Load()
+	p := db.Path(cfg)
+	if _, err := os.Stat(p); err != nil {
+		fmt.Println("数据库尚未创建，跳过写入（首次启动会按安装向导设置初始化）")
+		return
+	}
+	conn, err := sql.Open("sqlite3", p+"?_busy_timeout=5000&_journal_mode=WAL")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "打开数据库失败:", err)
+		os.Exit(1)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('mdns_enabled', ?)`, v); err != nil {
+		fmt.Fprintln(os.Stderr, "写入设置失败:", err)
+		os.Exit(1)
+	}
+	fmt.Printf("mdns_enabled=%s\n", v)
+}
+
 // runResetPassword 本地应急重置：随机 12 位密码，强制下次登录修改。
 func runResetPassword(args []string) {
 	cfg := config.Load()
@@ -245,7 +341,8 @@ func runResetPassword(args []string) {
 		fmt.Printf("未找到用户 %s：%v\n", username, err)
 		os.Exit(1)
 	}
-	pw := handler.RandomNumeric(12)
+	// 家族设置开了「固定初始密码」→ 用固定值；否则随机 12 位数字（原行为）
+	pw := handler.InitialPassword(database, func() string { return handler.RandomNumeric(12) })
 	if _, err := database.Exec(`UPDATE users SET password = ?, need_change_pw = 1 WHERE id = ?`, handler.HashPassword(pw), id); err != nil {
 		fmt.Println("重置失败:", err)
 		os.Exit(1)
@@ -271,7 +368,8 @@ func runAddAdmin(args []string) {
 	defer database.Close()
 	handler.EnsureUserTable(database)
 
-	pw := handler.RandomNumeric(12)
+	// 家族设置开了「固定初始密码」→ 用固定值；否则随机 12 位数字（原行为）
+	pw := handler.InitialPassword(database, func() string { return handler.RandomNumeric(12) })
 	var id int64
 	err = database.QueryRow(`SELECT id FROM users WHERE username = ?`, username).Scan(&id)
 	if err == nil {

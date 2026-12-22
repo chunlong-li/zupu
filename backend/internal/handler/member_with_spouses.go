@@ -19,7 +19,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 	mq := `SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito
+		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side
 		FROM members`
 	if bcond != "" {
 		mq += " WHERE " + bcond
@@ -59,7 +59,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 			&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
 			&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
-			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito); err != nil {
+			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -91,7 +91,13 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 	flags := memberFlagsMap(h.DB)
 	bioSet := bioFlagSet(h.DB)
 	bioSpouseSet := bioSpouseFlagSet(h.DB)
+	bioTexts := memberBioTextMap(h.DB)
 	for i := range members {
+		// 生平统一：有 member_bio_entries 用聚合文本，没有则保留 members.biography 原值
+		members[i].Member.BiographyRaw = members[i].Member.Biography
+		if text, ok := bioTexts[members[i].ID]; ok && text != "" {
+			members[i].Member.Biography = text
+		}
 		if v, ok := flags[members[i].ID]; ok {
 			members[i].Member.NoHeir = v[0]
 			members[i].Member.LostContact = v[1]

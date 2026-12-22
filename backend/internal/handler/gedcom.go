@@ -173,7 +173,8 @@ func (h *GedcomHandler) Import(c *gin.Context) {
 				}
 			}
 		} else if exists == 0 {
-			accounts = append(accounts, namePw{Name: username, Password: deriveNamePassword(m.Name, salt)})
+			// 账号首次登录时才自动建号，初始密码与 resolveLoginUser 保持一致（固定密码开关开→固定值）
+			accounts = append(accounts, namePw{Name: username, Password: InitialPassword(h.DB, func() string { return deriveNamePassword(m.Name, salt) })})
 		}
 	}
 

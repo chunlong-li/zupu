@@ -124,6 +124,9 @@
         <el-table-column prop="branch" label="房支" width="90">
           <template #default="{ row }">{{ row.branch || '—' }}</template>
         </el-table-column>
+        <el-table-column prop="lineage_side" label="归属" width="70">
+          <template #default="{ row }">{{ row.lineage_side || '—' }}</template>
+        </el-table-column>
         <el-table-column prop="father" label="生父" width="130" show-overflow-tooltip>
           <template #default="{ row }">{{ row.father || '—' }}</template>
         </el-table-column>

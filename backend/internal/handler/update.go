@@ -34,7 +34,7 @@ func (h *UpdateHandler) currentVersion() string {
 	var v string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'version'`).Scan(&v)
 	if v == "" {
-		return "1.4.3"
+		return "1.4.4"
 	}
 	return v
 }
@@ -103,7 +103,7 @@ func (h *UpdateHandler) UploadUpdate(c *gin.Context) {
 	}
 
 	// 保存上传文件到 staging
-	stagingRoot := filepath.Join(h.Cfg.AppDir, ".update")
+	stagingRoot := h.updateStagingDir()
 	os.MkdirAll(stagingRoot, 0o755)
 	dlPath := filepath.Join(stagingRoot, "upload.tar.gz")
 
@@ -254,7 +254,7 @@ func (h *UpdateHandler) UpdateFromServer(c *gin.Context) {
 		return
 	}
 
-	stagingRoot := filepath.Join(h.Cfg.AppDir, ".update")
+	stagingRoot := h.updateStagingDir()
 	os.MkdirAll(stagingRoot, 0o755)
 	dlPath := filepath.Join(stagingRoot, "upload.tar.gz")
 
@@ -345,7 +345,7 @@ func (h *UpdateHandler) deployUpdate(name, dlPath string, onStage func(stage str
 		return false, "更新包版本 v" + newVer + " 与当前版本相同", nil
 	}
 
-	stagingRoot := filepath.Join(h.Cfg.AppDir, ".update")
+	stagingRoot := h.updateStagingDir()
 
 	// 解压到临时目录，校验内容
 	tmpDir := filepath.Join(stagingRoot, "staging")
@@ -786,4 +786,27 @@ func PruneUpdateArtifacts(appDir string, keep int) {
 	stagingRoot := filepath.Join(appDir, ".update")
 	pruneOldBackups(stagingRoot, keep)
 	cleanStaleUpdatePackages(stagingRoot)
+}
+
+// updateStagingDir 返回可写的更新暂存目录：优先 AppDir/.update，不可写则退回 DataDir/.update
+// （fnOS 应用包 / 容器里 AppDir 默认 /data/runtime 往往不存在或不可写 → 之前 open ... no such file 报错）
+func (h *UpdateHandler) updateStagingDir() string {
+	cands := []string{}
+	if h.Cfg.AppDir != "" {
+		cands = append(cands, filepath.Join(h.Cfg.AppDir, ".update"))
+	}
+	if h.Cfg.DataDir != "" {
+		cands = append(cands, filepath.Join(h.Cfg.DataDir, ".update"))
+	}
+	cands = append(cands, filepath.Join(os.TempDir(), "familytree-update"))
+	for _, d := range cands {
+		if err := os.MkdirAll(d, 0o755); err == nil {
+			if f, e := os.CreateTemp(d, ".probe-*"); e == nil {
+				f.Close()
+				os.Remove(f.Name())
+				return d
+			}
+		}
+	}
+	return cands[len(cands)-1]
 }

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"familytree/internal/lunar"
@@ -295,6 +296,14 @@ func (h *SpouseHandler) applyDelete(id int64, changedBy int, changedByName strin
 
 // fillLunarInfo 根据公历日期自动填充农历、干支和年号信息
 func (s *Spouse) fillLunarInfo() {
+	// 去世标记（已故/失考/不详…）：统一存进 death_era、清空日期列；标记优先于旧日期
+	s.DeathGregorian = strings.TrimSpace(s.DeathGregorian)
+	if isDeathMarkText(s.DeathGregorian) {
+		s.DeathEra = s.DeathGregorian
+	}
+	if isDeathMarkText(s.DeathEra) {
+		s.DeathGregorian, s.DeathLunar, s.DeathGanzhi = "", "", ""
+	}
 	// 处理出生日期：有公历日期则重算农历、干支和年号
 	if s.BirthGregorian != "" {
 		if t, err := time.Parse("2006-01-02", s.BirthGregorian); err == nil {

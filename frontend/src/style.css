@@ -67,3 +67,22 @@ html, body {
   }
 }
 
+
+/* 表单标签旁的 ? 填写提示（出生/卒年等）。会员编辑弹窗与配偶弹窗共用 */
+.form-label-tip { display: inline-flex; align-items: center; gap: 4px; }
+.form-q {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid #c3bba9;
+  color: #8a7f6d;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  flex: none;
+}
+.form-q:hover, .form-q:focus { background: #f0ebe0; color: #6b6152; outline: none; }
