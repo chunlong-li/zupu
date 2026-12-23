@@ -164,10 +164,20 @@ func (h *BioHandler) Delete(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// applyDeleteMemberBio 实际执行删除成员生平条目
+// applyDeleteMemberBio 实际执行删除成员生平条目。
+// 删掉最后一条时同步清空 members.biography（遗留列），否则界面会从遗留列回填，出现「删了又回来」。
 func (h *BioHandler) applyDeleteMemberBio(id int64) error {
-	_, err := h.DB.Exec(`DELETE FROM member_bio_entries WHERE id = ?`, id)
-	return err
+	memberID := bioEntryMemberID(h.DB, id)
+	if _, err := h.DB.Exec(`DELETE FROM member_bio_entries WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if memberID > 0 {
+		var left int
+		if err := h.DB.QueryRow(`SELECT COUNT(*) FROM member_bio_entries WHERE member_id = ?`, memberID).Scan(&left); err == nil && left == 0 {
+			_, _ = h.DB.Exec(`UPDATE members SET biography = '' WHERE id = ?`, memberID)
+		}
+	}
+	return nil
 }
 
 // —— 配偶生平条目 ——
@@ -322,8 +332,19 @@ func (h *BioHandler) DeleteSpouse(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// applyDeleteSpouseBio 实际执行删除配偶生平条目
+// applyDeleteSpouseBio 实际执行删除配偶生平条目。
+// 删掉最后一条时同步清空 spouses.biography（遗留列），避免删了又从遗留列回填。
 func (h *BioHandler) applyDeleteSpouseBio(id int64) error {
-	_, err := h.DB.Exec(`DELETE FROM spouse_bio_entries WHERE id = ?`, id)
-	return err
+	var spouseID int64
+	_ = h.DB.QueryRow(`SELECT spouse_id FROM spouse_bio_entries WHERE id = ?`, id).Scan(&spouseID)
+	if _, err := h.DB.Exec(`DELETE FROM spouse_bio_entries WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if spouseID > 0 {
+		var left int
+		if err := h.DB.QueryRow(`SELECT COUNT(*) FROM spouse_bio_entries WHERE spouse_id = ?`, spouseID).Scan(&left); err == nil && left == 0 {
+			_, _ = h.DB.Exec(`UPDATE spouses SET biography = '' WHERE id = ?`, spouseID)
+		}
+	}
+	return nil
 }

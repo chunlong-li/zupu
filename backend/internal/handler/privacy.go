@@ -304,6 +304,9 @@ func applyMemberLevel(m *Member, item string, lvl int) {
 	case "dates":
 		if lvl == 0 {
 			m.BirthCalendar = ""
+			m.BirthHour = ""
+			m.DeathHour = ""
+			m.DeathCalendar = ""
 			m.BirthGregorian = ""
 			m.BirthLunar = ""
 			m.BirthGanzhi = ""

@@ -93,7 +93,9 @@ type chuiZhuNode struct {
 	birth, death, burial                                string
 	birthLunar, birthGanzhi, birthEra                   string
 	deathLunar, deathGanzhi, deathEra                   string
+	birthHour, deathHour, birthCal, deathCal            string // 时辰与显示历（lunar/solar）
 	noHeir, lostContact                                 int
+	lifespan                                            int // 享年（虚岁）；行传生卒后补「寿XX岁」用
 	bioRaw                                              string
 	bio                                                 string
 	rel                                                 string // 長子/次子/…
@@ -113,9 +115,11 @@ type chuiZhuNode struct {
 type chuiZhuSpouse struct {
 	id                                int64
 	surname, givenName, name, typ     string
-	birth, death                      string
+	birth, death, burial              string
 	birthLunar, birthGanzhi, birthEra string
 	deathLunar, deathGanzhi, deathEra string
+	birthHour, deathHour, birthCal    string
+	deathCal                          string
 	bio                               string
 }
 
@@ -143,7 +147,8 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		COALESCE(record_type,''), COALESCE(clan_type,''), COALESCE(birth_gregorian,''), COALESCE(death_gregorian,''), COALESCE(burial_place,''),
 		COALESCE(birth_lunar,''), COALESCE(birth_ganzhi,''), COALESCE(birth_era,''),
 		COALESCE(death_lunar,''), COALESCE(death_ganzhi,''), COALESCE(death_era,''),
-		COALESCE(no_heir,0), COALESCE(lost_contact,0), COALESCE(biography,'')
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(birth_calendar,'lunar'), COALESCE(death_calendar,'lunar'),
+		COALESCE(no_heir,0), COALESCE(lost_contact,0), COALESCE(lifespan,0), COALESCE(biography,'')
 		FROM members`
 	if bcond != "" {
 		mq += " WHERE " + bcond
@@ -162,7 +167,8 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		n := &chuiZhuNode{}
 		if err := rows.Scan(&n.id, &n.generation, &n.surname, &n.givenName, &n.name, &n.zi, &n.hao, &n.rank, &n.gender, &n.fatherID, &n.recordType, &n.clanType, &n.birth, &n.death, &n.burial,
 			&n.birthLunar, &n.birthGanzhi, &n.birthEra, &n.deathLunar, &n.deathGanzhi, &n.deathEra,
-			&n.noHeir, &n.lostContact, &n.bioRaw); err != nil {
+			&n.birthHour, &n.deathHour, &n.birthCal, &n.deathCal,
+			&n.noHeir, &n.lostContact, &n.lifespan, &n.bioRaw); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -174,7 +180,8 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 	spq := `SELECT id, member_id, COALESCE(surname,''), COALESCE(given_name,''), COALESCE(name,''), COALESCE(type,''),
 		COALESCE(birth_gregorian,''), COALESCE(death_gregorian,''),
 		COALESCE(birth_lunar,''), COALESCE(birth_ganzhi,''), COALESCE(birth_era,''),
-		COALESCE(death_lunar,''), COALESCE(death_ganzhi,''), COALESCE(death_era,'')
+		COALESCE(death_lunar,''), COALESCE(death_ganzhi,''), COALESCE(death_era,''), COALESCE(burial_place,''),
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(birth_calendar,'lunar'), COALESCE(death_calendar,'lunar')
 		FROM spouses`
 	if bcond != "" {
 		spq += " WHERE member_id IN (SELECT id FROM members WHERE " + bcond + ")"
@@ -190,7 +197,8 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		var mid int64
 		s := chuiZhuSpouse{}
 		if err := spRows.Scan(&s.id, &mid, &s.surname, &s.givenName, &s.name, &s.typ, &s.birth, &s.death,
-			&s.birthLunar, &s.birthGanzhi, &s.birthEra, &s.deathLunar, &s.deathGanzhi, &s.deathEra); err != nil {
+			&s.birthLunar, &s.birthGanzhi, &s.birthEra, &s.deathLunar, &s.deathGanzhi, &s.deathEra, &s.burial,
+			&s.birthHour, &s.deathHour, &s.birthCal, &s.deathCal); err != nil {
 			continue
 		}
 		if n, ok := byID[mid]; ok {
@@ -654,9 +662,12 @@ func chuiZhuToMember(n *chuiZhuNode) ChuiZhuMember {
 			Name:         chuiZhuSpouseName(s),
 			PersonalName: chuiZhuSpousePersonalName(s),
 			Rel:          spouseRelLabel(s.typ),
-			BirthDeath: formatBirthDeathCN(s.birth, s.birthLunar, s.birthGanzhi, s.birthEra,
-				s.death, s.deathLunar, s.deathGanzhi, s.deathEra),
-			Bio: s.bio,
+			BirthDeath: spouseBirthDeath(
+				birthDeathWithAge(formatBirthDeathCN(s.birth, s.birthLunar, s.birthGanzhi, s.birthEra, s.birthHour, s.birthCal,
+					s.death, s.deathLunar, s.deathGanzhi, s.deathEra, s.deathHour, s.deathCal),
+					lifespanFromYears(s.birth, s.death), s.bio),
+				s.burial),
+			Bio: stripBurialClause(s.bio, s.burial),
 		})
 	}
 	return ChuiZhuMember{
@@ -669,8 +680,9 @@ func chuiZhuToMember(n *chuiZhuNode) ChuiZhuMember {
 		UID:       n.uid,
 		OutCopy:   n.outCopy,
 		Zihao:     formatZihao(n.zi, n.hao),
-		BirthDeath: formatBirthDeathCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra,
-			n.death, n.deathLunar, n.deathGanzhi, n.deathEra),
+		BirthDeath: birthDeathWithAge(formatBirthDeathCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal,
+			n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal),
+			memberLifespanYears(n.lifespan, n.birth, n.death), n.bio),
 		BirthDeathShort: formatBirthDeathShort(n.birth, n.birthEra, n.death, n.deathEra),
 		Spouse:          formatSpouseOld(n.spouses),
 		Burial:          formatBurial(n.burial),
@@ -687,8 +699,8 @@ func chuiZhuToMember(n *chuiZhuNode) ChuiZhuMember {
 		BirthKnown:      n.birth != "",
 		DeathKnown:      n.death != "",
 		BurialKnown:     n.burial != "",
-		BirthStr:        birthOnlyCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra),
-		DeathStr:        deathOnlyCN(n.death, n.deathLunar, n.deathGanzhi, n.deathEra),
+		BirthStr:        birthOnlyCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour),
+		DeathStr:        deathOnlyCN(n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour),
 	}
 }
 
@@ -843,46 +855,103 @@ func yearOf(s string) string {
 
 // 生卒（農曆、中文數字）：生雍正十年壬子十月廿四日。卒嘉慶十八年癸酉七月十三日
 // 生（已格式化）：如「生雍正十年壬子十月廿四日」「生一九五〇年」；未詳返回 ""
-func birthOnlyCN(gBirth, lBirth, zBirth, eBirth string) string {
+func birthOnlyCN(gBirth, lBirth, zBirth, eBirth, hour string) string {
 	if s := lunarPart(eBirth, lBirth, zBirth); s != "" {
-		return "生" + s
+		return "生" + s + hourCN(hour)
 	}
 	if y := yearOf(gBirth); y != "" {
-		return "生" + cnDigits(y)
+		return "生" + cnDigits(y) + hourCN(hour)
 	}
 	return ""
 }
 
 // 殊（已格式化）：如「殊民國十年」；未詳/去世标记返回 ""
-func deathOnlyCN(gDeath, lDeath, zDeath, eDeath string) string {
+func deathOnlyCN(gDeath, lDeath, zDeath, eDeath, hour string) string {
 	if deathUnknown(gDeath, eDeath) {
 		return ""
 	}
 	if s := lunarPart(eDeath, lDeath, zDeath); s != "" {
-		return "殊" + s
+		return "殊" + s + hourCN(hour)
 	}
 	if y := yearOf(gDeath); y != "" {
-		return "殊" + cnDigits(y)
+		return "殊" + cnDigits(y) + hourCN(hour)
 	}
 	return ""
 }
 
-func formatBirthDeathCN(gBirth, lBirth, zBirth, eBirth, gDeath, lDeath, zDeath, eDeath string) string {
+func formatBirthDeathCN(gBirth, lBirth, zBirth, eBirth, bHour, bCal, gDeath, lDeath, zDeath, eDeath, dHour, dCal string) string {
 	parts := []string{}
-	if s := lunarPart(eBirth, lBirth, zBirth); s != "" {
+	if s := lifePartCN(gBirth, lBirth, zBirth, eBirth, bHour, bCal); s != "" {
 		parts = append(parts, "生"+s)
-	} else if y := yearOf(gBirth); y != "" {
-		parts = append(parts, "生"+cnDigits(y))
 	}
 	if deathUnknown(gDeath, eDeath) {
 		// 已故但卒年不详（含「失考」）：谱书按老谱口径写「卒失考」
 		parts = append(parts, "卒失考")
-	} else if s := lunarPart(eDeath, lDeath, zDeath); s != "" {
+	} else if s := lifePartCN(gDeath, lDeath, zDeath, eDeath, dHour, dCal); s != "" {
 		parts = append(parts, "卒"+s)
-	} else if y := yearOf(gDeath); y != "" {
-		parts = append(parts, "卒"+cnDigits(y))
 	}
 	return strings.Join(parts, "。")
+}
+
+// lifePartCN 单侧（生/卒）正文：按该人的「显示历」取农历行文或公历，末尾接时辰。
+// cal=solar 且存有公历日期 → 「公元1981年11月14日午时」；否则沿用年号＋干支＋农历月日（旧谱口径）。
+func lifePartCN(g, lunar, ganzhi, era, hour, cal string) string {
+	if strings.TrimSpace(cal) == "solar" {
+		if s := solarPartCN(g); s != "" {
+			return s + hourCN(hour)
+		}
+	}
+	if s := lunarPart(era, lunar, ganzhi); s != "" {
+		return s + hourCN(hour)
+	}
+	if y := yearOf(g); y != "" {
+		return cnDigits(y) + hourCN(hour)
+	}
+	return ""
+}
+
+// solarPartCN 公历串转谱面文字：1981-11-14 → 公元1981年11月14日；仅年份 → 公元1981年。
+// 非日期（如「已逝」等殁年标记）一律返回空，交给农历/年份兜底，不硬贴「公元」。
+func solarPartCN(g string) string {
+	g = strings.TrimSpace(g)
+	if g == "" {
+		return ""
+	}
+	isDigits := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		for _, r := range s {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	if len(g) == 4 && isDigits(g) {
+		return "公元" + g + "年"
+	}
+	segs := strings.Split(strings.ReplaceAll(g, "/", "-"), "-")
+	if len(segs) >= 3 && len(segs[0]) == 4 && isDigits(segs[0]) && isDigits(segs[1]) && isDigits(segs[2]) {
+		mm, _ := strconv.Atoi(segs[1])
+		dd, _ := strconv.Atoi(segs[2])
+		if mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31 {
+			return fmt.Sprintf("公元%s年%d月%d日", segs[0], mm, dd)
+		}
+	}
+	return ""
+}
+
+// hourCN 时辰后缀：午 → 午时（已带「时」不重复加）
+func hourCN(hour string) string {
+	h := strings.TrimSpace(hour)
+	if h == "" {
+		return ""
+	}
+	if strings.HasSuffix(h, "时") || strings.HasSuffix(h, "時") {
+		return h
+	}
+	return h + "时"
 }
 
 // 農曆日期串：年號 + 年 + 干支年 + 月日（如 雍正十年壬子十月廿四日）
@@ -1008,6 +1077,55 @@ func formatBurial(burial string) string {
 	return "葬" + burial
 }
 
+// spouseBirthDeath 配偶格正文：生卒（含寿数）在前，葬地紧随其后——与男性行传顺序一致。
+// 没有任何生卒文字时只写葬地。
+func spouseBirthDeath(birthDeath, burial string) string {
+	b := strings.TrimSpace(burial)
+	if b == "" {
+		return birthDeath
+	}
+	if birthDeath == "" {
+		return "葬" + b
+	}
+	return birthDeath + "。" + "葬" + b
+}
+
+// stripBurialClause 把生平正文里与「葬地」字段重复的那一段「葬×××」删掉（忽略空格比对），
+// 使葬地只出现在行传固定的葬地位，不再在生平里重复一遍。
+func stripBurialClause(bio, burial string) string {
+	if bio == "" || strings.TrimSpace(burial) == "" {
+		return bio
+	}
+	rs := []rune(bio)
+	var nb strings.Builder
+	npos := make([]int, 0, len(rs))
+	for i, r := range rs {
+		if r == ' ' || r == '\u3000' {
+			continue
+		}
+		nb.WriteRune(r)
+		npos = append(npos, i)
+	}
+	norm := nb.String()
+	key := "葬" + strings.Join(strings.Fields(strings.TrimSpace(burial)), "")
+	nr, kr := []rune(norm), []rune(key)
+	at := -1
+	for i := 0; i+len(kr) <= len(nr); i++ {
+		if string(nr[i:i+len(kr)]) == key {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return bio
+	}
+	startRune := npos[at]
+	endRune := npos[at+len(kr)-1]
+	out := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(string(rs[:startRune])), "。；;，,") +
+		strings.TrimSpace(string(rs[endRune+1:])))
+	return out
+}
+
 func formatAdoptChildren(n int) string {
 	if n <= 0 {
 		return ""
@@ -1115,4 +1233,122 @@ func adoptionText(n *chuiZhuNode, ads []Adoption) string {
 		parts = append(parts, r+"养子")
 	}
 	return strings.Join(parts, "，")
+}
+
+// ===== 行傳：已故者生卒後補「寿XX岁」 =====
+
+// birthDeathWithAge 行傳生卒（已格式化）後補「寿XX岁」：
+// 只对「已故」（生卒串里有卒）且寿数可推得的人补；小传本身已经写了寿数
+// （寿六十三岁 / 卒年五十九岁 / 享年九十八岁）就不重复，避免同一格出现两个寿数。
+func birthDeathWithAge(birthDeath string, lifespan int, bio string) string {
+	if birthDeath == "" || lifespan <= 0 || !strings.Contains(birthDeath, "卒") {
+		return birthDeath
+	}
+	if hasLifespanInText(bio) {
+		return birthDeath
+	}
+	return birthDeath + "。寿" + cnLifespan(lifespan) + "岁"
+}
+
+// memberLifespanYears 享年：优先用库里的 lifespan（保存时按虚岁算好），
+// 没有就按生卒年推（虚岁＝卒年−生年+1）。
+func memberLifespanYears(lifespan int, birth, death string) int {
+	if lifespan > 0 {
+		return lifespan
+	}
+	return lifespanFromYears(birth, death)
+}
+
+// lifespanFromYears 由公历年推虚岁；生年或卒年缺一个就返回 0（不猜）。
+func lifespanFromYears(birth, death string) int {
+	by, ok1 := extractYear(birth)
+	dy, ok2 := extractYear(death)
+	if !ok1 || !ok2 || dy < by {
+		return 0
+	}
+	return dy - by + 1
+}
+
+// hasLifespanInText 小传里是否已经写了寿数：找「岁/歲」，往前跳过空格收数字，
+// 数字前是 寿/壽/享/年/有/余 就算写过。
+func hasLifespanInText(s string) bool {
+	if s == "" {
+		return false
+	}
+	rs := []rune(s)
+	for i, r := range rs {
+		if r != '岁' && r != '歲' {
+			continue
+		}
+		j := i - 1
+		nums := 0
+		for j >= 0 {
+			c := rs[j]
+			if c == ' ' || c == '\u3000' {
+				j--
+				continue
+			}
+			if isCNNumeral(c) {
+				nums++
+				j--
+				continue
+			}
+			break
+		}
+		if nums == 0 || j < 0 {
+			continue
+		}
+		switch rs[j] {
+		case '寿', '壽', '享', '年', '有', '余', '餘':
+			return true
+		}
+	}
+	return false
+}
+
+func isCNNumeral(r rune) bool {
+	switch r {
+	case '〇', '零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '廿', '卅':
+		return true
+	}
+	return r >= '0' && r <= '9'
+}
+
+// cnLifespan 寿数转中文：九十八 / 一百零二 / 七十七
+func cnLifespan(n int) string {
+	d := []string{"〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"}
+	switch {
+	case n <= 0:
+		return ""
+	case n < 10:
+		return d[n]
+	case n < 20:
+		if n == 10 {
+			return "十"
+		}
+		return "十" + d[n-10]
+	case n < 100:
+		s := d[n/10] + "十"
+		if n%10 != 0 {
+			s += d[n%10]
+		}
+		return s
+	}
+	h := n / 100
+	if h > 9 {
+		return strconv.Itoa(n)
+	}
+	s := d[h] + "百"
+	rem := n % 100
+	if rem == 0 {
+		return s
+	}
+	if rem < 10 {
+		return s + "零" + d[rem]
+	}
+	if rem < 20 {
+		// 一百一十 / 一百一十五（口语省作「一百一」，谱书不省）
+		return s + "一" + cnLifespan(rem)
+	}
+	return s + cnLifespan(rem)
 }

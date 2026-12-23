@@ -99,6 +99,27 @@ func GenerateWithAccounts(db *sql.DB, withAccounts bool) (string, error) {
 		members = append(members, m)
 	}
 
+	// 传记正文以「生平条目」为准：members.biography 是遗留单列，条目增删后可能与它不一致
+	if bioRows, berr := db.Query(`SELECT member_id, COALESCE(content,'') FROM member_bio_entries
+		WHERE TRIM(COALESCE(content,'')) <> '' ORDER BY member_id, sort_order, id`); berr == nil {
+		bioMap := map[int64][]string{}
+		for bioRows.Next() {
+			var mid int64
+			var content string
+			if bioRows.Scan(&mid, &content) == nil {
+				if s := strings.TrimSpace(content); s != "" {
+					bioMap[mid] = append(bioMap[mid], s)
+				}
+			}
+		}
+		bioRows.Close()
+		for i := range members {
+			if parts := bioMap[members[i].id]; len(parts) > 0 {
+				members[i].bio = strings.Join(parts, "\n")
+			}
+		}
+	}
+
 	memberByID := map[int64]Row{}
 	for _, m := range members {
 		memberByID[m.id] = m

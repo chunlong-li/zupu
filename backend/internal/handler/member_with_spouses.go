@@ -19,7 +19,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 	mq := `SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side
 		FROM members`
 	if bcond != "" {
 		mq += " WHERE " + bcond
@@ -37,7 +37,9 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 	allSpouses := map[int64][]Spouse{}
 	if spRows, spErr := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
-		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,'')
+		death_gregorian, death_lunar, death_ganzhi, death_era,
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'),
+		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,'')
 		FROM spouses ORDER BY member_id,
 		CASE type WHEN '正配' THEN 1 WHEN '继配' THEN 2 WHEN '侧室' THEN 3 ELSE 4 END, id`); spErr == nil {
 		for spRows.Next() {
@@ -45,6 +47,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 			if spRows.Scan(&s.ID, &s.MemberID, &s.Surname, &s.GivenName, &s.Name, &s.Type, &s.Family,
 				&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra,
 				&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
+				&s.BirthHour, &s.DeathHour, &s.DeathCalendar,
 				&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito) == nil {
 				allSpouses[s.MemberID] = append(allSpouses[s.MemberID], s)
 			}
@@ -58,7 +61,8 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		if err := rows.Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID, &m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao,
 			&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
 			&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
-			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
+			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra,
+			&m.BirthHour, &m.DeathHour, &m.DeathCalendar, &m.Lifespan,
 			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -70,6 +74,9 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		}
 		members = append(members, MemberWithSpouseList{Member: m, Spouses: spouses})
 	}
+
+	// 传记正文以「生平条目」为准，覆盖遗留的 biography 列（谱树卡片读的是这个字段）
+	overlayBioForList(h.DB, members)
 
 	// 过继/收养关系（树图要按「承嗣父」双向挂载，并标出继/入继）
 	adoptByMember := map[int64][]Adoption{}

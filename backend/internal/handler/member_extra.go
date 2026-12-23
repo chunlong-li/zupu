@@ -98,12 +98,13 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 	var m Member
 	err := h.DB.QueryRow(`SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
-		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
+		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, birth_hour,
+		death_gregorian, death_lunar, death_ganzhi, death_era, death_hour, death_calendar,
 		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side
 		FROM members WHERE id = ?`, id).Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID, &m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao,
 		&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
-		&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
-		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
+		&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra, &m.BirthHour,
+		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.DeathHour, &m.DeathCalendar, &m.Lifespan,
 		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide)
 	if err == sql.ErrNoRows {
 		c.JSON(http.StatusNotFound, gin.H{"error": "成员不存在"})
@@ -147,8 +148,8 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 
 	// 查询配偶
 	spouseRows, _ := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
-		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
-		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,'')
+		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, birth_hour,
+		death_gregorian, death_lunar, death_ganzhi, death_era, death_hour, death_calendar, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,'')
 		FROM spouses WHERE member_id = ? ORDER BY
 		CASE type WHEN '正配' THEN 1 WHEN '继配' THEN 2 WHEN '侧室' THEN 3 ELSE 4 END, id`, id)
 	defer spouseRows.Close()
@@ -157,11 +158,14 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 	for spouseRows.Next() {
 		var s Spouse
 		spouseRows.Scan(&s.ID, &s.MemberID, &s.Surname, &s.GivenName, &s.Name, &s.Type, &s.Family,
-			&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra,
-			&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
+			&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra, &s.BirthHour,
+			&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra, &s.DeathHour, &s.DeathCalendar,
 			&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito)
 		spouses = append(spouses, s)
 	}
+
+	// 传记正文以「生平条目」为准（spouses.biography 为遗留列）
+	overlaySpouseBio(h.DB, spouses)
 
 	// 解密 + 按角色脱敏配偶敏感字段
 	decryptSpousesInPlace(spouses, h.EncKey)

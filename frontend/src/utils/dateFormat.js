@@ -56,20 +56,44 @@ function isDeathEmpty(p) {
   return isEmpty(p.death_gregorian) && isEmpty(p.death_lunar) && isEmpty(p.death_era) && isEmpty(p.death_ganzhi)
 }
 
+// 时辰后缀：午 → 午时（已带「时」不重复）
+function hourSuffix(hour) {
+  const h = (hour || '').trim()
+  if (!h) return ''
+  return /[时時]$/.test(h) ? h : `${h}时`
+}
+
+// 公历串转谱面文字：1981-11-14 → 公元1981年11月14日；仅年份 → 公元1981年。
+// 非日期（「已逝」等殁年标记）返回空，交给农历/年份兜底。
+function solarText(g) {
+  const d = (g || '').trim()
+  if (!d) return ''
+  if (/^\d{4}$/.test(d)) return `公元${d}年`
+  const m = d.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/)
+  if (m) return `公元${m[1]}年${parseInt(m[2], 10)}月${parseInt(m[3], 10)}日`
+  return ''
+}
+
 function formatBirthDate(p) {
+  const hour = hourSuffix(p.birth_hour)
+  // 显示口径＝公历：有公历日期就写公元…（农历字段仍在库里，只是不显示）
+  if (p.birth_calendar === 'solar') {
+    const s = solarText(p.birth_gregorian)
+    if (s) return `生於${s}${hour}`
+  }
   if (!isEmpty(p.birth_era)) {
     const md = lunarMonthDay(p.birth_lunar)
-    return md ? `生於${p.birth_era.trim()}年${md}` : `生於${p.birth_era.trim()}`
+    return md ? `生於${p.birth_era.trim()}年${md}${hour}` : `生於${p.birth_era.trim()}${hour}`
   }
   if (!isEmpty(p.birth_lunar)) {
-    return `生於${p.birth_lunar.trim()}`
+    return `生於${p.birth_lunar.trim()}${hour}`
   }
   if (!isEmpty(p.birth_gregorian)) {
     const d = p.birth_gregorian.trim()
     if (/^\d{4}$/.test(d)) {
-      return `生於${d}年`
+      return `生於${d}年${hour}`
     }
-    return `生於${d}`
+    return `生於${d}${hour}`
   }
   return ''
 }
@@ -85,21 +109,92 @@ function formatDeathDate(p) {
   // 去世标记优先（death_era 或 death_gregorian 里的「已故」「失考」等）
   if (isDeathMark(p.death_era)) return deathMarkLabel(p.death_era)
   if (isDeathMark(p.death_gregorian)) return deathMarkLabel(p.death_gregorian)
+  const hour = hourSuffix(p.death_hour)
+  if (p.death_calendar === 'solar') {
+    const s = solarText(p.death_gregorian)
+    if (s) return `卒於${s}${hour}`
+  }
   if (!isEmpty(p.death_era)) {
     const md = lunarMonthDay(p.death_lunar)
-    return md ? `卒於${p.death_era.trim()}年${md}` : `卒於${p.death_era.trim()}`
+    return md ? `卒於${p.death_era.trim()}年${md}${hour}` : `卒於${p.death_era.trim()}${hour}`
   }
   if (!isEmpty(p.death_lunar)) {
-    return `卒於${p.death_lunar.trim()}`
+    return `卒於${p.death_lunar.trim()}${hour}`
   }
   if (!isEmpty(p.death_gregorian)) {
     const d = p.death_gregorian.trim()
     if (/^\d{4}$/.test(d)) {
-      return `卒於${d}年`
+      return `卒於${d}年${hour}`
     }
-    return `卒於${d}`
+    return `卒於${d}${hour}`
   }
   return ''
+}
+
+
+// 中文数字（年份用）→ 数字
+const CN_DIGIT = { '〇': 0, '零': 0, '○': 0, '一': 1, '壹': 1, '二': 2, '贰': 2, '三': 3, '叁': 3, '四': 4, '肆': 4, '五': 5, '伍': 5, '六': 6, '陆': 6, '七': 7, '柒': 7, '八': 8, '捌': 8, '九': 9, '玖': 9 }
+
+function cnYearToNum(txt) {
+  const t = (txt || '').trim()
+  if (/^\d{4}$/.test(t)) return parseInt(t, 10)
+  if (!t) return 0
+  if (t.length !== 4) return 0
+  let n = ''
+  for (const ch of t) {
+    if (CN_DIGIT[ch] === undefined) return 0
+    n += String(CN_DIGIT[ch])
+  }
+  return parseInt(n, 10)
+}
+
+const CN_MONTH = { '正': 1, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10, '冬': 11, '腊': 12, '臘': 12 }
+
+function cnMonthToNum(txt) {
+  let t = (txt || '').trim()
+  if (!t) return 0
+  t = t.replace(/^闰/, '').replace(/^閏/, '')
+  if (/^\d{1,2}$/.test(t)) return parseInt(t, 10)
+  if (t === '十一') return 11
+  if (t === '十二') return 12
+  return CN_MONTH[t] || 0
+}
+
+function cnDayToNum(txt) {
+  const t = (txt || '').trim()
+  if (!t) return 0
+  if (/^\d{1,2}$/.test(t)) return parseInt(t, 10)
+  if (t === '初十') return 10
+  if (t === '二十') return 20
+  if (t === '三十') return 30
+  if (t[0] === '初') return CN_DIGIT[t[1]] || 0
+  if (t[0] === '廿') return 20 + (CN_DIGIT[t[1]] || 0)
+  if (t[0] === '十') return 10 + (CN_DIGIT[t[1]] || 0)
+  if (t[0] === '二' && t[1] === '十') return t[2] ? 20 + (CN_DIGIT[t[2]] || 0) : 20
+  const n = CN_DIGIT[t[0]]
+  return n === undefined ? 0 : n
+}
+
+/**
+ * 农历文字 → 日期输入框值（YYYY-MM-DD / YYYY）。
+ * 支持「一九八〇年腊月初八」「一三三一年二月十九」「1993年7月28日」等；
+ * 年代记年（宣德三年、共和三十三年）无法还原公历，返回空，交给调用方兜底。
+ */
+export function lunarTextToInput(txt) {
+  const t = (txt || '').trim()
+  if (!t) return ''
+  const m = t.match(/^([^年]+)年(.*)$/)
+  if (!m) return ''
+  const y = cnYearToNum(m[1])
+  if (!y) return ''
+  const rest = (m[2] || '').trim()
+  if (!rest) return String(y)
+  const md = rest.match(/^(闰?[正一二三四五六七八九十冬腊臘\d]{1,2})月(.+)$/)
+  if (!md) return String(y)
+  const mo = cnMonthToNum(md[1])
+  const dd = cnDayToNum(md[2].replace(/日$/, ''))
+  if (!mo || !dd) return String(y)
+  return `${y}-${String(mo).padStart(2, '0')}-${String(dd).padStart(2, '0')}`
 }
 
 /**

@@ -21,7 +21,10 @@ type Spouse struct {
 	Name           string `json:"name"`
 	Type           string `json:"type"` // 正配/继配/侧室
 	Family         string `json:"family"`
-	BirthCalendar  string `json:"birth_calendar"` // "solar" or "lunar"
+	BirthCalendar  string `json:"birth_calendar"` // "solar" or "lunar"：录入/显示口径
+	BirthHour      string `json:"birth_hour"`     // 时辰：子/丑/…/亥（空=不详）
+	DeathHour      string `json:"death_hour"`
+	DeathCalendar  string `json:"death_calendar"`
 	BirthGregorian string `json:"birth_gregorian"`
 	BirthLunar     string `json:"birth_lunar"`
 	BirthGanzhi    string `json:"birth_ganzhi"`
@@ -63,6 +66,7 @@ func scanSpouses(rows *sql.Rows, encKey, role string) ([]Spouse, error) {
 		if err := rows.Scan(&s.ID, &s.MemberID, &s.Surname, &s.GivenName, &s.Name, &s.Type, &s.Family,
 			&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra,
 			&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
+			&s.BirthHour, &s.DeathHour, &s.DeathCalendar,
 			&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait,
 			&s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
 			&s.Zi, &s.Hao, &s.NativePlace, &s.CurrentPlace, &s.BurialPlace); err != nil {
@@ -82,7 +86,8 @@ func (h *SpouseHandler) ListByMember(c *gin.Context) {
 	memberID, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	rows, err := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
-		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,'')
+		death_gregorian, death_lunar, death_ganzhi, death_era,
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,'')
 		FROM spouses WHERE member_id = ? ORDER BY
 		CASE type WHEN '正配' THEN 1 WHEN '继配' THEN 2 WHEN '侧室' THEN 3 ELSE 4 END, id`, memberID)
 	if err != nil {
@@ -102,7 +107,8 @@ func (h *SpouseHandler) ListByMember(c *gin.Context) {
 func (h *SpouseHandler) GetAll(c *gin.Context) {
 	rows, err := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
-		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,'')
+		death_gregorian, death_lunar, death_ganzhi, death_era,
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,'')
 		FROM spouses ORDER BY id`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -122,12 +128,14 @@ func (h *SpouseHandler) Get(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	row := h.DB.QueryRow(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
-		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,'')
+		death_gregorian, death_lunar, death_ganzhi, death_era,
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,'')
 		FROM spouses WHERE id = ?`, id)
 	var s Spouse
 	if err := row.Scan(&s.ID, &s.MemberID, &s.Surname, &s.GivenName, &s.Name, &s.Type, &s.Family,
 		&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra,
 		&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
+		&s.BirthHour, &s.DeathHour, &s.DeathCalendar,
 		&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
 		&s.Zi, &s.Hao, &s.NativePlace, &s.CurrentPlace, &s.BurialPlace); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "未找到该配偶"})
@@ -178,12 +186,14 @@ func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName stri
 	}
 	res, err := h.DB.Exec(`INSERT INTO spouses (member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
-		death_gregorian, death_lunar, death_ganzhi, death_era, occupation, education, biography, remark, portrait, phone, dna_haploid, dna_diploid, dna_mito,
+		death_gregorian, death_lunar, death_ganzhi, death_era, birth_hour, death_hour, death_calendar,
+		occupation, education, biography, remark, portrait, phone, dna_haploid, dna_diploid, dna_mito,
 		zi, hao, native_place, current_place, burial_place)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.MemberID, s.Surname, s.GivenName, s.Name, s.Type, s.Family,
 		s.BirthCalendar, s.BirthGregorian, s.BirthLunar, s.BirthGanzhi, s.BirthEra,
-		s.DeathGregorian, s.DeathLunar, s.DeathGanzhi, s.DeathEra, s.Occupation, s.Education, s.Biography, s.Remark, s.Portrait, s.Phone, s.DNAHaploid, s.DNADiploid, s.DNAMito,
+		s.DeathGregorian, s.DeathLunar, s.DeathGanzhi, s.DeathEra,
+		s.BirthHour, s.DeathHour, s.DeathCalendar, s.Occupation, s.Education, s.Biography, s.Remark, s.Portrait, s.Phone, s.DNAHaploid, s.DNADiploid, s.DNAMito,
 		s.Zi, s.Hao, s.NativePlace, s.CurrentPlace, s.BurialPlace)
 	if err != nil {
 		return nil, err
@@ -248,12 +258,15 @@ func (h *SpouseHandler) applyUpdate(id int64, s *Spouse, changedBy int, changedB
 	}
 	_, err := h.DB.Exec(`UPDATE spouses SET surname=?, given_name=?, name=?, type=?, family=?,
 		birth_calendar=?, birth_gregorian=?, birth_lunar=?, birth_ganzhi=?, birth_era=?,
-		death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?, occupation=?, education=?, biography=?, remark=?, portrait=?, phone=?, dna_haploid=?, dna_diploid=?, dna_mito=?,
+		death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,
+		birth_hour=?, death_hour=?, death_calendar=?,
+		occupation=?, education=?, biography=?, remark=?, portrait=?, phone=?, dna_haploid=?, dna_diploid=?, dna_mito=?,
 		zi=?, hao=?, native_place=?, current_place=?, burial_place=?
 		WHERE id=?`,
 		s.Surname, s.GivenName, s.Name, s.Type, s.Family,
 		s.BirthCalendar, s.BirthGregorian, s.BirthLunar, s.BirthGanzhi, s.BirthEra,
-		s.DeathGregorian, s.DeathLunar, s.DeathGanzhi, s.DeathEra, s.Occupation, s.Education, s.Biography, s.Remark, s.Portrait, s.Phone, s.DNAHaploid, s.DNADiploid, s.DNAMito,
+		s.DeathGregorian, s.DeathLunar, s.DeathGanzhi, s.DeathEra,
+		s.BirthHour, s.DeathHour, s.DeathCalendar, s.Occupation, s.Education, s.Biography, s.Remark, s.Portrait, s.Phone, s.DNAHaploid, s.DNADiploid, s.DNAMito,
 		s.Zi, s.Hao, s.NativePlace, s.CurrentPlace, s.BurialPlace, id)
 	if err != nil {
 		return err
