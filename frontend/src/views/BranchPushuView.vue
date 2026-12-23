@@ -274,6 +274,7 @@ import { dateDisplayMode } from '../utils/dateDisplay'
 import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { lineageParentId } from '../utils/lineage'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import { branchCtx } from '../utils/branchContext'
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
@@ -950,8 +951,9 @@ const people = computed(() => {
   })
 
   list.forEach(m => {
-    if (m.father_id && idMap[m.father_id]) {
-      const fa = idMap[m.father_id]
+    const pid = lineageParentId(m) // 无生父时取生母（女性成员生女儿）
+    if (pid && idMap[pid]) {
+      const fa = idMap[pid]
       if (m.gender === 2) fa.daughters.push(idMap[m.id])
       else fa.sons.push(idMap[m.id])
     }
@@ -969,9 +971,9 @@ const people = computed(() => {
   }
   Object.values(idMap).forEach(n => { sortSib(n.sons); sortSib(n.daughters) })
 
-  // 找根：father_id 不在成员表中的，视为始祖/断代根
+  // 找根：挂树上辈不在成员表中的，视为始祖/断代根
   const roots = list
-    .filter(m => !(m.father_id && idMap[m.father_id]))
+    .filter(m => !(lineageParentId(m) && idMap[lineageParentId(m)]))
     .map(m => idMap[m.id])
   roots.sort((a, b) => a.generation - b.generation || a.id - b.id)
 
@@ -1011,7 +1013,8 @@ const people = computed(() => {
         gen: node.generation,
         // 條首小字「某公第幾子」：行第按同父同胞（同性别）排序位置取（长先幼后）
         rel: (() => {
-          const dad = node.father_id ? idMap[node.father_id] : null
+          const pid = lineageParentId(node)
+          const dad = pid ? idMap[pid] : null
           if (!dad) return '支祖'
           const nm = dad.given_name || dad.name || ''
           const sib = node.gender === 2 ? dad.daughters : dad.sons

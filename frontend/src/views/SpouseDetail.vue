@@ -131,7 +131,13 @@
           <el-col :span="12"><el-form-item label="姓"><div class="hz-inline"><el-input v-model="editForm.surname" placeholder="配偶姓氏" /><el-button size="small" text type="primary" @click="openHanzi('surname')">生僻字</el-button></div></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="名"><div class="hz-inline"><el-input v-model="editForm.given_name" placeholder="配偶名" /><el-button size="small" text type="primary" @click="openHanzi('given_name')">生僻字</el-button></div></el-form-item></el-col>
         </el-row>
-        <el-form-item label="类型"><el-select v-model="editForm.type"><el-option label="正配" value="正配" /><el-option label="继配" value="继配" /><el-option label="侧室" value="侧室" /></el-select></el-form-item>
+        <el-form-item label="类型"><el-select v-model="editForm.type"><el-option :label="zhengpeiOptionLabel" value="正配" /><el-option label="继配" value="继配" /><el-option label="侧室" value="侧室" /></el-select></el-form-item>
+        <el-form-item label="婚次">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <el-input v-model="editForm.sort_order" placeholder="留空 = 保持原婚次" style="width:150px" inputmode="numeric" />
+            <span style="color:#909399;font-size:12px">第 N 任（{{ editForm.type || '该名分' }}可填第 {{ editOrderRange.min }}~{{ editOrderRange.max }} 任，≤{{ spouseOrderMax }}）；名分优先：正配永远在最前，继配/侧室不能越过正配，要排第一请先把名分改为正配；留空 = 保持原婚次；与已有婚次冲突时同类其余自动顺延</span>
+          </div>
+        </el-form-item>
         <el-form-item label="婚姻状态">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-select v-model="editForm.marital_status" style="width:170px"
@@ -349,7 +355,7 @@ import api from '../api'
 import { canEdit, canUseAI, canRollback, canViewDNA } from '../utils/auth'
 import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import { genderText } from '../utils/gender'
-import { MARITAL_OPTIONS, spouseStatusLabel, spouseStatusAuto, spouseOrderNo } from '../utils/spouseStatus'
+import { MARITAL_OPTIONS, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, parseSpouseSortOrder, spouseOrderRange } from '../utils/spouseStatus'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
 
@@ -401,6 +407,15 @@ const isPhoto = (a) => !isVideo(a) && !isAudio(a)
 const memberName = ref('')
 const editVisible = ref(false)
 const editForm = reactive({})
+// 该成员全部配偶（编辑弹窗里校验婚次：正配区块 / 继配区块 / 侧室区块；后端重排保证 1..N 无重复）
+const spouseList = ref([])
+const spouseOrderMax = computed(() => Math.max(spouseList.value.length, Number(spouse.sort_order) || 0, 1))
+const editOrderRange = computed(() => spouseOrderRange(spouseList.value, editForm.type, spouseId))
+// 除本人外还有正配 → 在「正配」选项上提示（只提示，不改任何已有数据）
+const zhengpeiOptionLabel = computed(() => {
+  const other = spouseList.value.some(x => x && x.type === '正配' && Number(x.id) !== Number(spouseId))
+  return other ? '正配（已有正配，通常应选继配）' : '正配'
+})
 
 // 生僻字查字面板
 const hanziVisible = ref(false)
@@ -456,6 +471,11 @@ async function load() {
       const { data: m } = await api.get(`/members/${data.member_id}`)
       memberName.value = m.name || (m.surname || '') + (m.given_name || '')
     } catch (e) { memberName.value = `ID:${data.member_id}` }
+    // 加载该成员的全部配偶（编辑婚次时按名分区块校验：正配→继配→侧室）
+    try {
+      const { data: sps } = await api.get(`/members/${data.member_id}/spouses`)
+      spouseList.value = Array.isArray(sps) ? sps : []
+    } catch (e) { spouseList.value = [] }
     // 加载子女
     try {
       const { data: ch } = await api.get(`/members/${data.member_id}/children`)
@@ -562,7 +582,7 @@ function openEdit() {
   copy.birth_hour = copy.birth_hour || ''
   copy.death_hour = copy.death_hour || ''
   copy.marital_status = copy.marital_status || ''
-  copy.sort_order = copy.sort_order || 0
+  copy.sort_order = copy.sort_order > 0 ? String(copy.sort_order) : ''
   // 去世标记（已故/失考/不详…）回显到卒年框，保存时再转回 death_era，避免“留空=在世”误判
   if (isDeathMark(copy.death_era) && !copy.death_gregorian) copy.death_gregorian = String(copy.death_era).trim()
   const lunarB = copy.birth_calendar === 'lunar' ? lunarTextToInput(copy.birth_lunar) : ''
@@ -576,10 +596,21 @@ function openEdit() {
 }
 
 async function saveSpouse() {
+  // 婚次：正整数 1~N；留空 = 保持原婚次（后端按目标名次重排，冲突时同类其余顺延）；
+  // 名分优先：第 1 任只能正配，继配/侧室不能越过正配（要排第一请先把名分改为正配）
+  const keepOrder = Number(spouse.sort_order) === Number(editForm.sort_order) && spouse.type === editForm.type
+  const order = parseSpouseSortOrder(editForm.sort_order, spouseOrderMax.value, {
+    list: spouseList.value, type: editForm.type, excludeId: spouseId, keep: keepOrder
+  })
+  if (!order.ok) {
+    ElMessage.warning(order.message)
+    return
+  }
   await spouseConvertDate()        // 出生换算
   await spouseDeathConvertDate()   // 卒年换算
   const payload = { ...editForm }
   payload.name = (payload.surname || '') + (payload.given_name || '')
+  payload.sort_order = order.value
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era
   normalizeDeathFields(payload)
   // 日期由换算函数写入；日历口径入库，决定详情页/行傳显示农历还是公历

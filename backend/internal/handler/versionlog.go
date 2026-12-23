@@ -276,6 +276,17 @@ func (h *VersionLogHandler) Rollback(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "快照解析失败：" + err.Error()})
 			return
 		}
+		// 世代防御：回滚到「世代=0」的坏快照（例如 2026-12-23 李渊被清零的那一版）不得把世代再清掉。
+		// 内纪 <1 / 外纪 <0 → 保留当前库里的合法世代；当前也不合法 → 报错。
+		if !generationValid(m.RecordType, m.Generation) {
+			var curGen int
+			if err := h.DB.QueryRow(`SELECT COALESCE(generation,0) FROM members WHERE id = ?`, entityID).Scan(&curGen); err == nil && generationValid(m.RecordType, curGen) {
+				m.Generation = curGen
+			} else {
+				c.JSON(http.StatusBadRequest, gin.H{"error": generationErr(m.RecordType).Error()})
+				return
+			}
+		}
 		_, err := h.DB.Exec(`UPDATE members SET generation=?, branch=?, branch_id=?, surname=?, given_name=?, name=?, zi=?, hao=?, generation_word=?,
 			rank=?, gender=?, father_id=?, mother_id=?, mother_spouse_id=?, clan_type=?, record_type=?, foster_father_id=?,
 			birth_calendar=?, birth_gregorian=?, birth_lunar=?, birth_ganzhi=?, birth_era=?, death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,

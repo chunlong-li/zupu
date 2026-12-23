@@ -146,6 +146,7 @@ import AccountPwDialog from '../components/AccountPwDialog.vue'
 import { genderText } from '../utils/gender'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
 import { branchCtx, branchParams, setCurrent, loadBranches, buildFlatOptions } from '../utils/branchContext'
+import { normalizeMemberGeneration } from '../utils/memberGeneration'
 
 const router = useRouter()
 const members = ref([])
@@ -339,7 +340,11 @@ function onFatherChange(fid) {
     }
   })
   if (father) {
-    editForm.generation = father.generation + 1
+    // 世代防御：父世代缺失/NaN 时绝不产出 NaN（NaN→JSON null→后端 0，会把成员写成 0 世）
+    const fg = Number(father.generation)
+    if (Number.isFinite(fg) && (editForm.record_type === '外纪' || fg > 0)) {
+      editForm.generation = Math.max(editForm.record_type === '外纪' ? 0 : 1, Math.trunc(fg) + 1)
+    }
   }
 }
 
@@ -352,7 +357,12 @@ function onSonChange(sid) {
   }
   const son = members.value.find(m => m.id === sid)
   if (son) {
-    editForm.generation = son.generation - 1
+    const sg = Number(son.generation)
+    if (Number.isFinite(sg)) {
+      editForm.generation = editForm.record_type === '外纪'
+        ? Math.max(0, Math.trunc(sg) - 1)
+        : Math.max(1, Math.trunc(sg) - 1)
+    }
   }
 }
 
@@ -588,6 +598,10 @@ async function saveMember() {
   if (!payload.branch_id) payload.branch = ''
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era
   normalizeDeathFields(payload)
+  // 世代防御（提交前）：内纪必须 ≥1 的整数；NaN/''/0 → 编辑保留原值 / 新增拦住并提示
+  const genCheck = normalizeMemberGeneration(payload, { old: (members.value || []).find(x => Number(x.id) === Number(editForm.id)) || null })
+  if (genCheck.blocked) { ElMessage.warning(genCheck.message); return }
+  if (genCheck.message) ElMessage.warning(genCheck.message)
   delete payload.birth_date
 
   // 新增成员：保存前校验（编辑不校验）

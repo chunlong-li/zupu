@@ -85,10 +85,71 @@ export function spouseOrderNo(s, fallbackIndex = 0) {
   return n > 0 ? n : fallbackIndex + 1
 }
 
-// 配偶列表按婚次排序（无婚次的排最后，再按名分/id 兜底，与后端 spouseOrderClause 同口径）
-const TYPE_ORDER = { 正配: 1, 继配: 2, 繼配: 2, 侧室: 3, 側室: 3, 妾: 4 }
+// 名分优先级（与后端 spouseTypeRank / spouseOrderColumns 同口径）：
+// 正配（原配）永远排最前，其次继配、侧室，其它名分垫底。
+// 婚次只在同一名分类别里争顺序；想排到第 1 任必须先把名分改为「正配」。
+export const SPOUSE_TYPE_ORDER = { 正配: 1, 原配: 1, 继配: 2, 繼配: 2, 侧室: 3, 側室: 3, 妾: 4 }
+export function spouseTypeRank(type) {
+  return SPOUSE_TYPE_ORDER[String(type == null ? '' : type).trim()] || 4
+}
+
+// 某名分在当前成员配偶列表里可占的婚次区间 [min, max]（1 起；排除自己）。
+// 与后端 spouseOrderRange 同口径：正配区块 → 继配区块 → 侧室区块。
+export function spouseOrderRange(list = [], type = '', excludeId = 0) {
+  const r = spouseTypeRank(type)
+  const others = (list || []).filter(s => !excludeId || Number(s && s.id) !== Number(excludeId))
+  let lt = 0
+  let le = 0
+  for (const s of others) {
+    const tr = spouseTypeRank(s && s.type)
+    if (tr < r) lt++
+    if (tr <= r) le++
+  }
+  return { min: lt + 1, max: le + 1 }
+}
+
+// 婚次输入校验（表单里是字符串；留空 = 0 表示未指定）。
+// max：允许的最大名次（新增=现有配偶数+1，编辑=现有配偶数；<=0 不校验上限）。
+// opts.list/type/excludeId：额外按名分区块校验（继配/侧室不能排第 1 任、不能越过正配）。
+// opts.keep：名分与婚次都没变（保持原值）时不按区块拦截，兼容老数据里唯一的继配原本排第 1。
+// 返回 { ok, value, message }；value=0 表示留空（新增自动排最后 / 编辑保持原值）。
+export function parseSpouseSortOrder(raw, max = 0, opts = {}) {
+  const s = String(raw == null ? '' : raw).trim()
+  if (!s) return { ok: true, value: 0, message: '' }
+  if (!/^[1-9]\d*$/.test(s)) {
+    return { ok: false, value: 0, message: '婚次只能是正整数（1~N）；留空 = 自动排最后' }
+  }
+  const n = Number(s)
+  if (!Number.isSafeInteger(n) || n < 1) {
+    return { ok: false, value: 0, message: '婚次只能是正整数（1~N）' }
+  }
+  if (max > 0 && n > max) {
+    return { ok: false, value: 0, message: `婚次必须在 1~${max} 之间` }
+  }
+  if (opts && opts.keep) return { ok: true, value: n, message: '' }
+  const { list = null, type = '', excludeId = 0 } = opts || {}
+  if (list && list.length) {
+    const r = spouseOrderRange(list, type, excludeId)
+    if (n === 1 && spouseTypeRank(type) !== 1) {
+      return { ok: false, value: 0, message: '第 1 任只能由正配担任；要排到第 1 任，请先把名分改为正配' }
+    }
+    if (n < r.min || n > r.max) {
+      if (spouseTypeRank(type) !== 1 && n < r.min) {
+        return { ok: false, value: 0, message: `继配/侧室不能排在正配之前；该名分可填第 ${r.min}~${r.max} 任，要排到第一请先把名分改为正配` }
+      }
+      return { ok: false, value: 0, message: `该名分只能排在第 ${r.min}~${r.max} 任（名分顺序：正配→继配→侧室，正配永远在最前）` }
+    }
+  }
+  return { ok: true, value: n, message: '' }
+}
+
+// 配偶列表排序：先按名分类别（正配→继配→侧室→其它），再按婚次（无婚次排最后），再按 id。
+// 与后端 spouseOrderColumns 同口径：正配永远排在继配/侧室之前。
 export function sortSpousesByOrder(list = []) {
   return [...list].sort((a, b) => {
+    const ta = spouseTypeRank(a && a.type)
+    const tb = spouseTypeRank(b && b.type)
+    if (ta !== tb) return ta - tb
     const oa = Number(a && a.sort_order) || 0
     const ob = Number(b && b.sort_order) || 0
     if (oa !== ob) {
@@ -96,7 +157,6 @@ export function sortSpousesByOrder(list = []) {
       if (!ob) return -1
       return oa - ob
     }
-    return (TYPE_ORDER[a && a.type] || 9) - (TYPE_ORDER[b && b.type] || 9) ||
-      (Number(a && a.id) || 0) - (Number(b && b.id) || 0)
+    return (Number(a && a.id) || 0) - (Number(b && b.id) || 0)
   })
 }

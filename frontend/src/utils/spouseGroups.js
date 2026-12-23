@@ -21,6 +21,7 @@
  */
 
 import { isJiantiao } from './adoptInfo'
+import { SPOUSE_TYPE_ORDER, spouseTypeRank } from './spouseStatus'
 
 /* =====================================================================
  * 兼祧子女「按归属分两房」（2026-12-22 属主定）
@@ -76,18 +77,22 @@ function lineRank(line) {
 }
 
 // 配偶类型排序：正配 → 继配 → 侧室 → 其它（与后端 ORDER BY 一致）
-export const SPOUSE_TYPE_ORDER = { 正配: 1, 继配: 2, 繼配: 2, 侧室: 3, 側室: 3, 妾: 4 }
+export { SPOUSE_TYPE_ORDER }
 
 export function sortSpousesByType(list = []) {
   return [...list].sort((a, b) =>
-    (SPOUSE_TYPE_ORDER[a && a.type] || 9) - (SPOUSE_TYPE_ORDER[b && b.type] || 9) ||
+    spouseTypeRank(a && a.type) - spouseTypeRank(b && b.type) ||
     (Number(a && a.id) || 0) - (Number(b && b.id) || 0))
 }
 
-// 婚次排序（第 1 任、第 2 任…）：优先 sort_order；没有婚次的排最后，再按名分/id 兜底。
-// 与后端 spouseOrderClause 同口径；老库 sort_order 由迁移按既有显示顺序回填，故老数据顺序不变。
+// 配偶排序（第 1 任、第 2 任…）：先按名分类别（正配→继配→侧室→其它），
+// 再按婚次 sort_order（没有婚次的排最后），最后按 id。
+// 与后端 spouseOrderColumns 同口径：正配永远排在继配/侧室之前，继配/侧室不能上移到第 1 任。
 export function sortSpousesByOrder(list = []) {
   return [...list].sort((a, b) => {
+    const ta = spouseTypeRank(a && a.type)
+    const tb = spouseTypeRank(b && b.type)
+    if (ta !== tb) return ta - tb
     const oa = Number(a && a.sort_order) || 0
     const ob = Number(b && b.sort_order) || 0
     if (oa !== ob) {
@@ -95,8 +100,7 @@ export function sortSpousesByOrder(list = []) {
       if (!ob) return -1
       return oa - ob
     }
-    return (SPOUSE_TYPE_ORDER[a && a.type] || 9) - (SPOUSE_TYPE_ORDER[b && b.type] || 9) ||
-      (Number(a && a.id) || 0) - (Number(b && b.id) || 0)
+    return (Number(a && a.id) || 0) - (Number(b && b.id) || 0)
   })
 }
 
@@ -238,6 +242,42 @@ export function inkBottom(top, count, lineHeight, start = 12) {
   return top + start + Math.max(0, (Number(count) || 1) - 1) * lineHeight + 4
 }
 
+/**
+ * 一组横线段（或端口竖线：x1=x2）实际横跨到的竖排文字列的最低墨迹下沿。
+ *
+ * 多配偶分层时，各类竖排文字（姓名/类型/婚姻状态括注）下沿不一：
+ * 只避让横线真正经过的文字列，不能把「横线并不经过、但比基准横杠还低」的列也算进来
+ * （典型：正配的「正配（卒）」比基准横杠低，继配横线却在其右侧，不经过这一列）。
+ * 返回 -Infinity 表示没有横跨任何文字列。
+ */
+export function crossedTextBottom(textCols = [], spans = [], halfW = 10) {
+  let bottom = -Infinity
+  for (const t of textCols || []) {
+    if (!t || !Number.isFinite(t.x) || !Number.isFinite(t.bottom)) continue
+    for (const s of spans || []) {
+      if (!s) continue
+      const a = Number.isFinite(s.x1) ? s.x1 : s.x
+      const b = Number.isFinite(s.x2) ? s.x2 : s.x
+      if (!Number.isFinite(a) || !Number.isFinite(b)) continue
+      if (t.x >= Math.min(a, b) - halfW && t.x <= Math.max(a, b) + halfW) {
+        bottom = Math.max(bottom, t.bottom)
+        break
+      }
+    }
+  }
+  return bottom
+}
+
+/**
+ * 给额外层留够 planExtraLayers 需要的纵向空间时，基准横杠至少应到的 y。
+ * planExtraLayers 把 (baseY - topY) 分成 count + 1 段，要求每段 >= minGap。
+ */
+export function baseBarMinYForExtras(topY, count, minGap = 4) {
+  const n = Math.max(0, Number(count) || 0)
+  if (!n || !Number.isFinite(topY)) return -Infinity
+  return topY + (n + 1) * minGap
+}
+
 /* =====================================================================
  * 正配 / 继配 母子连线分层（2026-12-21 属主定）
  *
@@ -261,18 +301,36 @@ export function isPrimarySpouse(sp) {
 
 /**
  * 把按母亲分组的组拆成：
- *   base   —— 父亲直连组（si<0）与正配组（多组并存时合并成一条老父线）
- *   extras —— 继配/侧室等，需要在 base 线更高处各画一条独立横线
+ *   base   —— 父亲直连组（si<0）与**第一任**正配组（si===0，或没有直连组时的第一个正配组）
+ *             走老父线（父线 / 父+正配合并成一条基准横杠）
+ *   extras —— 其余所有组（继配、侧室、兼祧嗣父线，以及**第二位及以后的正配**），
+ *             都在 base 线更高处各画一条独立横线
+ *
+ * 注：库里允许存在多位正配（「正配锁定第一」只保证正配排在继配前，不会把第二位移除）。
+ * 旧实现把**所有** 正配组都并进 base，导致正配1/正配2 的子女共用一条横线、看起来「没分开」；
+ * 这里只让第一任正配走老父线，后面的正配与继配/侧室一样单独分层。
+ * 有父亲直连组时，第二任及以后的正配组即使名分是「正配」也不并进 base（否则老数据关推断时仍会并线）。
  */
 export function splitMotherGroups(groups = []) {
   const base = []
   const extras = []
+  let primaryTaken = false
+  // 是否存在「父亲直连组」（子女未填生母，且未开启推断）。
+  // 有直连组时，只有第一任配偶组（si===0）才与直连组合并成老父线；
+  // 否则「直连组 + 第二位正配组」会被错并成一条线（关掉无母归正配时仍看起来没分开）。
+  const hasDirect = (groups || []).some(g => g && g.si < 0 && g.line !== LINE_FOSTER)
   for (const g of groups || []) {
     if (!g) continue
     // 嗣父线始终单独连线（不并进父亲/正配的老画法横杠）
-    if (g.line === LINE_FOSTER) extras.push(g)
-    else if (g.si < 0 || isPrimarySpouse(spouseOfGroup(g))) base.push(g)
-    else extras.push(g)
+    if (g.line === LINE_FOSTER) { extras.push(g); continue }
+    if (g.si < 0) { base.push(g); continue }
+    const canBeBase = isPrimarySpouse(spouseOfGroup(g)) && !primaryTaken && (g.si === 0 || !hasDirect)
+    if (canBeBase) {
+      primaryTaken = true
+      base.push(g)
+      continue
+    }
+    extras.push(g)
   }
   return { base, extras }
 }

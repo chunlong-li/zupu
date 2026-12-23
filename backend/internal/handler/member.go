@@ -3,6 +3,7 @@ package handler
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,64 +19,66 @@ import (
 
 // Member 成员结构体（对应 members 表）
 type Member struct {
-	ID               int64      `json:"id"`
-	Zodiac           string     `json:"zodiac"` // 生肖（按生年换算）
-	Generation       int        `json:"generation"`
-	Branch           string     `json:"branch"`
-	BranchID         int64      `json:"branch_id"`
-	Surname          string     `json:"surname"`
-	GivenName        string     `json:"given_name"`
-	Name             string     `json:"name"`
-	Zi               string     `json:"zi"`
-	Hao              string     `json:"hao"`
-	GenerationWord   string     `json:"generation_word"`
-	Rank             string     `json:"rank"`
-	Gender           int        `json:"gender"`
-	FatherID         int64      `json:"father_id"`
-	MotherID         int64      `json:"mother_id"`
-	MotherSpouseID   int64      `json:"mother_spouse_id"`
-	MotherSpouseName string     `json:"mother_spouse_name"`
-	ClanType         string     `json:"clan_type"`
-	RecordType       string     `json:"record_type"`
-	FosterFatherID   int64      `json:"foster_father_id"`           // 兼容旧逻辑：= 第一个「嗣父」的成员 id（图谱「出」标记/谱书仍读它）
-	BirthFatherText  string     `json:"birth_father_text"`          // 入继：生父在谱外时的文本（如「城东王氏 王某某」）
-	Adoptions        []Adoption `json:"adoptions"`                  // 过继/收养关系（嗣父/养父，可多个；兼祧＝多个嗣父）
-	AdoptFatherID    int64      `json:"adopt_father_id"`            // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
-	AdoptKind        string     `json:"adopt_kind"`                 // 承嗣关系：「嗣父」/「养父」
-	SonID            int64      `json:"son_id"`                     // 外纪：选儿子联动，非DB字段
-	AccountPassword  string     `json:"account_password,omitempty"` // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
-	BirthCalendar    string     `json:"birth_calendar"`             // "solar" or "lunar"：录入/显示口径
-	BirthGregorian   string     `json:"birth_gregorian"`
-	BirthLunar       string     `json:"birth_lunar"`
-	BirthGanzhi      string     `json:"birth_ganzhi"`
-	BirthEra         string     `json:"birth_era"`
-	BirthHour        string     `json:"birth_hour"` // 时辰：子/丑/…/亥（空=不详）
-	DeathHour        string     `json:"death_hour"`
-	DeathCalendar    string     `json:"death_calendar"` // "solar" or "lunar"
-	DeathGregorian   string     `json:"death_gregorian"`
-	DeathLunar       string     `json:"death_lunar"`
-	DeathGanzhi      string     `json:"death_ganzhi"`
-	DeathEra         string     `json:"death_era"`
-	Lifespan         int        `json:"lifespan"`
-	NativePlace      string     `json:"native_place"`
-	CurrentPlace     string     `json:"current_place"`
-	Title            string     `json:"title"`
-	Occupation       string     `json:"occupation"`
-	Education        string     `json:"education"`
-	Biography        string     `json:"biography"`     // 展示用生平：有 member_bio_entries 时为条目聚合文本，否则为 members.biography 原值
-	BiographyRaw     string     `json:"biography_raw"` // members.biography 库中原值（仅接口返回；编辑成员其他字段时原样回写，避免聚合文本覆盖旧字段）
-	BurialPlace      string     `json:"burial_place"`
-	Portrait         string     `json:"portrait"`
-	MarriedOut       string     `json:"married_out"`
-	FormerName       string     `json:"former_name"`
-	Phone            string     `json:"phone"`
-	DNAHaploid       string     `json:"dna_haploid"`
-	DNADiploid       string     `json:"dna_diploid"`
-	DNAMito          string     `json:"dna_mito"`
-	HasBio           bool       `json:"has_bio"`      // 是否有名人传记（世系图右上角金色卷轴标记）
-	NoHeir           int        `json:"no_heir"`      // 无嗣（1=无嗣，禁止新增子女，图谱标注「无嗣」）
-	LostContact      int        `json:"lost_contact"` // 迁居外地失联（1=存殁未详，不进生日/祭日，图谱标注「存殁未详，子女未详」）
-	LineageSide      string     `json:"lineage_side"` // 兼祧子女归属：生父 / 嗣父（空=老数据不分线，单线显示）
+	ID                int64      `json:"id"`
+	Zodiac            string     `json:"zodiac"` // 生肖（按生年换算）
+	Generation        int        `json:"generation"`
+	Branch            string     `json:"branch"`
+	BranchID          int64      `json:"branch_id"`
+	Surname           string     `json:"surname"`
+	GivenName         string     `json:"given_name"`
+	Name              string     `json:"name"`
+	Zi                string     `json:"zi"`
+	Hao               string     `json:"hao"`
+	GenerationWord    string     `json:"generation_word"`
+	Rank              string     `json:"rank"`
+	Gender            int        `json:"gender"`
+	FatherID          int64      `json:"father_id"`
+	MotherID          int64      `json:"mother_id"`
+	MotherSpouseID    int64      `json:"mother_spouse_id"`
+	MotherSpouseName  string     `json:"mother_spouse_name"`
+	ClanType          string     `json:"clan_type"`
+	RecordType        string     `json:"record_type"`
+	FosterFatherID    int64      `json:"foster_father_id"`           // 兼容旧逻辑：= 第一个「嗣父」的成员 id（图谱「出」标记/谱书仍读它）
+	BirthFatherText   string     `json:"birth_father_text"`          // 入继：生父在谱外时的文本（如「城东王氏 王某某」）
+	Adoptions         []Adoption `json:"adoptions"`                  // 过继/收养关系（嗣父/养父，可多个；兼祧＝多个嗣父）
+	AdoptFatherID     int64      `json:"adopt_father_id"`            // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
+	AdoptKind         string     `json:"adopt_kind"`                 // 承嗣关系：「嗣父」/「养父」
+	SonID             int64      `json:"son_id"`                     // 外纪：选儿子联动，非DB字段
+	AccountPassword   string     `json:"account_password,omitempty"` // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
+	BirthCalendar     string     `json:"birth_calendar"`             // "solar" or "lunar"：录入/显示口径
+	BirthGregorian    string     `json:"birth_gregorian"`
+	BirthLunar        string     `json:"birth_lunar"`
+	BirthGanzhi       string     `json:"birth_ganzhi"`
+	BirthEra          string     `json:"birth_era"`
+	BirthHour         string     `json:"birth_hour"` // 时辰：子/丑/…/亥（空=不详）
+	DeathHour         string     `json:"death_hour"`
+	DeathCalendar     string     `json:"death_calendar"` // "solar" or "lunar"
+	DeathGregorian    string     `json:"death_gregorian"`
+	DeathLunar        string     `json:"death_lunar"`
+	DeathGanzhi       string     `json:"death_ganzhi"`
+	DeathEra          string     `json:"death_era"`
+	Lifespan          int        `json:"lifespan"`
+	NativePlace       string     `json:"native_place"`
+	CurrentPlace      string     `json:"current_place"`
+	Title             string     `json:"title"`
+	Occupation        string     `json:"occupation"`
+	Education         string     `json:"education"`
+	Biography         string     `json:"biography"`     // 展示用生平：有 member_bio_entries 时为条目聚合文本，否则为 members.biography 原值
+	BiographyRaw      string     `json:"biography_raw"` // members.biography 库中原值（仅接口返回；编辑成员其他字段时原样回写，避免聚合文本覆盖旧字段）
+	BurialPlace       string     `json:"burial_place"`
+	Portrait          string     `json:"portrait"`
+	MarriedOut        string     `json:"married_out"`
+	FormerName        string     `json:"former_name"`
+	Phone             string     `json:"phone"`
+	DNAHaploid        string     `json:"dna_haploid"`
+	DNADiploid        string     `json:"dna_diploid"`
+	DNAMito           string     `json:"dna_mito"`
+	HasBio            bool       `json:"has_bio"`                        // 是否有名人传记（世系图右上角金色卷轴标记）
+	NoHeir            int        `json:"no_heir"`                        // 无嗣（1=无嗣，禁止新增子女，图谱标注「无嗣」）
+	LostContact       int        `json:"lost_contact"`                   // 迁居外地失联（1=存殁未详，不进生日/祭日，图谱标注「存殁未详，子女未详」）
+	LineageSide       string     `json:"lineage_side"`                   // 兼祧子女归属：生父 / 嗣父（空=老数据不分线，单线显示）
+	ParentRefFixed    bool       `json:"parent_ref_fixed,omitempty"`     // 只读：原 father_id 指向女性，响应已按生母纠正（保存后写回）
+	FatherRefIsFemale bool       `json:"father_ref_is_female,omitempty"` // 只读：father_id 仍指向女性（有母记录时不自动迁移）
 }
 
 // MemberHandler 成员处理器
@@ -157,6 +160,8 @@ func (h *MemberHandler) List(c *gin.Context) {
 		}
 	}
 
+	// 父母字段规范化（只改响应，不改库）：father_id 指向女性的历史数据按生母返回
+	applyParentRefFixList(h.DB, members)
 	// 解密敏感字段（出库后解密，再脱敏）
 	DecryptMembers(members, h.EncKey)
 	attachMemberFlags(h.DB, members)
@@ -191,6 +196,8 @@ func (h *MemberHandler) Get(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	// 父母字段规范化（只改响应，不改库）
+	applyParentRefFixOne(h.DB, &m)
 
 	// 生平统一：有 member_bio_entries 用聚合文本，没有则保留 members.biography 原值
 	m.BiographyRaw = m.Biography
@@ -222,11 +229,62 @@ func (h *MemberHandler) Get(c *gin.Context) {
 	c.JSON(http.StatusOK, m)
 }
 
+// ===== 世代防御（2026-12-24）=====
+// 背景：老前端的 `props.members || [].find(...)` 运算符优先级 bug 让选生父时
+// generation 变成 NaN，JSON 序列化成 null，Go 反序列化进 int 就是 0 ——
+// 一次误保存把成员世代清零（李渊 id=1，证据：测试库 entity_versions v43/v44）。
+// 口径：内纪世代必须 ≥ 1；外纪世代从 0 起编（外纪 1 世 = 0，李渊博 id=137 就是 0），允许 0。
+// 处理：更新时请求里的世代非法（0/负数/漏传）→ 保留库中原值；库中原值也不合法 → 报错要求显式填对；
+// 新增时内纪世代非法 → 400「世代必须 ≥ 1」。
+func isWaijiRecord(recordType string) bool { return strings.TrimSpace(recordType) == "外纪" }
+
+// generationValid 世代是否合法（外纪 ≥0；内纪及其它 ≥1）
+func generationValid(recordType string, gen int) bool {
+	if isWaijiRecord(recordType) {
+		return gen >= 0
+	}
+	return gen >= 1
+}
+
+// generationErr 不合法世代的提示
+func generationErr(recordType string) error {
+	if isWaijiRecord(recordType) {
+		return errors.New("世代不能为负数")
+	}
+	return errors.New("世代必须 ≥ 1")
+}
+
+// checkUpdateGeneration 更新前规整世代：非法请求值保留库中原值，原值也不合法才报错。
+// m.RecordType 为空（精简/部分更新）时沿用库里的记录类型。
+func checkUpdateGeneration(m *Member, old *Member) error {
+	oldType, oldGen := "", 0
+	if old != nil {
+		oldType, oldGen = old.RecordType, old.Generation
+	}
+	rt := m.RecordType
+	if strings.TrimSpace(rt) == "" {
+		rt = oldType
+	}
+	if generationValid(rt, m.Generation) {
+		return nil
+	}
+	if old != nil && generationValid(rt, oldGen) {
+		m.Generation = oldGen // 不传/0/null → 保留原值，避免一次误提交把世代清零
+		return nil
+	}
+	return generationErr(rt)
+}
+
 // Create 新增成员
 func (h *MemberHandler) Create(c *gin.Context) {
 	var m Member
 	if err := c.ShouldBindJSON(&m); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	// 世代防御：新增时内纪必须给 ≥1 的世代（外纪允许 0）
+	if !generationValid(m.RecordType, m.Generation) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": generationErr(m.RecordType).Error()})
 		return
 	}
 	// 房支隔离：理事只能新增到自己房支或未分配
@@ -345,6 +403,14 @@ func applyAdoptions(db *sql.DB, memberID int64, m *Member) {
 
 // applyCreate 实际执行新增成员（供直接写入与审核通过合并共用）
 func (h *MemberHandler) applyCreate(m *Member, changedBy int, changedByName string) (*Member, error) {
+	// 世代防御：内纪必须 ≥1（草稿审核也走这里）；外纪负数按 0（与导入同口径）
+	if !generationValid(m.RecordType, m.Generation) {
+		if isWaijiRecord(m.RecordType) {
+			m.Generation = 0
+		} else {
+			return nil, generationErr(m.RecordType)
+		}
+	}
 	// 姓氏为空 → 自动填本族姓（外姓入谱开关开时也一样，留空即本族姓，省事；用户可自己填别的姓）。
 	// 开关只管「是否允许非本族姓」，不改变这条兜底规则。
 	if m.Surname == "" {
@@ -354,11 +420,19 @@ func (h *MemberHandler) applyCreate(m *Member, changedBy int, changedByName stri
 	}
 	// 自动设置全名 = 姓氏 + 名字
 	m.Name = m.Surname + m.GivenName
-	// 自动继承父亲的房支：新增成员未指定房支时，继承其生父的房支归属
-	if m.FatherID > 0 && m.BranchID == 0 && strings.TrimSpace(m.Branch) == "" {
-		var fbid int64
-		if err := h.DB.QueryRow(`SELECT COALESCE(branch_id,0) FROM members WHERE id = ?`, m.FatherID).Scan(&fbid); err == nil && fbid > 0 {
-			m.BranchID = fbid
+	// 父母字段规范化（写库前）：女性成员 id 被误写进 father_id 时移到 mother_id
+	normalizeParentRefOnWrite(h.DB, m)
+	// 自动继承父亲的房支：新增成员未指定房支时，继承其生父（无生父时继承生母）的房支归属
+	if m.BranchID == 0 && strings.TrimSpace(m.Branch) == "" {
+		parentID := m.FatherID
+		if parentID <= 0 {
+			parentID = m.MotherID
+		}
+		if parentID > 0 {
+			var fbid int64
+			if err := h.DB.QueryRow(`SELECT COALESCE(branch_id,0) FROM members WHERE id = ?`, parentID).Scan(&fbid); err == nil && fbid > 0 {
+				m.BranchID = fbid
+			}
 		}
 	}
 	// 同步房支：若 branch_id 给定则回填 branch 名称；否则若 branch 文本能匹配则回填 branch_id
@@ -387,14 +461,18 @@ func (h *MemberHandler) applyCreate(m *Member, changedBy int, changedByName stri
 	}
 	id, _ := res.LastInsertId()
 	m.ID = id
-	// 外纪：选儿子联动，自动回填儿子的生父 + 生母
+	// 外纪：选儿子联动，自动回填儿子的父母字段（女性成员选儿子 → 写 mother_id，不写 father_id）
 	if m.SonID > 0 {
-		h.DB.Exec(`UPDATE members SET father_id=? WHERE id=?`, id, m.SonID)
-		// 同时回填生母：取外纪成员的第一个正配
-		var motherSpouseID sql.NullInt64
-		h.DB.QueryRow(`SELECT id FROM spouses WHERE member_id=? AND type='正配' ORDER BY COALESCE(sort_order,0), id LIMIT 1`, id).Scan(&motherSpouseID)
-		if motherSpouseID.Valid && motherSpouseID.Int64 > 0 {
-			h.DB.Exec(`UPDATE members SET mother_spouse_id=? WHERE id=?`, motherSpouseID.Int64, m.SonID)
+		if m.Gender == 2 {
+			h.DB.Exec(`UPDATE members SET mother_id=? WHERE id=?`, id, m.SonID)
+		} else {
+			h.DB.Exec(`UPDATE members SET father_id=? WHERE id=?`, id, m.SonID)
+			// 同时回填生母：取外纪成员的第一个正配
+			var motherSpouseID sql.NullInt64
+			h.DB.QueryRow(`SELECT id FROM spouses WHERE member_id=? AND type='正配' ORDER BY COALESCE(sort_order,0), id LIMIT 1`, id).Scan(&motherSpouseID)
+			if motherSpouseID.Valid && motherSpouseID.Int64 > 0 {
+				h.DB.Exec(`UPDATE members SET mother_spouse_id=? WHERE id=?`, motherSpouseID.Int64, m.SonID)
+			}
 		}
 	}
 	// 过继/收养关系（嗣父/养父，可多个）
@@ -414,6 +492,15 @@ func (h *MemberHandler) Update(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	var m Member
 	if err := c.ShouldBindJSON(&m); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	// 世代防御（含草稿：先规整再入库/进审核队列）：请求里 0/负数/漏传 → 保留库中原值
+	var oldGenRow *Member
+	if o, err := fetchMemberRow(h.DB, id); err == nil {
+		oldGenRow = o
+	}
+	if err := checkUpdateGeneration(&m, oldGenRow); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -454,12 +541,19 @@ func (h *MemberHandler) applyUpdate(id int64, m *Member, changedBy int, changedB
 	var oldBio string
 	var haveOld bool
 	// 记录修改前快照（若有旧记录）
-	if old, err := fetchMemberRow(h.DB, id); err == nil {
+	old, oldErr := fetchMemberRow(h.DB, id)
+	if oldErr == nil {
 		oldBranchID = old.BranchID
 		oldBio = old.Biography
 		haveOld = true
 		_ = recordVersion(h.DB, "member", id, old, changedBy, changedByName, "修改")
 	}
+	// 世代防御（草稿审核等其它入口也走这里）：请求里世代非法 → 保留库中原值
+	if err := checkUpdateGeneration(m, old); err != nil {
+		return err
+	}
+	// 父母字段规范化（写库前）：女性成员 id 被误写进 father_id 时移到 mother_id
+	normalizeParentRefOnWrite(h.DB, m)
 	// 兼容旧前端：/members 返回的 biography 是生平条目聚合文本（BiographyRaw 才是库中原值）。
 	// 若客户端把聚合文本原样 PUT 回来，不要用它覆盖 members.biography 原值 —— 保留旧值作回退。
 	if haveOld {
@@ -500,14 +594,18 @@ func (h *MemberHandler) applyUpdate(id int64, m *Member, changedBy int, changedB
 		return err
 	}
 	m.ID = id
-	// 外纪：选儿子联动，自动回填儿子的生父 + 生母
+	// 外纪：选儿子联动，自动回填儿子的父母字段（女性成员选儿子 → 写 mother_id，不写 father_id）
 	if m.SonID > 0 {
-		h.DB.Exec(`UPDATE members SET father_id=? WHERE id=?`, id, m.SonID)
-		// 同时回填生母：取外纪成员的第一个正配
-		var motherSpouseID sql.NullInt64
-		h.DB.QueryRow(`SELECT id FROM spouses WHERE member_id=? AND type='正配' ORDER BY COALESCE(sort_order,0), id LIMIT 1`, id).Scan(&motherSpouseID)
-		if motherSpouseID.Valid && motherSpouseID.Int64 > 0 {
-			h.DB.Exec(`UPDATE members SET mother_spouse_id=? WHERE id=?`, motherSpouseID.Int64, m.SonID)
+		if m.Gender == 2 {
+			h.DB.Exec(`UPDATE members SET mother_id=? WHERE id=?`, id, m.SonID)
+		} else {
+			h.DB.Exec(`UPDATE members SET father_id=? WHERE id=?`, id, m.SonID)
+			// 同时回填生母：取外纪成员的第一个正配
+			var motherSpouseID sql.NullInt64
+			h.DB.QueryRow(`SELECT id FROM spouses WHERE member_id=? AND type='正配' ORDER BY COALESCE(sort_order,0), id LIMIT 1`, id).Scan(&motherSpouseID)
+			if motherSpouseID.Valid && motherSpouseID.Int64 > 0 {
+				h.DB.Exec(`UPDATE members SET mother_spouse_id=? WHERE id=?`, motherSpouseID.Int64, m.SonID)
+			}
 		}
 	}
 	// 过继/收养关系（嗣父/养父，可多个）

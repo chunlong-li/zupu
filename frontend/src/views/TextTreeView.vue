@@ -70,9 +70,10 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
-import { adoptInMark } from '../utils/adoptInfo'
+import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
 import { spouseMaritalMark } from '../utils/spouseStatus'
-import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
+import { lineageParentId } from '../utils/lineage'
+import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { ArrowDown } from '@element-plus/icons-vue'
 
 const members = ref([])
@@ -315,7 +316,7 @@ const layout = computed(() => {
   const ids = new Set(list.map(m => m.id))
   const items = []
   list.forEach(m => {
-    const bioId = m.father_id || 0
+    const bioId = lineageParentId(m) // 无生父时取生母（女性成员生女儿）
     const adoptId = m.adopt_father_id || 0
     if (adoptId > 0 && adoptId !== bioId && ids.has(adoptId)) {
       items.push({ ...m, father_id: adoptId, _bioFather: bioId })
@@ -332,7 +333,7 @@ const layout = computed(() => {
   items.forEach(m => byId.set(m.id, { ...m, children: [] }))
   const roots = []
   byId.forEach(n => {
-    const pid = n.father_id || 0
+    const pid = lineageParentId(n)
     if (pid && byId.has(pid)) byId.get(pid).children.push(n)
     else roots.push(n)
   })
@@ -379,6 +380,9 @@ const layout = computed(() => {
       mark = '出继'
     } else if (n.adopt_father_id) {
       mark = adoptInMark(n, (n._bioFather || 0) > 0)
+    } else if (hasZu(n)) {
+      // 嗣祖：仍跟生父挂树，只标「嗣孙」（隔代，不改世代）
+      mark = zuMark(n)
     } else if (n.no_heir && noKids) {
       mark = '无嗣'
     }
@@ -414,7 +418,7 @@ const layout = computed(() => {
     const pBottom = p.top + p.chars.length * NAME_LH + 6
     const kidNodes = n.children.map(c => pos.get(c.id)).filter(Boolean)
     if (!kidNodes.length) return
-    const barY = Math.min(...kidNodes.map(k => k.top)) - 20
+    let barY = Math.min(...kidNodes.map(k => k.top)) - 20
     const drawDirect = () => {
       lines.push(`M${p.x} ${pBottom} L${p.x} ${barY}`)
       const xs = kidNodes.map(k => k.x)
@@ -473,8 +477,46 @@ const layout = computed(() => {
         xs: g.kids.map(k => k.x)
       }
     })
-    const topY = Math.max(...extraInfos.map(i => i.port.y)) + 2
-    const childBarY = Math.min(barY + 4, Math.min(...kidNodes.map(k => k.top)) - 8)
+    // 竖排文字列：配偶姓名列与类型列（x=列中心）。类型尾巴带婚姻状态括注时会变长，
+    // 只避让额外横线真正经过的文字列（1.4.4 的「（卒/改适）」把高度吃掉后曾导致整条分线回退单线）。
+    const spouseCols = []
+    ;(p.spouses || []).forEach((sp, si) => {
+      const nameBottom = p.top + 14 + Math.max(1, sp && sp.chars ? sp.chars.length : 1) * 16
+      const typeBottom = p.top + 20 + Math.max(1, sp && sp.typeChars ? sp.typeChars.length : 1) * 11
+      spouseCols.push({ x: p.x + 46 + si * 44, bottom: nameBottom })
+      spouseCols.push({ x: p.x + 60 + si * 44, bottom: typeBottom })
+    })
+    const extraSpans = extraInfos.map(info => {
+      const xs = info.xs.length ? info.xs : [info.port.x]
+      return { x1: Math.min(info.port.x, ...xs), x2: Math.max(info.port.x, ...xs) }
+    })
+    const topY = Math.max(...extraInfos.map(i => i.port.y), crossedTextBottom(spouseCols, extraSpans)) + 2
+    const barYDefault = barY
+    const minKidTop = Math.min(...kidNodes.map(k => k.top))
+    const maxBarY = minKidTop - 8
+    let wantBarY = barYDefault
+    // 基准横杠会经过的文字列（实际墨迹下沿）——若会压字，把横杠往下让一点
+    let baseSpan = null
+    if (baseKids.length) {
+      const xs = baseKids.map(k => k.x)
+      baseSpan = { x1: Math.min(p.x, ...xs), x2: Math.max(p.x, ...xs) }
+    }
+    if (baseSpan) {
+      const inkCols = []
+      ;(p.spouses || []).forEach((sp, si) => {
+        const nameBottom = p.top + 14 + Math.max(0, (sp && sp.chars ? sp.chars.length : 1) - 1) * 16 + 4
+        const typeBottom = p.top + 20 + Math.max(0, (sp && sp.typeChars ? sp.typeChars.length : 1) - 1) * 11 + 4
+        inkCols.push({ x: p.x + 46 + si * 44, bottom: nameBottom })
+        inkCols.push({ x: p.x + 60 + si * 44, bottom: typeBottom })
+      })
+      const baseInk = crossedTextBottom(inkCols, [baseSpan])
+      if (Number.isFinite(baseInk)) wantBarY = Math.max(wantBarY, baseInk + 2)
+    }
+    if (extraInfos.length) {
+      wantBarY = Math.max(wantBarY, baseBarMinYForExtras(topY, extraInfos.length, 4))
+    }
+    barY = Math.min(wantBarY, maxBarY)
+    const childBarY = Math.min(barY + 4, minKidTop - 8)
     const layerPlan = extraInfos.length ? planExtraLayers(extraInfos.length, barY, topY) : { ys: [] }
     let plans = null
     if (extraInfos.length) {

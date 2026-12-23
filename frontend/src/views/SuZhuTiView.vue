@@ -1521,7 +1521,7 @@ const TAKE_SAFETY = 2          // 取整/亞像素餘量
 function estMemberWidth(m) {
   // 兜底估算（量測缺失時）：名字 34 + 名字與明細間距 4 + 每個明細列 23 + 諸子塊 30
   const cols = fields(m).length + (m.adopt ? 1 : 0)
-  const hasSons = !!(m.children || m.no_heir || m.lost_contact || m.adopt_children)
+  const hasSons = !!(m.children || m.no_heir || m.lost_contact || m.adopt_children || m.adopt_sun_children)
   return 34 + (cols || hasSons ? 4 : 0) + cols * 23 + (hasSons ? 30 : 0)
 }
 
@@ -1535,6 +1535,8 @@ function detailColsOf(m) {
   fields(m).forEach(v => out.push({ t: 'text', v }))
   if (m.adopt) out.push({ t: 'text', v: m.adopt })
   if (m.adopt_children) out.push({ t: 'sons', label: m.adopt_children, list: m.adopt_son_list || [] })
+  // 嗣祖：承嗣祖辈名下补列「嗣孙N」+ 嗣孙姓名（本人仍挂生父、不改世代）
+  if (m.adopt_sun_children) out.push({ t: 'sons', label: m.adopt_sun_children, list: m.adopt_sun_list || [] })
   if (m.children || m.no_heir || m.lost_contact) {
     const noSons = m.lost_contact || (m.no_heir && !(m.sons && m.sons.length))
     out.push({

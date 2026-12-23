@@ -100,7 +100,9 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 	bioSet := bioFlagSet(h.DB)
 	bioSpouseSet := bioSpouseFlagSet(h.DB)
 	bioTexts := memberBioTextMap(h.DB)
+	parentGenders := memberGenderMap(h.DB) // 父母字段规范化（father_id 指向女性 → 按生母返回）
 	for i := range members {
+		applyParentRefFix(&members[i].Member, parentGenders)
 		// 生平统一：有 member_bio_entries 用聚合文本，没有则保留 members.biography 原值
 		members[i].Member.BiographyRaw = members[i].Member.Biography
 		if text, ok := bioTexts[members[i].ID]; ok && text != "" {

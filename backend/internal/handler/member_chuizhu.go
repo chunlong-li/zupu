@@ -32,34 +32,36 @@ type ChuiZhuSpouse struct {
 
 // ChuiZhuMember 垂珠体单个成员
 type ChuiZhuMember struct {
-	ID              int64           `json:"id"`
-	Name            string          `json:"name"`
-	Rel             string          `json:"rel"` // 關係格：長子/次子/三子…（父僅一子作「子」）
-	Rank            string          `json:"rank"`
-	Zihao           string          `json:"zihao"`
-	BirthDeath      string          `json:"birth_death"`
-	BirthDeathShort string          `json:"birth_death_short"` // 圖上生卒簡式（只到年）
-	Spouse          string          `json:"spouse"`
-	Burial          string          `json:"burial"`
-	Children        string          `json:"children"`     // 生子N
-	Sons            []ChuiZhuSon    `json:"sons"`         // 诸子（名 + id，供图上列名/跳转）
-	Bio             string          `json:"bio"`          // 生平展示文本（行传用；与 /members 的 biography 同口径）
-	Biography       string          `json:"biography"`    // 生平展示文本（与 /members 的 biography 同字段名，供各视图统一读取）
-	Spouses         []ChuiZhuSpouse `json:"spouses"`      // 行传中配偶各占一列
-	Span            int             `json:"span"`         // 横向宽度权重（页内叶子数）
-	NoHeir          int             `json:"no_heir"`      // 无嗣
-	LostContact     int             `json:"lost_contact"` // 迁居外地失联
-	BirthKnown      bool            `json:"birth_known"`
-	DeathKnown      bool            `json:"death_known"`
-	BurialKnown     bool            `json:"burial_known"`
-	BirthStr        string          `json:"birth_str"`      // 已格式化生（如「生雍正十年…」），未詳為空
-	DeathStr        string          `json:"death_str"`      // 已格式化殊（如「殊民國十年」），未詳為空
-	Adopt           string          `json:"adopt"`          // 出繼/入繼/養子 說明（嗣父、養父）
-	AdoptSons       string          `json:"adopt_sons"`     // 本人是嗣父/養父：嗣子某某、養子某某
-	AdoptChildren   string          `json:"adopt_children"` // 承嗣子计数：嗣子N／养子N
-	AdoptSonList    []ChuiZhuSon    `json:"adopt_son_list"` // 承嗣子列表（名 + id）
-	UID             string          `json:"uid"`            // 渲染用唯一键（出繼副本與本人同 id）
-	OutCopy         bool            `json:"out_copy"`       // 生父欄的「出繼」副本：只寫一句出繼說明
+	ID               int64           `json:"id"`
+	Name             string          `json:"name"`
+	Rel              string          `json:"rel"` // 關係格：長子/次子/三子…（父僅一子作「子」）
+	Rank             string          `json:"rank"`
+	Zihao            string          `json:"zihao"`
+	BirthDeath       string          `json:"birth_death"`
+	BirthDeathShort  string          `json:"birth_death_short"` // 圖上生卒簡式（只到年）
+	Spouse           string          `json:"spouse"`
+	Burial           string          `json:"burial"`
+	Children         string          `json:"children"`     // 生子N
+	Sons             []ChuiZhuSon    `json:"sons"`         // 诸子（名 + id，供图上列名/跳转）
+	Bio              string          `json:"bio"`          // 生平展示文本（行传用；与 /members 的 biography 同口径）
+	Biography        string          `json:"biography"`    // 生平展示文本（与 /members 的 biography 同字段名，供各视图统一读取）
+	Spouses          []ChuiZhuSpouse `json:"spouses"`      // 行传中配偶各占一列
+	Span             int             `json:"span"`         // 横向宽度权重（页内叶子数）
+	NoHeir           int             `json:"no_heir"`      // 无嗣
+	LostContact      int             `json:"lost_contact"` // 迁居外地失联
+	BirthKnown       bool            `json:"birth_known"`
+	DeathKnown       bool            `json:"death_known"`
+	BurialKnown      bool            `json:"burial_known"`
+	BirthStr         string          `json:"birth_str"`          // 已格式化生（如「生雍正十年…」），未詳為空
+	DeathStr         string          `json:"death_str"`          // 已格式化殊（如「殊民國十年」），未詳為空
+	Adopt            string          `json:"adopt"`              // 出繼/入繼/養子/嗣孫 說明（嗣父、養父、嗣祖）
+	AdoptSons        string          `json:"adopt_sons"`         // 本人是嗣父/養父/嗣祖：嗣子某某、養子某某、嗣孫某某
+	AdoptChildren    string          `json:"adopt_children"`     // 承嗣子计数：嗣子N／养子N
+	AdoptSonList     []ChuiZhuSon    `json:"adopt_son_list"`     // 承嗣子列表（名 + id）
+	AdoptSunChildren string          `json:"adopt_sun_children"` // 承嗣孙计数：嗣孙N（嗣祖关系，不重挂树）
+	AdoptSunList     []ChuiZhuSon    `json:"adopt_sun_list"`     // 承嗣孙列表（名 + id）
+	UID              string          `json:"uid"`                // 渲染用唯一键（出繼副本與本人同 id）
+	OutCopy          bool            `json:"out_copy"`           // 生父欄的「出繼」副本：只寫一句出繼說明
 }
 
 // ChuiZhuSon 垂珠体图上「生子N」下要列的某个儿子
@@ -92,7 +94,7 @@ type ChuiZhuResponse struct {
 }
 
 type chuiZhuNode struct {
-	id, generation, gender, fatherID                    int64
+	id, generation, gender, fatherID, motherID          int64
 	givenName, name, surname, zi, hao, rank, recordType string
 	famSurname                                          string // 本族姓（settings.family_surname）：只用于判断「是不是外姓」，不外显
 	clanType                                            string
@@ -108,14 +110,28 @@ type chuiZhuNode struct {
 	spouses                                             []chuiZhuSpouse
 	children                                            []*chuiZhuNode
 	span                                                int
-	adopt                                               string       // 出继/入继/养子 说明文字（谱书行传用）
-	adoptSons                                           string       // 本人是嗣父/养父时：嗣子某某、养子某某
+	adopt                                               string       // 出继/入继/养子/嗣孙 说明文字（谱书行传用）
+	adoptSons                                           string       // 本人是嗣父/养父/嗣祖时：嗣子某某、养子某某、嗣孙某某
 	uid                                                 string       // 渲染用唯一键（出继副本与本人同 id）
 	outCopy                                             bool         // 生父栏里的「出继」副本：只写一句出继说明
 	adoptedIn                                           bool         // 本人是被这一家过继/收养进来的（算嗣子/养子，不算生子）
+	adoptedAsZu                                         bool         // 生父在谱外时挂到承嗣祖辈名下的嗣孙（挂树用；不改世代）
+	birthOut                                            bool         // 生父在谱外（father_id=0 且有 birthFatherText）；用于嗣祖「收养」口径
 	birthFatherText                                     string       // 入继：生父在谱外的文本
 	jianTiao                                            bool         // 兼祧：本人有多位嗣父
 	jianTiaoSons                                        []ChuiZhuSon // 兼祧承嗣子（显示用：挂到每位嗣父名下）
+	adoptSunSons                                        []ChuiZhuSon // 嗣孙：挂到承嗣祖辈名下显示（不重挂树、不改世代）
+}
+
+// parentID 挂树用的上辈：有生父取生父，无生父时取生母（女性成员「生女儿」、女儿系）
+func (n *chuiZhuNode) parentID() int64 {
+	if n == nil {
+		return 0
+	}
+	if n.fatherID > 0 {
+		return n.fatherID
+	}
+	return n.motherID
 }
 
 type chuiZhuSpouse struct {
@@ -153,7 +169,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 	famSurname = strings.TrimSpace(famSurname)
 
 	bcond, bargs := BranchScope(c, h.DB, "branch_id")
-	mq := `SELECT id, generation, surname, given_name, name, zi, hao, rank, gender, father_id,
+	mq := `SELECT id, generation, surname, given_name, name, zi, hao, rank, gender, father_id, COALESCE(mother_id,0),
 		COALESCE(record_type,''), COALESCE(clan_type,''), COALESCE(birth_gregorian,''), COALESCE(death_gregorian,''), COALESCE(burial_place,''),
 		COALESCE(birth_lunar,''), COALESCE(birth_ganzhi,''), COALESCE(birth_era,''),
 		COALESCE(death_lunar,''), COALESCE(death_ganzhi,''), COALESCE(death_era,''),
@@ -175,7 +191,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 	byID := map[int64]*chuiZhuNode{}
 	for rows.Next() {
 		n := &chuiZhuNode{}
-		if err := rows.Scan(&n.id, &n.generation, &n.surname, &n.givenName, &n.name, &n.zi, &n.hao, &n.rank, &n.gender, &n.fatherID, &n.recordType, &n.clanType, &n.birth, &n.death, &n.burial,
+		if err := rows.Scan(&n.id, &n.generation, &n.surname, &n.givenName, &n.name, &n.zi, &n.hao, &n.rank, &n.gender, &n.fatherID, &n.motherID, &n.recordType, &n.clanType, &n.birth, &n.death, &n.burial,
 			&n.birthLunar, &n.birthGanzhi, &n.birthEra, &n.deathLunar, &n.deathGanzhi, &n.deathEra,
 			&n.birthHour, &n.deathHour, &n.birthCal, &n.deathCal,
 			&n.noHeir, &n.lostContact, &n.lifespan, &n.bioRaw); err != nil {
@@ -280,11 +296,13 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 	// 反过来：某人作为嗣父/养父，名下有哪些嗣子/养子（写在「他本人」那一格里）。
 	// 兼祧（同一人有 ≥2 位嗣父）：每位嗣父名下都注「嗣子某某（兼祧）」。
 	adoptSonsOf := map[int64][]string{}
+	adoptSunOf := map[int64][]ChuiZhuSon{}
 	for memberID, ads := range adoptMap {
 		jt := len(fosterNames(ads)) >= 2
+		m := byID[memberID]
 		nm := ""
-		if n, ok := byID[memberID]; ok {
-			nm = n.name
+		if m != nil {
+			nm = m.name
 		}
 		if nm == "" {
 			continue
@@ -294,30 +312,60 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 				continue
 			}
 			label := "嗣子"
-			if a.Kind == "养父" {
+			switch adoptionKind(a) {
+			case "养父":
 				label = "养子"
+			case "嗣祖":
+				label = "嗣孙"
 			}
 			txt := label + nm
 			if jt && label == "嗣子" {
 				txt += "（兼祧）"
 			}
 			adoptSonsOf[a.FatherID] = append(adoptSonsOf[a.FatherID], txt)
+			if label == "嗣孙" {
+				// 嗣祖：承嗣祖辈名下补列「嗣孙Y」（五世图承嗣孙列用；本人仍挂生父、不改世代）
+				adoptSunOf[a.FatherID] = append(adoptSunOf[a.FatherID], ChuiZhuSon{ID: memberID, Name: chuiZhuName(m)})
+			}
 		}
 	}
 	for id, n := range byID {
 		if v, ok := adoptSonsOf[id]; ok {
 			n.adoptSons = strings.Join(v, "、")
 		}
+		if v, ok := adoptSunOf[id]; ok {
+			n.adoptSunSons = v
+		}
 		ads := adoptMap[id]
+		n.birthOut = n.fatherID == 0 && strings.TrimSpace(n.birthFatherText) != ""
 		n.jianTiao = len(fosterNames(ads)) >= 2
-		// 入继：生父在谱外（father_id=0）且本谱有嗣父 → 谱书上挂到嗣父名下承嗣
+		// 入继：生父在谱外（father_id=0）且本谱有承嗣父/祖 → 谱书上挂到承嗣方名下承嗣
+		// 优先嗣父（与旧行为一致）；没有嗣父时才挂嗣祖，避免生父谱外的嗣孙从世系里掉出去。
+		// 生父在谱内（father_id>0）时一律仍挂生父，不因嗣祖改树挂载、不改世代。
 		if n.fatherID == 0 && n.birthFatherText != "" {
+			var fosterID, zuID int64
 			for _, a := range ads {
-				if strings.TrimSpace(a.Kind) != "养父" && a.FatherID > 0 {
-					n.fatherID = a.FatherID
-					n.adoptedIn = true
-					break
+				if a.FatherID <= 0 {
+					continue
 				}
+				switch adoptionKind(a) {
+				case "嗣父":
+					if fosterID == 0 {
+						fosterID = a.FatherID
+					}
+				case "嗣祖":
+					if zuID == 0 {
+						zuID = a.FatherID
+					}
+				}
+			}
+			if fosterID > 0 {
+				n.fatherID = fosterID
+				n.adoptedIn = true
+			} else if zuID > 0 {
+				n.fatherID = zuID
+				n.adoptedIn = true
+				n.adoptedAsZu = true
 			}
 		}
 		n.adopt = adoptionText(n, ads)
@@ -332,7 +380,8 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			continue
 		}
 		for _, a := range ads {
-			if strings.TrimSpace(a.Kind) == "养父" || a.FatherID <= 0 {
+			// 兼祧承嗣子只对应「嗣父」关系；嗣祖/养父不在此列（嗣孙另有 adoptSunSons）
+			if adoptionKind(a) != "嗣父" || a.FatherID <= 0 {
 				continue
 			}
 			f := byID[a.FatherID]
@@ -356,8 +405,8 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 	// 说明这一支是招赘续香火——即使开关关闭也保留（按男丁世系显示，子女照常入图）
 	childCount := map[int64]int{}
 	for _, n := range nodes {
-		if n.fatherID != 0 {
-			childCount[n.fatherID]++
+		if pid := n.parentID(); pid != 0 {
+			childCount[pid]++
 		}
 	}
 	keepFemale := map[int64]bool{}
@@ -382,8 +431,8 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		if !includeNode(n) {
 			continue
 		}
-		if n.fatherID != 0 {
-			if p, ok := byID[n.fatherID]; ok && includeNode(p) {
+		if pid := n.parentID(); pid != 0 {
+			if p, ok := byID[pid]; ok && includeNode(p) {
 				p.children = append(p.children, n)
 			}
 		}
@@ -413,7 +462,7 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 		}
 		for id, n := range byID {
 			fosterID := fosterOf(id)
-			if fosterID == 0 || fosterID == n.fatherID {
+			if fosterID == 0 || fosterID == n.parentID() {
 				continue
 			}
 			foster, ok := byID[fosterID]
@@ -436,7 +485,9 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			foster.children = append(foster.children, n)
 			n.fatherID = fosterID
 			n.adoptedIn = true
-			n.adopt = "" // 承嗣父那边只要正常的详细资料，不再重复写出继说明
+			// 承嗣父那边只要正常的详细资料，不再重复写出继说明；
+			// 但若同时有「嗣祖」关系，保留嗣孙说明（两个承嗣关系都要能看到）。
+			n.adopt = zuAdoptionText(n, adoptMap[id])
 			// 生父下放副本：叶子、标「出继」
 			cp := *n
 			cp.children = nil
@@ -449,6 +500,9 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 			cp.adopt = "出继" + strings.Join(fosterList, "、") + "为嗣"
 			if len(fosterList) >= 2 {
 				cp.adopt += "（兼祧）"
+			}
+			if zus := zuNames(adoptMap[id]); len(zus) > 0 {
+				cp.adopt += "，出继" + strings.Join(zus, "、") + "为嗣孙"
 			}
 			cp.adoptSons = ""
 			cp.jianTiaoSons = nil
@@ -463,11 +517,17 @@ func (h *MemberHandler) ListChuiZhu(c *gin.Context) {
 
 	// 關係格：長子/次子/三子…（父僅一子作「子」；女作「女」）
 	for _, n := range nodes {
-		if n.fatherID == 0 {
+		pid := n.parentID()
+		if pid == 0 {
 			continue
 		}
-		p, ok := byID[n.fatherID]
+		p, ok := byID[pid]
 		if !ok || p == nil {
+			continue
+		}
+		if n.adoptedAsZu {
+			// 生父谱外、挂到承嗣祖辈名下的嗣孙：关系格直接写「X嗣孙」，不按「X子」排
+			n.rel = chuiZhuName(p) + "嗣孙"
 			continue
 		}
 		sibs := []*chuiZhuNode{}
@@ -648,6 +708,10 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 		}
 		item := ChuiZhuSon{ID: c.id, Name: chuiZhuName(c)}
 		if c.adoptedIn {
+			if c.adoptedAsZu {
+				// 嗣孙：由 n.adoptSunSons 统一列入「嗣孙N」列，不能算成嗣子
+				continue
+			}
 			adoptSons = append(adoptSons, item)
 			seenAdopt[c.id] = true
 		} else {
@@ -666,6 +730,11 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 	if len(n.jianTiaoSons) > 0 && adoptChildrenLabel != "" {
 		adoptChildrenLabel += "（兼祧）"
 	}
+	adoptSunList := []ChuiZhuSon{}
+	for _, s := range n.adoptSunSons {
+		adoptSunList = append(adoptSunList, s)
+	}
+	adoptSunChildrenLabel := formatAdoptSunChildren(len(adoptSunList))
 	sons := bioSons
 	spouses := []ChuiZhuSpouse{}
 	for _, s := range n.spouses {
@@ -699,24 +768,26 @@ func chuiZhuToMember(n *chuiZhuNode, dateDisplayMode string) ChuiZhuMember {
 		BirthDeath: birthDeathWithAge(formatBirthDeathCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal,
 			n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal, dateDisplayMode),
 			memberLifespanYears(n.lifespan, n.birth, n.death), n.bio),
-		BirthDeathShort: formatBirthDeathShort(n.birth, n.birthEra, n.death, n.deathEra, n.birthCal, n.deathCal, dateDisplayMode),
-		Spouse:          formatSpouseOld(n.spouses),
-		Burial:          formatBurial(n.burial),
-		Children:        formatChildren(len(bioSons)),
-		AdoptChildren:   adoptChildrenLabel,
-		AdoptSonList:    adoptSons,
-		Sons:            sons,
-		Bio:             n.bio,
-		Biography:       n.bio,
-		Spouses:         spouses,
-		Span:            n.span,
-		NoHeir:          n.noHeir,
-		LostContact:     n.lostContact,
-		BirthKnown:      n.birth != "",
-		DeathKnown:      n.death != "",
-		BurialKnown:     n.burial != "",
-		BirthStr:        birthOnlyCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal, dateDisplayMode),
-		DeathStr:        deathOnlyCN(n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal, dateDisplayMode),
+		BirthDeathShort:  formatBirthDeathShort(n.birth, n.birthEra, n.death, n.deathEra, n.birthCal, n.deathCal, dateDisplayMode),
+		Spouse:           formatSpouseOld(n.spouses),
+		Burial:           formatBurial(n.burial),
+		Children:         formatChildren(len(bioSons)),
+		AdoptChildren:    adoptChildrenLabel,
+		AdoptSonList:     adoptSons,
+		AdoptSunChildren: adoptSunChildrenLabel,
+		AdoptSunList:     adoptSunList,
+		Sons:             sons,
+		Bio:              n.bio,
+		Biography:        n.bio,
+		Spouses:          spouses,
+		Span:             n.span,
+		NoHeir:           n.noHeir,
+		LostContact:      n.lostContact,
+		BirthKnown:       n.birth != "",
+		DeathKnown:       n.death != "",
+		BurialKnown:      n.burial != "",
+		BirthStr:         birthOnlyCN(n.birth, n.birthLunar, n.birthGanzhi, n.birthEra, n.birthHour, n.birthCal, dateDisplayMode),
+		DeathStr:         deathOnlyCN(n.death, n.deathLunar, n.deathGanzhi, n.deathEra, n.deathHour, n.deathCal, dateDisplayMode),
 	}
 }
 
@@ -1205,6 +1276,14 @@ func formatAdoptChildren(n int) string {
 	return "嗣子" + strconv.Itoa(n)
 }
 
+// formatAdoptSunChildren 承嗣孙计数：嗣孙N
+func formatAdoptSunChildren(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return "嗣孙" + strconv.Itoa(n)
+}
+
 func formatChildren(sons int) string {
 	if sons <= 0 {
 		return ""
@@ -1257,12 +1336,23 @@ func adoptionName(a Adoption) string {
 	return name
 }
 
-// fosterNames 返回全部「嗣父」姓名（Kind 非养父；谱内用父名、谱外用文本）。
+// adoptionKind 过继类型归一：空值按历史默认「嗣父」处理。
+// 目前只有：嗣父（上一世代承嗣）、养父、嗣祖（孙辈过继给祖辈承嗣）。
+func adoptionKind(a Adoption) string {
+	k := strings.TrimSpace(a.Kind)
+	if k == "" {
+		return "嗣父"
+	}
+	return k
+}
+
+// fosterNames 返回全部「嗣父」姓名（仅 Kind=嗣父；谱内用父名、谱外用文本）。
 // 兼祧＝嗣父 ≥ 2 位：口径与 adoptionText / adoptSonsOf 一致。
+// 嗣祖/养父都不是嗣父，不能计入兼祧。
 func fosterNames(ads []Adoption) []string {
 	var out []string
 	for _, a := range ads {
-		if strings.TrimSpace(a.Kind) == "养父" {
+		if adoptionKind(a) != "嗣父" {
 			continue
 		}
 		if name := adoptionName(a); name != "" {
@@ -1272,6 +1362,39 @@ func fosterNames(ads []Adoption) []string {
 	return out
 }
 
+// zuNames 返回全部「嗣祖」姓名（谱内用名、谱外用文本）。
+func zuNames(ads []Adoption) []string {
+	var out []string
+	for _, a := range ads {
+		if adoptionKind(a) != "嗣祖" {
+			continue
+		}
+		if name := adoptionName(a); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// zuAdoptionText 只拼「嗣祖（孙辈过继给祖辈）」这一段的说明文字：
+//
+//	出继某为嗣孙 / 自某处收养，为某嗣孙（多个祖辈用「、」）
+//
+// birthOut 在挂树前算好并保存在节点上，避免挂到承嗣方后被 adoptedIn 影响口径。
+func zuAdoptionText(n *chuiZhuNode, ads []Adoption) string {
+	zus := zuNames(ads)
+	if len(zus) == 0 {
+		return ""
+	}
+	who := strings.Join(zus, "、")
+	// birthOut 在挂树前算好并保存；直接单测（未走 ListChuiZhu）时按 father_id=0 兜底判断
+	birthOut := n.birthOut || (n.fatherID == 0 && strings.TrimSpace(n.birthFatherText) != "")
+	if birthOut {
+		return "自" + n.birthFatherText + "收养，为" + who + "嗣孙"
+	}
+	return "出继" + who + "为嗣孙"
+}
+
 // adoptionText 把过继/收养关系拼成谱书行传里的文言说明：
 //
 //	出继某为嗣 / 自某处入继某为嗣 / 某养子（兼祧的多个嗣父用「、」连接）
@@ -1279,9 +1402,10 @@ func fosterNames(ads []Adoption) []string {
 // 兼祧（嗣父 ≥ 2 位）时在句末加「（兼祧）」；单嗣父（普通出继/入继）逐字不变。
 func adoptionText(n *chuiZhuNode, ads []Adoption) string {
 	fosters := fosterNames(ads)
+	zus := zuNames(ads)
 	var raises []string
 	for _, a := range ads {
-		if strings.TrimSpace(a.Kind) == "养父" {
+		if adoptionKind(a) == "养父" {
 			if name := adoptionName(a); name != "" {
 				raises = append(raises, name)
 			}
@@ -1300,6 +1424,11 @@ func adoptionText(n *chuiZhuNode, ads []Adoption) string {
 		} else {
 			parts = append(parts, "出继"+who+"为嗣"+suffix)
 		}
+	}
+	if len(zus) > 0 {
+		// 嗣祖：本人是孙辈，过继给祖辈承嗣；生父在谱外沿用「收养」口径，但写「为X嗣孙」。
+		// 兼祧嗣孙（多个祖辈）用「、」连接；不加（兼祧）后缀，保持「出继X、Y为嗣孙」。
+		parts = append(parts, zuAdoptionText(n, ads))
 	}
 	for _, r := range raises {
 		parts = append(parts, r+"养子")

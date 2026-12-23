@@ -45,6 +45,7 @@ func (h *MemberHandler) Search(c *gin.Context) {
 		members = append(members, m)
 	}
 	applyMemberBioTexts(members, memberBioTextMap(h.DB))
+	applyParentRefFixList(h.DB, members) // father_id 指向女性 → 按生母返回（只改响应）
 	viewerID := FindMemberByName(h.DB, c.GetString("username"))
 	SanitizeMembers(members, c.GetString("role"), viewerID, c.GetString("branch"), h.DB)
 	c.JSON(http.StatusOK, members)
@@ -58,7 +59,7 @@ func (h *MemberHandler) Children(c *gin.Context) {
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
 		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, lineage_side
-		FROM members WHERE father_id = ? ORDER BY gender DESC, id`, id)
+		FROM members WHERE father_id = ? OR mother_id = ? ORDER BY gender DESC, id`, id, id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -79,6 +80,7 @@ func (h *MemberHandler) Children(c *gin.Context) {
 		children = append(children, m)
 	}
 	applyMemberBioTexts(children, memberBioTextMap(h.DB))
+	applyParentRefFixList(h.DB, children) // 父母字段规范化（只改响应）
 	viewerID := FindMemberByName(h.DB, c.GetString("username"))
 	SanitizeMembers(children, c.GetString("role"), viewerID, c.GetString("branch"), h.DB)
 	c.JSON(http.StatusOK, children)
@@ -114,6 +116,8 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	// 父母字段规范化（只改响应，不改库）
+	applyParentRefFixOne(h.DB, &m)
 
 	// 生平统一：有 member_bio_entries 用聚合文本，没有则保留 members.biography 原值
 	m.BiographyRaw = m.Biography

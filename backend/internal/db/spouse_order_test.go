@@ -53,3 +53,48 @@ func TestMigrateSpouseOrder(t *testing.T) {
 		}
 	}
 }
+
+// 名分优先规范：旧版遗留的「继配第 1 任、正配第 2 任」升级后正配回到第 1 任；
+// 正常的「正配在前」数据顺序不变；只有一个继配（没有正配）的老数据仍保留第 1 任；幂等。
+func TestNormalizeSpouseOrder(t *testing.T) {
+	database, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.Exec(`CREATE TABLE spouses (
+		id INTEGER PRIMARY KEY, member_id INTEGER, type TEXT, sort_order INTEGER DEFAULT 0)`); err != nil {
+		t.Fatal(err)
+	}
+	ins := func(id, mid int, typ string, order int) {
+		if _, err := database.Exec(`INSERT INTO spouses (id, member_id, type, sort_order) VALUES (?,?,?,?)`, id, mid, typ, order); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ins(1, 1, "继配", 1) // 旧版被上移到第 1 任的继配
+	ins(2, 1, "正配", 2)
+	ins(3, 2, "正配", 1) // 正常数据（顺序不变）
+	ins(4, 2, "继配", 2)
+	ins(5, 3, "正配", 0) // 老数据（无婚次）
+	ins(6, 3, "继配", 0)
+	ins(7, 4, "继配", 1) // 只有一个继配，保留第 1 任
+
+	migrateSpouseOrder(database)
+	normalizeSpouseOrder(database)
+	want := map[int]int{1: 2, 2: 1, 3: 1, 4: 2, 5: 1, 6: 2, 7: 1}
+	check := func(stage string) {
+		t.Helper()
+		for id, w := range want {
+			var got int
+			if err := database.QueryRow(`SELECT sort_order FROM spouses WHERE id=?`, id).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != w {
+				t.Errorf("%s：spouse %d sort_order = %d, want %d", stage, id, got, w)
+			}
+		}
+	}
+	check("名分规范后")
+	normalizeSpouseOrder(database)
+	check("幂等后")
+}

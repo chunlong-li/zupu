@@ -225,8 +225,9 @@ import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
-import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, sortSpousesByOrder } from '../utils/spouseGroups'
+import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, sortSpousesByOrder, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
+import { lineageParentId } from '../utils/lineage'
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
@@ -239,10 +240,11 @@ import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR } from '../utils/memberFlags'
-import { adoptInMark } from '../utils/adoptInfo'
+import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
 import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
+import { normalizeMemberGeneration } from '../utils/memberGeneration'
 
 const router = useRouter()
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -355,7 +357,11 @@ function onFatherChange(fid) {
   }
   const father = members.value.find(m => m.id === fid)
   if (father) {
-    editForm.generation = father.generation + 1
+    // 世代防御：父世代缺失/NaN 时绝不产出 NaN（NaN→JSON null→后端 0，会把成员写成 0 世）
+    const fg = Number(father.generation)
+    if (Number.isFinite(fg) && (editForm.record_type === '外纪' || fg > 0)) {
+      editForm.generation = Math.max(editForm.record_type === '外纪' ? 0 : 1, Math.trunc(fg) + 1)
+    }
   }
 }
 
@@ -368,7 +374,12 @@ function onSonChange(sid) {
   }
   const son = members.value.find(m => m.id === sid)
   if (son) {
-    editForm.generation = son.generation - 1
+    const sg = Number(son.generation)
+    if (Number.isFinite(sg)) {
+      if (editForm.record_type === '外纪') editForm.generation = Math.max(0, Math.trunc(sg) - 1)
+      else if (Math.trunc(sg) - 1 >= 1) editForm.generation = Math.trunc(sg) - 1
+      else editForm.generation = 1
+    }
   }
 }
 
@@ -449,7 +460,7 @@ const nodes = computed(() => {
   //   承嗣父（嗣父/养父）下挂本人，子嗣在这里继续往下；
   //   生父下只挂一个「出继」标记副本，不带子嗣。
   byId.forEach(node => {
-    const bioId = node.father_id || 0
+    const bioId = lineageParentId(node) // 无生父时取生母（女性成员生女儿）
     const adoptId = node.adopt_father_id || 0
     const useAdopt = adoptId > 0 && adoptId !== bioId && byId.has(adoptId)
     if (useAdopt) {
@@ -463,8 +474,11 @@ const nodes = computed(() => {
         byId.get(bioId).children.push({ ...node, children: [], _outMark: '出继', _inMark: '', _uid: node.id + '-out' })
       }
     } else if (bioId && byId.has(bioId)) {
+      // 嗣祖（孙辈过继给祖辈）：不改树挂载（仍跟生父，避免隔代断行），只在本人名下标注「嗣孙」
+      if (hasZu(node)) node._inMark = zuMark(node)
       byId.get(bioId).children.push(node)
     } else {
+      if (hasZu(node)) node._inMark = zuMark(node)
       roots.push(node)
     }
   })
@@ -792,7 +806,9 @@ const edges = computed(() => {
       return
     }
 
-    const baseBarY = n.y + NODE_H + GEN_GAP / 2   // 老画法的横杠高度
+    // 老画法的横杠高度（多配偶时若纵向不够，会在下面按实际墨迹/额外层需要下移；无母亲信息的老数据不会走到这里）
+    const baseBarYDefault = n.y + NODE_H + GEN_GAP / 2
+    let baseBarY = baseBarYDefault
     const drawOldBar = (kids, barY = baseBarY) => {
       if (!kids.length) return
       if (kids.length === 1 && Math.abs(kids[0].kn.x - fx) < 0.5) {
@@ -820,10 +836,52 @@ const edges = computed(() => {
         xs: g.kids.map(c => c.kn.x)
       }
     })
-    // 顶部可用线：配偶卡片底 + 竖排姓名/类型的墨迹下沿（保证不压字）
-    const spouseInkBottom = (n.spouseNodes || []).reduce((m, sn) => Math.max(m,
-      sn.textStartY + sn.nameChars.length * LINE_H + sn.typeChars.length * SUB_LINE_H + 4), fyBottom)
-    const topY = Math.max(spouseInkBottom, ...extraInfos.map(i => i.port.y)) + 2
+    // 配偶竖排文字列（x=列中心）：姓名向下 n 行、类型/婚姻状态括注再向下 t 行。
+    // 旧口径（bottomLoose）多算一行，是 1.4.3 起沿用的保守值；实际墨迹见 bottomInk
+    //（最后一行基线 + 4）——只用来判断某条横线是否真的压到文字，以及旧口径不够用时的兜底重算。
+    const spouseTextCols = (n.spouseNodes || []).map(sn => ({
+      x: sn.x + 72,
+      bottomLoose: sn.textStartY + sn.nameChars.length * LINE_H + sn.typeChars.length * SUB_LINE_H + 4,
+      bottomInk: sn.textStartY + sn.nameChars.length * LINE_H + Math.max(0, sn.typeChars.length - 1) * SUB_LINE_H + 4
+    }))
+    const extraSpans = extraInfos.map(info => {
+      const xs = info.xs.length ? info.xs : [info.port.x]
+      return { x1: Math.min(info.port.x, ...xs), x2: Math.max(info.port.x, ...xs) }
+    })
+    // 端口竖线本身也占一列（x=端口）：只避让额外横线/端口真正经过的文字列
+    const extraPortSpans = extraInfos.map(info => ({ x1: info.port.x, x2: info.port.x }))
+    const extraTopY = (key) => Math.max(fyBottom,
+      ...extraInfos.map(i => i.port.y),
+      crossedTextBottom(spouseTextCols.map(c => ({ x: c.x, bottom: c[key] })), [...extraSpans, ...extraPortSpans])) + 2
+    let topY = extraTopY('bottomLoose')
+
+    // 基准横杠会经过的文字列（老画法：父中心 ↔ 本组子女）；单子直连没有横杠
+    let baseSpan = null
+    if (baseKids.length) {
+      const xs = baseKids.map(x => x.kn.x)
+      if (!(baseKids.length === 1 && Math.abs(xs[0] - fx) < 0.5)) {
+        baseSpan = { x1: Math.min(fx, ...xs), x2: Math.max(fx, ...xs) }
+      }
+    }
+    const baseTextBottom = baseSpan
+      ? crossedTextBottom(spouseTextCols.map(c => ({ x: c.x, bottom: c.bottomInk })), [baseSpan])
+      : -Infinity
+    const maxBaseBarY = Math.min(...allKids.map(x => x.kn.y - 4)) - 2
+    const needBaseBarY = (ty) => {
+      let y = baseBarYDefault
+      if (Number.isFinite(baseTextBottom)) y = Math.max(y, baseTextBottom + 2)
+      if (extraInfos.length) y = Math.max(y, baseBarMinYForExtras(ty, extraInfos.length, 4))
+      return y
+    }
+    let wantBaseBarY = needBaseBarY(topY)
+    // 旧口径装不下（典型：配偶竖排多了「（卒/改适）」状态括注）→ 用实际墨迹再算一次，
+    // 只把基准横杠往下让一点，不急着回退成父亲单线（无母亲信息老数据在更早的分支已返回）
+    if (wantBaseBarY > baseBarYDefault) {
+      const inkTopY = extraTopY('bottomInk')
+      const inkBaseBarY = needBaseBarY(inkTopY)
+      if (inkBaseBarY < wantBaseBarY) { topY = inkTopY; wantBaseBarY = inkBaseBarY }
+    }
+    baseBarY = Math.min(wantBaseBarY, maxBaseBarY)
     const childBarY = Math.min(baseBarY + 6, Math.min(...allKids.map(x => x.kn.y - 4)) - 2)
     const layerPlan = extraInfos.length ? planExtraLayers(extraInfos.length, baseBarY, topY) : { ys: [] }
     let plans = null
@@ -1069,6 +1127,10 @@ async function saveMember() {
   payload.name = (payload.surname || '') + (payload.given_name || '')
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era
   normalizeDeathFields(payload)
+  // 世代防御（提交前）：内纪必须 ≥1 的整数；NaN/''/0 → 编辑保留原值 / 新增拦住并提示
+  const genCheck = normalizeMemberGeneration(payload, { old: (members.value || []).find(x => Number(x.id) === Number(editForm.id)) || null })
+  if (genCheck.blocked) { ElMessage.warning(genCheck.message); return }
+  if (genCheck.message) ElMessage.warning(genCheck.message)
   // 日期由换算函数写入；日历口径要入库，决定详情页/行傳按农历还是公历显示
   delete payload.birth_date
   delete payload.death_date

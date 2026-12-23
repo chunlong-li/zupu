@@ -74,8 +74,9 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
-import { adoptInMark } from '../utils/adoptInfo'
+import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { lineageParentId } from '../utils/lineage'
 import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import BookPageChrome from './BookPageChrome.vue'
 
@@ -159,7 +160,8 @@ function rankChars(m) {
 function markCols(m, hasKids) {
   let mark = ''
   if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
-  else if (m.adopt_father_id) mark = adoptInMark(m, (m.father_id || 0) > 0)
+  else if (m.adopt_father_id) mark = adoptInMark(m, lineageParentId(m) > 0)
+  else if (hasZu(m)) mark = zuMark(m)
   else if (m.no_heir && !hasKids) mark = '无嗣'
   const cols = []
   String(mark).split('，').filter(Boolean).forEach((ph) => {
@@ -182,7 +184,7 @@ const pages = computed(() => {
     const byId = new Map(list.map(m => [m.id, m]))
     const childrenOf = new Map()
     list.forEach((m) => {
-      const f = m.father_id || 0
+      const f = lineageParentId(m)
       if (!byId.has(f)) return
       if (!childrenOf.has(f)) childrenOf.set(f, [])
       childrenOf.get(f).push(m)
@@ -193,7 +195,7 @@ const pages = computed(() => {
     // 组内仍按排行、再按 id；同一父亲没有母亲信息时（老数据绝大多数）顺序与改动前完全一致。
     // 规则与各世系视图共用 utils/spouseGroups.js。
     const motherGroupIndex = (m) => {
-      const f = byId.get(m.father_id || 0)
+      const f = byId.get(lineageParentId(m))
       if (!f) return 0
       return motherGroupIndexOf(m, f, { infer: inferMother.value })
     }
@@ -249,7 +251,7 @@ const pages = computed(() => {
         nx.set(id, cx)
         cursor = Math.max(cursor, cx + rpInk(id) + COL_GAP)
       }
-      const rootsIn = ids.filter(id => !set.has(byId.get(id)?.father_id || 0))
+      const rootsIn = ids.filter(id => !set.has(lineageParentId(byId.get(id))))
       rootsIn.forEach((r, i) => { if (i) cursor += 20; place(r) })
       const xmin = Math.min(...ids.map(id => nx.get(id) - lfInk(id)))
       const xmax = Math.max(...ids.map(id => nx.get(id) + rpInk(id)))
@@ -268,7 +270,7 @@ const pages = computed(() => {
       }
       const set = new Set(ids)
       const kidsIn = id => kidsOf(id).filter(k => set.has(k.id)).map(k => k.id)
-      const root = ids.find(id => !set.has(byId.get(id)?.father_id || 0))
+      const root = ids.find(id => !set.has(lineageParentId(byId.get(id))))
       let node = root
       let guard = 0
       while (node && guard++ < 40) {
@@ -609,7 +611,7 @@ const pages = computed(() => {
           myNodes.forEach((sb, i) => {
             const b = myBlocks[i]
             const set = new Set(b.ids)
-            b.ids.filter(id => !set.has(byId.get(id)?.father_id || 0)).forEach((id) => {
+            b.ids.filter(id => !set.has(lineageParentId(byId.get(id)))).forEach((id) => {
               const n = sb.nodes.find(x => x.id === id)
               if (n) headNodes.push(n)
             })

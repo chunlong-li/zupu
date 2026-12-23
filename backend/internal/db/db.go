@@ -544,7 +544,7 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_max_tokens', '2048');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_timeout_sec', '180');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_path', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('biography_criteria', '');
-INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.4');
+INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.5');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('deployed_at', CAST(strftime('%s','now') AS TEXT));
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_enabled', '0');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_submitters', '[]');
@@ -666,6 +666,10 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	// 配偶婚次回填（幂等）：老库 sort_order 全为 0 → 按既有显示顺序（正配→继配→侧室→id）
 	// 回填 1..N，保证升级后配偶显示顺序与改前完全一致；以后新增配偶取 max+1。
 	migrateSpouseOrder(database)
+	// 名分优先规范（幂等）：排序键 = (名分 正配→继配→侧室→其它, 婚次, id)，
+	// 把每个成员的配偶婚次统一重编 1..N；只修正与名分规则冲突的旧编号
+	// （例如旧版允许继配排第 1 任、正配排第 2 任 → 正配回到第 1）。
+	normalizeSpouseOrder(database)
 
 	// 注意：曾经有过一次性迁移（settings.birth_calendar_migrated）把全库
 	// birth_calendar/death_calendar 的 ''/solar 统一改成 lunar；这会擅自改写属主的既有库，
@@ -861,6 +865,47 @@ func migrateSpouseOrder(database *sql.DB) {
 	rows.Close()
 	for _, u := range ups {
 		database.Exec(`UPDATE spouses SET sort_order=? WHERE id=?`, u.order, u.id)
+	}
+}
+
+// normalizeSpouseOrder 名分优先规范（幂等）：
+// 配偶排序键 = (名分：正配→继配→侧室→其它, 婚次 sort_order, id)，按这个顺序把每个成员的
+// 配偶婚次统一重编为 1..N；只在与规范不一致时写回（正常老数据不动）。
+//
+// 主要修的是旧版遗留的冲突编号：旧版允许继配被上移到第 1 任（如 继配 sort_order=1、
+// 正配 sort_order=2）；升级后正配必须回到第 1 任，继配顺延到第 2 任。
+func normalizeSpouseOrder(database *sql.DB) {
+	type upd struct {
+		id    int64
+		order int
+	}
+	rows, err := database.Query(`SELECT id, member_id FROM spouses
+		ORDER BY member_id,
+			CASE type WHEN '正配' THEN 1 WHEN '原配' THEN 1 WHEN '继配' THEN 2 WHEN '繼配' THEN 2
+			          WHEN '侧室' THEN 3 WHEN '側室' THEN 3 ELSE 4 END,
+			CASE WHEN COALESCE(sort_order,0) > 0 THEN 0 ELSE 1 END,
+			COALESCE(sort_order,0), id`)
+	if err != nil {
+		return
+	}
+	var ups []upd
+	var curMember int64 = -1
+	n := 0
+	for rows.Next() {
+		var id, mid int64
+		if rows.Scan(&id, &mid) != nil {
+			continue
+		}
+		if mid != curMember {
+			curMember = mid
+			n = 0
+		}
+		n++
+		ups = append(ups, upd{id, n})
+	}
+	rows.Close()
+	for _, u := range ups {
+		database.Exec(`UPDATE spouses SET sort_order=? WHERE id=? AND COALESCE(sort_order,0)<>?`, u.order, u.id, u.order)
 	}
 }
 

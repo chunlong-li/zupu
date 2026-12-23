@@ -1,12 +1,15 @@
+import { lineageParentId } from './lineage'
+
 // 房支树工具：找出某房支下「尚未归入该房支」的后代成员
 // （branch_id === 0 且其最近有房支的祖先恰好是该房支）
 export function findUnassignedDescendants(members, branchId) {
   const byId = new Map(members.map(m => [m.id, m]))
   const children = new Map()
   for (const m of members) {
-    if (m.father_id) {
-      if (!children.has(m.father_id)) children.set(m.father_id, [])
-      children.get(m.father_id).push(m.id)
+    const pid = lineageParentId(m) // 无生父时按生母（女性成员生女儿）
+    if (pid) {
+      if (!children.has(pid)) children.set(pid, [])
+      children.get(pid).push(m.id)
     }
   }
   const result = []

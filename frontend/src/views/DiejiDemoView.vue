@@ -330,9 +330,10 @@ import { uploadFontWithRecovery } from '../utils/fontUpload'
 import { formatLifeDates, displayBirthRaw, displayDeathRaw } from '../utils/dateFormat'
 import { dateDisplayMode } from '../utils/dateDisplay'
 import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags'
-import { fosterRows, fosterNames, isJiantiao } from '../utils/adoptInfo'
+import { fosterRows, fosterNames, isJiantiao, zuRows, zuNames } from '../utils/adoptInfo'
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { lineageParentId } from '../utils/lineage'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
 import { branchCtx } from '../utils/branchContext'
@@ -1163,8 +1164,9 @@ const people = computed(() => {
   })
 
   list.forEach(m => {
-    if (m.father_id && idMap[m.father_id]) {
-      const fa = idMap[m.father_id]
+    const pid = lineageParentId(m) // 无生父时取生母（女性成员生女儿）
+    if (pid && idMap[pid]) {
+      const fa = idMap[pid]
       if (m.gender === 2) fa.daughters.push(idMap[m.id])
       else fa.sons.push(idMap[m.id])
     }
@@ -1184,7 +1186,7 @@ const people = computed(() => {
 
   // 找根：father_id 不在成员表中的，视为始祖/断代根
   const roots = list
-    .filter(m => !(m.father_id && idMap[m.father_id]))
+    .filter(m => !(lineageParentId(m) && idMap[lineageParentId(m)]))
     .map(m => idMap[m.id])
   roots.sort((a, b) => a.generation - b.generation || a.id - b.id)
 
@@ -1226,10 +1228,26 @@ const people = computed(() => {
       } else if (foster) adoptText = (node.father_id ? '出繼' : '入繼') + (foster.father_name || '') + '為嗣'
       else if (raise) adoptText = (raise.father_name || '') + '養子'
       else if (node.birth_father_text) adoptText = '自' + node.birth_father_text + '收養'
-      const adoptSons = list.filter(m2 => (m2.adoptions || []).some(a => a.father_id === node.id))
-      const adoptSonsText = adoptSons.length
-        ? '嗣子' + adoptSons.length + ' ' + adoptSons.map(m2 => fullName(m2) + (isJiantiao(m2) ? '（兼祧）' : '')).join('、')
-        : ''
+      // 嗣祖（孫輩過繼給祖輩）：與後端 adoptionText 同口徑，多個祖輩用「、」；生父在譜外沿用「收養」口徑
+      const zus = zuRows(node)
+      if (zus.length) {
+        const znames = zuNames(node).join('、')
+        const zuText = node.father_id
+          ? '出繼' + znames + '為嗣孫'
+          : (node.birth_father_text ? '自' + node.birth_father_text + '收養，為' + znames + '嗣孫' : '出繼' + znames + '為嗣孫')
+        adoptText = adoptText ? adoptText + '，' + zuText : zuText
+      }
+      // 承嗣子（嗣父/養父）與承嗣孫（嗣祖）分開列；嗣祖不能算成嗣子
+      const adoptSons = list.filter(m2 => (m2.adoptions || []).some(a => a.father_id === node.id && String(a.kind || '').trim() !== '嗣祖'))
+      const adoptZuSons = list.filter(m2 => (m2.adoptions || []).some(a => String(a.kind || '').trim() === '嗣祖' && a.father_id === node.id))
+      const adoptSonsText = [
+        adoptSons.length
+          ? '嗣子' + adoptSons.length + ' ' + adoptSons.map(m2 => fullName(m2) + (isJiantiao(m2) ? '（兼祧）' : '')).join('、')
+          : '',
+        adoptZuSons.length
+          ? '嗣孫' + adoptZuSons.length + ' ' + adoptZuSons.map(m2 => fullName(m2)).join('、')
+          : ''
+      ].filter(Boolean).join(' ')
       // 子女（子先女后，按排行），挂到第一个配偶
       const children = [...node.sons, ...node.daughters].map(c => fullName(c))
       const spouses = (node.spouses || []).map(s => ({ name: fullName(s), mark: spouseMaritalMark(s), children: [] }))
@@ -1240,9 +1258,10 @@ const people = computed(() => {
 
       // 姐妹/女儿（本支条目显示，默认开）：同父的女性节点，跨外纪也算；按【出生年份】区分姐/妹
       let sistersText = ''
-      if (diejiShowSisters.value && node.gender !== 2 && node.father_id) {
+      const sibParent = lineageParentId(node)
+      if (diejiShowSisters.value && node.gender !== 2 && sibParent) {
         const sis = list
-          .filter(m => (m.father_id || 0) === node.father_id && m.id !== node.id && m.gender === 2)
+          .filter(m => lineageParentId(m) === sibParent && m.id !== node.id && m.gender === 2)
         if (sis.length) {
           const myYear = birthYear(node)
           const older = [], younger = [], unknown = []
@@ -1262,7 +1281,7 @@ const people = computed(() => {
 
       out.push({
         id: node.id,
-        father_id: node.father_id,
+        father_id: lineageParentId(node), // 挂树上辈（无生父时是生母），父系标注/开基小字按它取
         gen: node.generation,
         record_type: node.record_type || '内纪',
         adoptText,
@@ -1271,9 +1290,9 @@ const people = computed(() => {
         sisters: sistersText,
         rel: (() => {
           const myType = node.record_type === '外纪' ? '外纪' : '内纪'
-          // 父亲在同一支（同 record_type）才标父子关系；跨边界或无父者为该支开基祖
-          if (node.father_id && idMap[node.father_id]) {
-            const dad = idMap[node.father_id]
+          // 上辈在同一支（同 record_type）才标父子关系；跨边界或无父者为该支开基祖
+          if (lineageParentId(node) && idMap[lineageParentId(node)]) {
+            const dad = idMap[lineageParentId(node)]
             const dadType = dad.record_type === '外纪' ? '外纪' : '内纪'
             if (dadType === myType) {
               // 條首小字「某公第幾子」：行第按同父同胞（同性别）排序位置取（长先幼后）

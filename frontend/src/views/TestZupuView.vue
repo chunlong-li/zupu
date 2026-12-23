@@ -58,6 +58,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
+import { safeGeneration } from '../utils/memberGeneration'
+import { lineageParentId } from '../utils/lineage'
 
 const STORAGE_KEY = 'zupu_data_v4'
 
@@ -133,12 +135,22 @@ function byRankThenId(a, b) {
   return a.id - b.id
 }
 
+// 后端配偶名分 → 传代树 spRoles 称谓（配/继配/侧室；空 = 按次序默认）
+function spouseRoleOfType(t) {
+  const v = String(t || '').trim()
+  if (v === '继配' || v === '繼配') return '继配'
+  if (v === '侧室' || v === '側室' || v === '妾') return '侧室'
+  if (v === '正配' || v === '原配') return '配'
+  return ''
+}
+
 // 成员 → zaxchou 节点（id 用 "m"+id 保留映射）
 function memberToNode(m) {
+  const sps = (m.spouses || []).filter(s => s && String(s.name || '').trim())
   const node = {
     id: 'm' + m.id,
     name: m.name || ((m.surname || '') + (m.given_name || '')),
-    spouses: (m.spouses || []).map(s => s.name || '').filter(Boolean),
+    spouses: sps.map(s => s.name),
     birth: yearOf(m.birth_gregorian),
     death: yearOf(m.death_gregorian),
     // 传代树的 note 是 members.biography 旧字段的编辑入口：接口的 biography 已是生平条目聚合文本，
@@ -149,6 +161,10 @@ function memberToNode(m) {
     expanded: true,
     children: []
   }
+  // 把库里的名分带进树（传代树编辑弹窗里能直接回显，同步时也不会丢掉名分）
+  const roles = {}
+  sps.forEach((s, i) => { const r = spouseRoleOfType(s.type); if (r) roles[i] = r })
+  if (Object.keys(roles).length) node.spRoles = roles
   // 后端 gender：1=男 2=女（其它=未填）。传代树内部只用 'f' 标女性，缺省=男
   if (Number(m.gender) === 2) node.gender = 'f'
   // 「止」（无嗣）对应后端 no_heir=1
@@ -164,17 +180,17 @@ function filterByBranch(members, branchId, extraIds) {
   return members.filter(m => (m.branch_id || 0) === branchId || extra.has(m.id))
 }
 
-// 按 father_id 构建嵌套树（根 = father_id 为空或指向不存在成员）；mode 决定只看内纪还是外纪；branchId 决定只看某房支
+// 按挂树上辈构建嵌套树（有生父取生父，无生父取生母；根 = 上辈为空或指向不存在成员）；mode 决定只看内纪还是外纪；branchId 决定只看某房支
 // 同辈次序按「排行 → 出生 → id」排（与主界面一致），这样拖动改的长幼刷新后还在
 function buildTree(members, mode, branchId, extraIds) {
   let filtered = filterByBranch(members, branchId, extraIds)
   filtered = filtered.filter(m => mode === '外纪' ? m.record_type === '外纪' : m.record_type !== '外纪')
   const byId = new Map(filtered.map(m => [m.id, m]))
-  const roots = filtered.filter(m => !m.father_id || !byId.has(m.father_id))
+  const roots = filtered.filter(m => !lineageParentId(m) || !byId.has(lineageParentId(m)))
   const byGenId = (a, b) => (a.generation || 0) - (b.generation || 0) || byRankThenId(a, b)
   function build(m) {
     const node = memberToNode(m)
-    node.children = filtered.filter(c => c.father_id === m.id).sort(byRankThenId).map(build)
+    node.children = filtered.filter(c => lineageParentId(c) === m.id).sort(byRankThenId).map(build)
     return node
   }
   return roots.sort(byGenId).map(build)
@@ -340,8 +356,18 @@ async function updateMember(memberId, node, fatherId, current, ctx) {
   const biography = node.note || ''
   const birth = node.birth || ''
   const death = node.death || ''
-  const newFatherId = fatherId || 0
-  const newGen = ctx && ctx.gen ? ctx.gen : (Number(current.generation) || 1)
+  const newParentId = fatherId || 0
+  const parentIsFemale = !!(ctx && ctx.parentIsFemale)
+  const newFatherId = parentIsFemale ? 0 : newParentId
+  const newMotherId = parentIsFemale ? newParentId : (current.mother_id || 0)
+  // 世代防御（2026-12-24）：内纪必须 ≥1、外纪允许 0（外纪 1 世 = 0），绝不写 0/NaN/负数；
+  // 原来 `(Number(current.generation) || 1)` 会把外纪 0 世当成 1，也会让 ctx.gen 的异常值直接入库。
+  const minGen = genFloor()
+  const curGen = Number(current.generation)
+  const wantGen = Number(ctx && ctx.gen)
+  const newGen = (Number.isFinite(wantGen) && wantGen >= minGen)
+    ? Math.trunc(wantGen)
+    : safeGeneration(Number.isFinite(curGen) ? curGen : minGen, viewMode.value === '外纪' ? '外纪' : '内纪', minGen)
   const newRank = ctx && ctx.rank != null ? ctx.rank : (current.rank || '')
   // 「添加父母」时把母亲（父亲的第一位配偶）回填为生母
   const newMotherSpouse = ctx && ctx.motherSpouseId ? ctx.motherSpouseId : (current.mother_spouse_id || 0)
@@ -352,7 +378,8 @@ async function updateMember(memberId, node, fatherId, current, ctx) {
     (surname + given_name) !== curName ||
     gender !== curGender ||
     newFatherId !== (current.father_id || 0) ||
-    newGen !== (Number(current.generation) || 1) ||
+    newMotherId !== (current.mother_id || 0) ||
+    newGen !== curGen ||
     newRank !== (current.rank || '') ||
     newMotherSpouse !== (current.mother_spouse_id || 0) ||
     birth !== yearOf(current.birth_gregorian) ||
@@ -365,7 +392,7 @@ async function updateMember(memberId, node, fatherId, current, ctx) {
 
   // 基于现有完整数据做部分更新，避免把未同步字段清空
   const payload = {
-    ...current, surname, given_name, gender, father_id: newFatherId,
+    ...current, surname, given_name, gender, father_id: newFatherId, mother_id: newMotherId,
     generation: newGen, rank: newRank, mother_spouse_id: newMotherSpouse, zi, hao, biography
   }
   if (birth !== yearOf(current.birth_gregorian)) payload.birth_gregorian = birth
@@ -375,15 +402,24 @@ async function updateMember(memberId, node, fatherId, current, ctx) {
   return true
 }
 
-// 新建成员。ctx = { gen: 世代, rank: 排行 }
-async function createMember(node, fatherId, ctx) {
+// 新建成员。ctx = { gen: 世代, rank: 排行 }；fatherGen = 父亲库内世代（ctx.gen 异常时兜底）
+async function createMember(node, fatherId, ctx, fatherGen) {
   const { surname, given_name } = splitName(node.name)
+  const minGen = genFloor()
+  const wantGen = Number(ctx && ctx.gen)
+  const fg = Number(fatherGen)
+  const fallback = Number.isFinite(fg) ? Math.trunc(fg) + 1 : minGen
+  const gen = (Number.isFinite(wantGen) && wantGen >= minGen)
+    ? Math.trunc(wantGen)
+    : safeGeneration(fallback, viewMode.value === '外纪' ? '外纪' : '内纪', minGen)
+  const parentIsFemale = !!(ctx && ctx.parentIsFemale)
   const payload = {
     surname,
     given_name,
     gender: node.gender === 'f' ? 2 : 1,
-    father_id: fatherId || 0,
-    generation: ctx && ctx.gen ? ctx.gen : 1,
+    father_id: parentIsFemale ? 0 : (fatherId || 0),
+    mother_id: parentIsFemale ? (fatherId || 0) : 0,
+    generation: gen,
     rank: (ctx && ctx.rank) || '',
     record_type: viewMode.value === '外纪' ? '外纪' : '内纪',
     zi: node.zi || '',
@@ -397,12 +433,16 @@ async function createMember(node, fatherId, ctx) {
   return data.id || null
 }
 
-// 传代树里的配偶称谓（配/继配/娶/聘/侧室）→ 后端 spouses.type（正配/继配/侧室）
-function spouseTypeOf(node, i) {
+// 传代树里的配偶称谓（配/继配/娶/聘/侧室）→ 后端 spouses.type（正配/继配/侧室）。
+// ⚠️ 没显式选称谓时不能一律当「正配」（会把库里原有继配/侧室全刷成正配）：
+//    有旧类型 fallback 就沿用旧类型；新增配偶按次序默认（第 1 位正配，其余继配）。
+function spouseTypeOf(node, i, fallback = '') {
   const role = node.spRoles && node.spRoles[i]
   if (role === '继配') return '继配'
   if (role === '侧室' || role === '娶' || role === '聘') return '侧室'
-  return '正配'
+  if (role === '配' || role === '原配') return '正配'
+  if (fallback) return fallback
+  return i === 0 ? '正配' : '继配'
 }
 
 // 配偶同步：新增 + 改名/改称谓 + 删除（以前只加不删，删除/改名同步不回去）
@@ -413,8 +453,8 @@ async function syncSpouses(memberId, node, current) {
   const stat = { added: 0, updated: 0, removed: 0, list: [] }
   for (let i = 0; i < want.length; i++) {
     const name = want[i]
-    const type = spouseTypeOf(node, i)
     const ex = cur[i]
+    const type = spouseTypeOf(node, i, ex && ex.type ? ex.type : '')
     if (!ex) {
       const { surname, given_name } = splitName(name)
       const { data } = await api.post('/spouses', { member_id: memberId, surname, given_name, type })
@@ -445,7 +485,10 @@ async function syncSpouses(memberId, node, current) {
 //   3) 挂在根上的新节点（「添加父母」建出来的祖先）= 子代世代 − 1；
 //   4) 若由此顶到 0 世或负数（给第 1 世加父母）→ 这一整支世代一起后移，保证最上的还是第 1 世。
 // 排行：树的兄弟次序与库里（排行→出生→id）不一致时，按树的次序写 rank=1..n（否则拖动换长幼刷新即丢）。
-function planTree(tree, existing) {
+// 世代下限：内纪 ≥1；外纪从 0 起编（外纪 1 世 = 0）。传代树同步/新增都按这个下限兜底。
+function genFloor() { return viewMode.value === '外纪' ? 0 : 1 }
+
+function planTree(tree, existing, minGen = 1) {
   const out = new Map()
   const memberOf = n => {
     const mm = /^m(\d+)$/.exec(n.id || '')
@@ -457,7 +500,7 @@ function planTree(tree, existing) {
   ;(function seed(n) {
     for (const c of (n.children || [])) {
       const m = memberOf(c)
-      if (m) dbGen.set(c.id, Math.max(1, Number(m.generation) || 1))
+      if (m) dbGen.set(c.id, Math.max(minGen, Number(m.generation) || minGen))
       seed(c)
     }
   })(tree)
@@ -473,8 +516,8 @@ function planTree(tree, existing) {
       let g
       let delta = 0
       if (cm) {
-        const d = dbGen.get(c.id) || 1
-        const moved = parentMemberId != null && Number(cm.father_id || 0) !== parentMemberId
+        const d = dbGen.has(c.id) ? dbGen.get(c.id) : minGen
+        const moved = parentMemberId != null && lineageParentId(cm) !== parentMemberId
         if (parentMemberId != null && (moved || parentDelta !== 0)) {
           g = moved ? (parentGen == null ? d : parentGen + 1) : d + parentDelta
           delta = g - d
@@ -490,11 +533,11 @@ function planTree(tree, existing) {
           ;(function collect(x) {
             for (const k of (x.children || [])) {
               const km = memberOf(k)
-              if (km) known.push(dbGen.get(k.id) || 1)
+              if (km) known.push(dbGen.has(k.id) ? dbGen.get(k.id) : minGen)
               collect(k)
             }
           })(c)
-          g = known.length ? Math.min(...known) - 1 : 1
+          g = known.length ? Math.min(...known) - 1 : minGen
         }
       }
       gen.set(c.id, g)
@@ -503,19 +546,19 @@ function planTree(tree, existing) {
   }
   walk(tree, null, null, 0)
 
-  // 3) 顶到 0 世/负数 → 该支整体后移，最上的仍是第 1 世
+  // 3) 顶到下限以下（内纪 0 世/负数、外纪负数）→ 该支整体后移，最上的仍是最小合法世代
   const shifted = []
   for (const c of (tree.children || [])) {
     const g = gen.get(c.id)
-    if (g != null && g < 1) {
-      const shift = 1 - g
+    if (g != null && g < minGen) {
+      const shift = minGen - g
       ;(function bump(n) {
         for (const k of (n.children || [])) {
-          gen.set(k.id, (gen.get(k.id) == null ? 1 : gen.get(k.id)) + shift)
+          gen.set(k.id, (gen.get(k.id) == null ? minGen : gen.get(k.id)) + shift)
           bump(k)
         }
       })(c)
-      gen.set(c.id, 1)
+      gen.set(c.id, minGen)
       shifted.push({ node: c, shift })
     }
   }
@@ -596,7 +639,7 @@ async function syncToSystem() {
   syncShiftWarn.value = ''
   try {
     const existing = new Map((cachedMembers || []).map(m => [m.id, m]))
-    const { shifted } = planTree(JSON.parse(raw), existing)
+    const { shifted } = planTree(JSON.parse(raw), existing, genFloor())
     if (shifted.length) {
       const names = shifted.map(s => ((s.node.children || [])[0] || {}).name).filter(Boolean).slice(0, 3)
       syncShiftWarn.value = `向第 1 世${names.length ? '「' + names.join('、') + '」' : ''}上方新增了父母：保存后该支系整体后移一世（第 1 世 → 第 2 世）。`
@@ -638,35 +681,42 @@ async function doSync() {
     }
 
     // 一次算好世代/排行规划（新增的祖先节点也要拿到正确世代）
-    const { plan, shifted } = planTree(tree, existing)
+    const { plan, shifted } = planTree(tree, existing, genFloor())
     const newMemberIds = new Set()      // 本次新建的成员（「添加父母」建出来的父亲）
     const spouseListOf = new Map()      // memberId → 同步后的配偶列表
 
     async function walk(node, fatherId) {
+      const parentIsFemale = node && node.gender === 'f'
       for (const child of (node.children || [])) {
         let memberId = null
         const mm = /^m(\d+)$/.exec(child.id || '')
         if (mm) memberId = parseInt(mm[1], 10)
-        const ctx = { ...(plan.get(child.id) || {}) }
+        const ctx = { ...(plan.get(child.id) || {}), parentIsFemale }
 
         let curId = memberId
         if (memberId && existing.has(memberId)) {
           // 「＋父母」新建的父亲：把母亲（父亲的第一位配偶）回填为该成员的生母，父母 id 都落全
-          if (newMemberIds.has(fatherId) && !Number(existing.get(memberId).mother_spouse_id)) {
+          if (!parentIsFemale && newMemberIds.has(fatherId) && !Number(existing.get(memberId).mother_spouse_id)) {
             const fatherSpouses = spouseListOf.get(fatherId) || []
             if (fatherSpouses.length) ctx.motherSpouseId = fatherSpouses[0].id
           }
           if (await updateMember(memberId, child, fatherId, existing.get(memberId), ctx)) updated++
         } else {
-          curId = await createMember(child, fatherId, ctx)
+          curId = await createMember(child, fatherId, ctx, (existing.get(fatherId) || {}).generation)
           if (curId) {
             child.id = 'm' + curId
             newMemberIds.add(curId)
             // 新建成员也补进 existing：后续排行/世代/配偶判断才不会漏
             existing.set(curId, {
               id: curId, name: child.name || '', surname: '', given_name: '',
-              gender: child.gender === 'f' ? 2 : 1, generation: ctx.gen || 1,
-              rank: ctx.rank || '', father_id: fatherId || 0, no_heir: 0,
+              gender: child.gender === 'f' ? 2 : 1,
+              generation: (Number.isFinite(Number(ctx.gen)) && Number(ctx.gen) >= genFloor())
+                ? Math.trunc(Number(ctx.gen))
+                : genFloor(),
+              rank: ctx.rank || '',
+              father_id: parentIsFemale ? 0 : (fatherId || 0),
+              mother_id: parentIsFemale ? (fatherId || 0) : 0,
+              no_heir: 0,
               zi: child.zi || '', hao: child.hao || '', biography: child.note || '',
               birth_gregorian: child.birth || '', death_gregorian: child.death || '',
               spouses: []

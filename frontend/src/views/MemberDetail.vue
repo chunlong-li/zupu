@@ -47,10 +47,12 @@
               <span v-if="a.father_id" class="clickable" @click="goMember(a.father_id)">{{ a.father_name || getMemberName(a.father_id) }}</span>
               <span v-else>{{ a.father_text || '—' }}</span>
               <template v-if="a.mother_id">
-                <span class="label" style="margin-left:8px">{{ a.kind === '养父' ? '养母' : '嗣母' }}</span>
+                <span class="label" style="margin-left:8px">{{ a.kind === '养父' ? '养母' : (a.kind === '嗣祖' ? '嗣祖母' : '嗣母') }}</span>
                 <span class="clickable" @click="goMember(a.mother_id)">{{ a.mother_name || getMemberName(a.mother_id) }}</span>
               </template>
             </div>
+            <!-- 嗣祖：本人是孙辈过继给祖辈承嗣 → 与行传/谱书同口径「出继X为嗣孙」 -->
+            <div class="info-item" v-if="zuAdoptText"><span class="label">承嗣</span><span>{{ zuAdoptText }}</span></div>
             <div class="info-item" v-if="member.birth_father_text"><span class="label">生父（谱外）</span><span>{{ member.birth_father_text }}</span></div>
             <div class="info-item"><span class="label">生父</span><span class="clickable" @click="goMember(member.father_id)">{{ getMemberName(member.father_id) }}</span></div>
             <div class="info-item"><span class="label">生母</span><span class="clickable" @click="goMother()">{{ getMotherName() }}</span></div>
@@ -135,6 +137,12 @@
               <div class="spouse-extra" v-if="s.education">学历：{{ s.education }}</div>
               <div class="spouse-extra">生卒：{{ formatLifeDates(s) }}</div>
               <div class="spouse-actions" v-if="canEdit()">
+                <el-tooltip v-if="sortedSpouses.length > 1" :disabled="!spouseMoveTip(s, si, -1)" :content="spouseMoveTip(s, si, -1)" placement="top">
+                  <span><el-button size="small" text :disabled="!canMoveSpouse(s, si, -1) || spouseOrderBusy" @click="moveSpouse(s, -1)">↑ 上移</el-button></span>
+                </el-tooltip>
+                <el-tooltip v-if="sortedSpouses.length > 1" :disabled="!spouseMoveTip(s, si, 1)" :content="spouseMoveTip(s, si, 1)" placement="top">
+                  <span><el-button size="small" text :disabled="!canMoveSpouse(s, si, 1) || spouseOrderBusy" @click="moveSpouse(s, 1)">↓ 下移</el-button></span>
+                </el-tooltip>
                 <el-button size="small" text @click="openSpouseDialog(s)">编辑</el-button>
                 <el-button size="small" text type="danger" @click="deleteSpouse(s.id)">删除</el-button>
               </div>
@@ -221,7 +229,15 @@
             <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ genderText(ch.gender) }}</span>
             <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
-          <el-empty v-if="!children.length" description="暂无子女记录" :image-size="40" />
+          <!-- 承嗣祖辈名下：嗣孙Y（多位用「、」） -->
+          <div class="child-item" v-if="adoptedGrandsons.length">
+            <span class="child-sub" style="margin-right:6px">嗣孙</span>
+            <template v-for="(g, gi) in adoptedGrandsons" :key="'zs' + g.id">
+              <span v-if="gi">、</span>
+              <router-link :to="`/member/${g.id}`" class="child-link">{{ g.name || (g.surname || '') + (g.given_name || '') }}</router-link>
+            </template>
+          </div>
+          <el-empty v-if="!children.length && !adoptedGrandsons.length" description="暂无子女记录" :image-size="40" />
         </el-card>
       </el-col>
     </el-row>
@@ -248,7 +264,13 @@
           <el-col :span="12"><el-form-item label="姓"><el-input v-model="spouseForm.surname" placeholder="配偶姓氏" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="名"><el-input v-model="spouseForm.given_name" placeholder="配偶名" /></el-form-item></el-col>
         </el-row>
-        <el-form-item label="类型"><el-select v-model="spouseForm.type"><el-option label="正配" value="正配" /><el-option label="继配" value="继配" /><el-option label="侧室" value="侧室" /></el-select></el-form-item>
+        <el-form-item label="类型"><el-select v-model="spouseForm.type"><el-option :label="zhengpeiOptionLabel" value="正配" /><el-option label="继配" value="继配" /><el-option label="侧室" value="侧室" /></el-select></el-form-item>
+        <el-form-item label="婚次">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <el-input v-model="spouseForm.sort_order" :placeholder="spouseForm.id ? '留空 = 保持原婚次' : '留空 = 自动排本类最后'" style="width:150px" inputmode="numeric" />
+            <span style="color:#909399;font-size:12px">第 N 任（{{ spouseForm.type || '该名分' }}可填第 {{ spouseOrderRangeForForm.min }}~{{ spouseOrderRangeForForm.max }} 任，≤{{ spouseOrderMax }}）；名分优先：正配永远在最前，继配/侧室不能越过正配，要排第一请先把名分改为正配；{{ spouseForm.id ? '留空 = 保持原婚次' : '留空 = 自动排本类最后' }}；与已有婚次冲突时同类其余自动顺延</span>
+          </div>
+        </el-form-item>
         <el-form-item label="婚姻状态">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-select v-model="spouseForm.marital_status" style="width:170px"
@@ -561,8 +583,9 @@ import HanziPicker from '../components/HanziPicker.vue'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
 import { genderText } from '../utils/gender'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
-import { isJiantiao } from '../utils/adoptInfo'
-import { MARITAL_OPTIONS, sortSpousesByOrder, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, spouseMarkSuffix } from '../utils/spouseStatus'
+import { isJiantiao, zuNames } from '../utils/adoptInfo'
+import { normalizeMemberGeneration } from '../utils/memberGeneration'
+import { MARITAL_OPTIONS, sortSpousesByOrder, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, spouseMarkSuffix, parseSpouseSortOrder, spouseOrderRange, spouseTypeRank } from '../utils/spouseStatus'
 
 const buildId = __BUILD_ID__ || 'dev'
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -646,6 +669,22 @@ const children = ref([])
 const allMembers = ref([])
 const branches = ref([])
 const relations = ref({})
+// 嗣祖：本人「出继X为嗣孙」的详情文案（与后端 adoptionText 同口径）
+const zuAdoptText = computed(() => {
+  const names = zuNames(member)
+  if (!names.length) return ''
+  const who = names.join('、')
+  const bio = String(member.birth_father_text || '').trim()
+  if ((Number(member.father_id) || 0) > 0) return '出继' + who + '为嗣孙'
+  if (bio) return '自' + bio + '收养，为' + who + '嗣孙'
+  return '出继' + who + '为嗣孙'
+})
+// 承嗣祖辈名下：谁过继给我当嗣孙（adoptions.kind=嗣祖 && father_id=本人）
+const adoptedGrandsons = computed(() => {
+  const id = Number(member.id) || 0
+  if (!id) return []
+  return (allMembers.value || []).filter(m => (m.adoptions || []).some(a => String(a.kind || '').trim() === '嗣祖' && Number(a.father_id) === id))
+})
 const attachments = ref([])
 const uploadHeaders = computed(() => ({ Authorization: 'Bearer ' + (localStorage.getItem('token') || '') }))
 const mediaViewer = reactive({ show: false, type: '', path: '', title: '' })
@@ -799,7 +838,11 @@ function onFatherChange(fid) {
     }
   })
   if (father) {
-    editForm.generation = father.generation + 1
+    // 世代防御：父世代缺失/NaN 时绝不产出 NaN（NaN→JSON null→后端 0，会把成员写成 0 世）
+    const fg = Number(father.generation)
+    if (Number.isFinite(fg) && (editForm.record_type === '外纪' || fg > 0)) {
+      editForm.generation = Math.max(editForm.record_type === '外纪' ? 0 : 1, Math.trunc(fg) + 1)
+    }
     // 自动继承父亲的房支：未手动选择房支时，跟随父亲
     if ((!editForm.branch_id || editForm.branch_id === 0) && father.branch_id) {
       editForm.branch_id = father.branch_id
@@ -817,7 +860,12 @@ function onSonChange(sid) {
   }
   const son = allMembers.value.find(m => m.id === sid)
   if (son) {
-    editForm.generation = son.generation - 1
+    const sg = Number(son.generation)
+    if (Number.isFinite(sg)) {
+      editForm.generation = editForm.record_type === '外纪'
+        ? Math.max(0, Math.trunc(sg) - 1)
+        : Math.max(1, Math.trunc(sg) - 1)
+    }
   }
 }
 
@@ -838,7 +886,68 @@ const editMotherCandidates = ref([])    // 编辑时生母下拉选项
 
 // 继配排序：继配在原配之后
 const hasOriginalSpouse = computed(() => spouses.value.some(s => s.type === '正配'))
+// 「另一位」正配：新增时=已有任何正配；编辑时=除本人外还有正配（只提示，不改任何已有数据）
+const hasOtherOriginalSpouse = computed(() => spouses.value.some(s => s.type === '正配' && Number(s.id) !== Number(spouseForm.id || 0)))
+const zhengpeiOptionLabel = computed(() => (hasOtherOriginalSpouse.value ? '正配（已有正配，通常应选继配）' : '正配'))
 const sortedSpouses = computed(() => sortSpousesByOrder(spouses.value))
+// 婚次（可编辑入口）：上/下移调用现有 PUT /spouses/:id（带 sort_order），后端按名次重排
+const spouseOrderBusy = ref(false)
+const spouseOrderMax = computed(() => {
+  const list = spouses.value || []
+  if (!spouseForm.id) return list.length + 1
+  const cur = list.find(x => x.id === spouseForm.id)
+  return Math.max(list.length, Number(cur && cur.sort_order) || 0, 1)
+})
+// 弹窗里当前名分可填的婚次区间（正配区块 / 继配区块 / 侧室区块）
+const spouseOrderRangeForForm = computed(() => spouseOrderRange(spouses.value, spouseForm.type, spouseForm.id))
+
+// 上/下移是否允许：除首尾外，还要守住名分区块（正配永远在继配/侧室之前）
+function canMoveSpouse(s, si, dir) {
+  const list = sortedSpouses.value
+  const target = si + dir
+  if (target < 0 || target >= list.length) return false
+  const range = spouseOrderRange(list, s.type, s.id)
+  const targetPos = target + 1
+  return targetPos >= range.min && targetPos <= range.max
+}
+
+// 按钮被名分规则挡住时的提示（禁用按钮上也用 tooltip 说明原因）
+function spouseMoveTip(s, si, dir) {
+  if (canMoveSpouse(s, si, dir)) return ''
+  const list = sortedSpouses.value
+  if (si < 0 || si >= list.length) return ''
+  if (dir < 0 && si === 0) return ''
+  if (dir > 0 && si === list.length - 1) return ''
+  if (dir < 0 && si === 1 && spouseTypeRank(s.type) !== 1) return '要排到第一，请把名分改为正配'
+  return '名分顺序固定（正配→继配→侧室），只能在同一名分类别内调整婚次；要越过名分请先修改「类型」'
+}
+
+async function moveSpouse(s, dir) {
+  if (spouseOrderBusy.value) return
+  const list = sortedSpouses.value
+  const idx = list.findIndex(x => x.id === s.id)
+  if (idx < 0) return
+  if (!canMoveSpouse(s, idx, dir)) {
+    const tip = spouseMoveTip(s, idx, dir)
+    if (tip) ElMessage.warning(tip)
+    return
+  }
+  const target = idx + dir
+  spouseOrderBusy.value = true
+  try {
+    const r = await api.put(`/spouses/${s.id}`, { ...s, sort_order: target + 1 })
+    if (r.data && r.data.draft) {
+      ElMessage.success(r.data.message || '已提交审核')
+    } else {
+      ElMessage.success('婚次已调整')
+    }
+    await load()
+  } catch (e) {
+    ElMessage.error('调整婚次失败：' + (e?.response?.data?.error || e.message || '未知错误'))
+  } finally {
+    spouseOrderBusy.value = false
+  }
+}
 
 // 无嗣：标记后禁用「添加子女」，世系图标注「无嗣」
 async function toggleNoHeir(val) {
@@ -1126,6 +1235,10 @@ async function saveMember() {
   if (!payload.branch_id) payload.branch = ''
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era
   normalizeDeathFields(payload)
+  // 世代防御（提交前）：内纪必须 ≥1 的整数；NaN/''/0 → 编辑保留原值 / 新增拦住并提示
+  const genCheck = normalizeMemberGeneration(payload, { old: (allMembers.value || []).find(x => Number(x.id) === Number(editForm.id)) || null })
+  if (genCheck.blocked) { ElMessage.warning(genCheck.message); return }
+  if (genCheck.message) ElMessage.warning(genCheck.message)
   // birth_gregorian 已由 convertDate 设置，不再从 birth_date 覆盖
   delete payload.birth_date
   delete payload.birth_calendar
@@ -1214,6 +1327,11 @@ function openAddChild() {
   editingNew.value = true
   // 使用与编辑/新增成员相同的弹窗，预填父亲为当前成员
   const autoMotherId = motherSpouseCandidates.value.length > 0 ? motherSpouseCandidates.value[0].id : 0
+  // 女性成员且没有配偶：直接「添加子女」时不算父亲，应写进母亲字段（mother_id=本人 id）。
+  // 原来无条件把当前成员 id 写进 father_id，女性 id 就落到了生父，编辑弹窗里生父下拉按性别
+  // 过滤找不到她，只能显示原始 id（144）。有配偶时保持旧口径（father_id + mother_spouse_id）不变。
+  const femaleNoSpouse = Number(member.gender) === 2 &&
+    (spouses.value || []).length === 0 && (motherSpouseCandidates.value || []).length === 0
   Object.assign(editForm, {
     id: 0,
     // 开关开时子女默认随父亲的姓（外姓父亲的孩子别一律填本族姓，会拼成「李陈某某」）；
@@ -1231,12 +1349,13 @@ function openAddChild() {
     birth_ganzhi: '',
     birth_era: '',
     death_gregorian: '',
-    father_id: parseInt(memberId),
-    mother_id: null,
-    mother_spouse_id: autoMotherId || null,
+    father_id: femaleNoSpouse ? null : parseInt(memberId),
+    mother_id: femaleNoSpouse ? parseInt(memberId) : null,
+    mother_spouse_id: femaleNoSpouse ? null : (autoMotherId || null),
     adoptions: [],
     foster_father_id: 0,
-    generation: member.generation + 1,
+    // 世代防御：member.generation 缺失/NaN 时按 1 兜底（NaN→JSON null→后端 0）
+    generation: Math.max(1, (Number.isFinite(Number(member.generation)) ? Math.trunc(Number(member.generation)) : 0) + 1),
     generation_word: '',
     clan_type: '本生',
     lineage_side: '',
@@ -1271,7 +1390,7 @@ function openSpouseDialog(s = null) {
     copy.birth_hour = copy.birth_hour || ''
     copy.death_hour = copy.death_hour || ''
     copy.marital_status = copy.marital_status || ''
-    copy.sort_order = copy.sort_order || 0
+    copy.sort_order = copy.sort_order > 0 ? String(copy.sort_order) : ''
     // 去世标记（已故/失考/不详…）回显到卒年框，保存时再转回 death_era，避免“留空=在世”误判
     if (isDeathMark(copy.death_era) && !copy.death_gregorian) copy.death_gregorian = String(copy.death_era).trim()
     const lunarB = copy.birth_calendar === 'lunar' ? lunarTextToInput(copy.birth_lunar) : ''
@@ -1282,10 +1401,13 @@ function openSpouseDialog(s = null) {
     spouseInitDeathDate.value = copy.death_date
     Object.assign(spouseForm, copy)
   } else {
+    // 默认名分按已有配偶推：没有配偶 → 正配；已有配偶（尤其已有正配）→ 继配。
+    // 婚次留空 = 后端自动排在本名分类别最后，不再默认塞一个「正配」。
+    const defaultType = spouses.value.length === 0 ? '正配' : '继配'
     Object.assign(spouseForm, {
       id: 0, member_id: parseInt(memberId),
       surname: '', given_name: '',
-      name: '', type: '正配', family: '', marital_status: '', sort_order: 0,
+      name: '', type: defaultType, family: '', marital_status: '', sort_order: '',
       birth_calendar: 'solar', birth_date: '', birth_hour: '',
       death_calendar: 'solar', death_date: '', death_hour: '',
       birth_gregorian: '', death_gregorian: '',
@@ -1300,10 +1422,33 @@ function openSpouseDialog(s = null) {
 
 async function saveSpouse() {
   if (spouseSaving.value) return
+  // 婚次：正整数 1~N；留空 = 新增排本类最后 / 编辑保持原值；
+  // 名分优先：第 1 任只能正配，继配/侧室不能越过正配，超出本名分区间的婚次会被拦
+  const curSpouse = spouseForm.id ? spouses.value.find(x => x.id === spouseForm.id) : null
+  const keepOrder = !!curSpouse && curSpouse.type === spouseForm.type &&
+    String(curSpouse.sort_order || '') === String(spouseForm.sort_order || '').trim()
+  const order = parseSpouseSortOrder(spouseForm.sort_order, spouseOrderMax.value, {
+    list: spouses.value, type: spouseForm.type, excludeId: spouseForm.id, keep: keepOrder
+  })
+  if (!order.ok) {
+    ElMessage.warning(order.message)
+    return
+  }
+  // 新增时硬选「正配」且已有正配（含历史误存的多位）→ 确认一次；取消不写库。
+  if (!spouseForm.id && spouseForm.type === '正配' && hasOtherOriginalSpouse.value) {
+    try {
+      await ElMessageBox.confirm('已有正配，确定再加一位正配吗？通常应为继配', '确认名分', {
+        confirmButtonText: '仍然保存', cancelButtonText: '返回修改', type: 'warning'
+      })
+    } catch (e) {
+      return
+    }
+  }
   await spouseConvertDate()        // 出生换算
   await spouseDeathConvertDate()   // 卒年/卒期换算
   const payload = { ...spouseForm }
   payload.name = (payload.surname || '') + (payload.given_name || '')
+  payload.sort_order = order.value
   delete payload.birth_date
   delete payload.death_date
 

@@ -202,9 +202,10 @@ import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { formatLifeDates } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR_TRAD } from '../utils/memberFlags'
-import { adoptInMark } from '../utils/adoptInfo'
+import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive, sortSpousesByOrder } from '../utils/spouseGroups'
 import { spouseMaritalMark, spouseStatusLabel } from '../utils/spouseStatus'
+import { lineageParentId } from '../utils/lineage'
 
 const router = useRouter()
 
@@ -279,7 +280,7 @@ const tree = computed(() => {
   // 出继/入继/收养：承嗣父下挂本人（带子嗣），生父下挂一个「出继」副本（不带子嗣）
   byId.forEach(node => {
     if (node.clan_type === '出继外姓') node._outMark = '出继外姓'
-    const bioId = node.father_id || 0
+    const bioId = lineageParentId(node) // 无生父时取生母（女性成员生女儿）
     const adoptId = node.adopt_father_id || 0
     const useAdopt = adoptId > 0 && adoptId !== bioId && byId.has(adoptId)
     if (useAdopt) {
@@ -290,8 +291,11 @@ const tree = computed(() => {
         byId.get(bioId).children.push({ ...node, children: [], _outMark: '出继', _inMark: '', _uid: node.id + '-out' })
       }
     } else if (bioId && byId.has(bioId)) {
+      // 嗣祖（孙辈过继给祖辈）：不改树挂载（仍跟生父，避免隔代断行），只在本人名下标注「嗣孙」
+      if (hasZu(node)) node._inMark = zuMark(node)
       byId.get(bioId).children.push(node)
     } else {
+      if (hasZu(node)) node._inMark = zuMark(node)
       roots.push(node)
     }
   })

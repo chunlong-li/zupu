@@ -58,8 +58,9 @@
 import { ref, computed, onMounted } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
-import { adoptInMark } from '../utils/adoptInfo'
+import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { lineageParentId } from '../utils/lineage'
 import BookPageChrome from './BookPageChrome.vue'
 
 defineProps({ tanghao: { type: String, default: '族譜' } })
@@ -108,7 +109,8 @@ function rankChars(m) {
 function markCols(m, hasKids) {
   let mark = ''
   if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
-  else if (m.adopt_father_id) mark = adoptInMark(m, (m.father_id || 0) > 0)
+  else if (m.adopt_father_id) mark = adoptInMark(m, lineageParentId(m) > 0)
+  else if (hasZu(m)) mark = zuMark(m)
   else if (m.no_heir && !hasKids) mark = '无嗣'
   const cols = []
   String(mark).split('，').filter(Boolean).forEach((ph) => {
@@ -131,7 +133,7 @@ const pages = computed(() => {
     const byId = new Map(list.map(m => [m.id, m]))
     const childrenOf = new Map()
     list.forEach((m) => {
-      const f = m.father_id || 0
+      const f = lineageParentId(m)
       if (!byId.has(f)) return
       if (!childrenOf.has(f)) childrenOf.set(f, [])
       childrenOf.get(f).push(m)
@@ -192,7 +194,7 @@ const pages = computed(() => {
         // 父比子女宽时，把游标推到父的右沿之后，免得下一个子树压上来
         cursor = Math.max(cursor, cx + rpOf(id) + COL_GAP)
       }
-      const rootsIn = ids.filter(id => !set.has(byId.get(id)?.father_id || 0))
+      const rootsIn = ids.filter(id => !set.has(lineageParentId(byId.get(id))))
       rootsIn.forEach((r, i) => { if (i) cursor += 20; place(r, 0) })
       const natW = Math.max(...ids.map(id => nx.get(id) + rpOf(id))) + 8
       // ② 超过一带宽就按 x 折成上下几带
@@ -234,8 +236,8 @@ const pages = computed(() => {
     rawBlocks.forEach((b) => {
       const one = laid(b.ids)
       const set = new Set(b.ids)
-      const headId = b.ids.find(id => !set.has(byId.get(id)?.father_id || 0)) || b.ids[0]
-      pieces.push({ ...b, ...one, headId, parentId: byId.get(headId)?.father_id || 0 })
+      const headId = b.ids.find(id => !set.has(lineageParentId(byId.get(id)))) || b.ids[0]
+      pieces.push({ ...b, ...one, headId, parentId: lineageParentId(byId.get(headId)) })
     })
 
     /* ===== 4. 生成绘制数据（节点 / 连线 / 世代行）；跨带的父子线在两条带之间绕过去 ===== */

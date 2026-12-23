@@ -87,7 +87,8 @@ func TestSpouseStatusClosed(t *testing.T) {
 	}
 }
 
-// 排序：有婚次按 sort_order；没有婚次的（导入/老接口）排最后，再按 正配→继配→侧室→id。
+// 排序：先按名分类别（正配→继配→侧室→其它），同一类里按 sort_order；
+// 没有婚次的（导入/老接口）在同类里排最后，再按 id。
 func TestSpouseOrderClause(t *testing.T) {
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
@@ -120,8 +121,8 @@ func TestSpouseOrderClause(t *testing.T) {
 		}
 		got = append(got, id)
 	}
-	// 有婚次：5(sort=1) → 4(sort=2)；没婚次的排最后，按 正配→继配→侧室→id：1 → 2 → 3
-	want := []int{5, 4, 1, 2, 3}
+	// 名分优先：正配区块 5(sort=1) → 1(无婚次)；继配区块 4(sort=2) → 2(无婚次)；侧室 3
+	want := []int{5, 1, 4, 2, 3}
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -146,6 +147,50 @@ func TestSpouseOrderClause(t *testing.T) {
 	for i := range want2 {
 		if got2[i] != want2[i] {
 			t.Fatalf("老数据顺序 got %v, want %v", got2, want2)
+		}
+	}
+}
+
+// 名分优先于婚次：继配 sort_order=1、正配 sort_order=2 时，正配仍然排最前。
+func TestSpouseOrderTypePriority(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE spouses (id INTEGER PRIMARY KEY, member_id INTEGER, type TEXT, sort_order INTEGER DEFAULT 0)`); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(id int, typ string, order int) {
+		if _, err := db.Exec(`INSERT INTO spouses (id, member_id, type, sort_order) VALUES (?,1,?,?)`, id, typ, order); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(1, "继配", 1)
+	insert(2, "正配", 2)
+	insert(3, "继配", 2)
+	insert(4, "侧室", 1)
+	rows, err := db.Query(`SELECT id FROM spouses` + spouseOrderClause)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := []int{}
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, id)
+	}
+	// 正配 2 最前；继配里 sort=1 的 1 在 sort=2 的 3 前；侧室 4 最后
+	want := []int{2, 1, 3, 4}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("order got %v, want %v", got, want)
 		}
 	}
 }

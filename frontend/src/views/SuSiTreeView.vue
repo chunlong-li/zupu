@@ -185,9 +185,10 @@ import FontPicker from '../components/FontPicker.vue'
 import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { memberKnown, lostContactText, NO_HEIR_TRAD } from '../utils/memberFlags'
-import { adoptInMark } from '../utils/adoptInfo'
+import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
 import { groupChildrenByMother, motherGroupIndex, lineGroupRank, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive, sortSpousesByOrder } from '../utils/spouseGroups'
 import { spouseMaritalMark, spouseStatusLabel } from '../utils/spouseStatus'
+import { lineageParentId } from '../utils/lineage'
 
 const router = useRouter()
 
@@ -382,7 +383,7 @@ const tree = computed(() => {
   // 出繼/入繼/收養：承嗣父下掛本人（帶子嗣），生父下掛「出繼」副本（不帶子嗣）
   byId.forEach(node => {
     if (node.clan_type === '出继外姓') node._outMark = '出继外姓'
-    const bioId = node.father_id || 0
+    const bioId = lineageParentId(node) // 无生父时取生母（女性成员生女儿）
     const adoptId = node.adopt_father_id || 0
     const useAdopt = adoptId > 0 && adoptId !== bioId && byId.has(adoptId)
     if (useAdopt) {
@@ -393,8 +394,11 @@ const tree = computed(() => {
         byId.get(bioId).children.push({ ...node, children: [], _outMark: '出繼', _inMark: '', _uid: node.id + '-out' })
       }
     } else if (bioId && byId.has(bioId)) {
+      // 嗣祖（孫輩過繼給祖輩）：不改樹掛載（仍跟生父，避免隔代斷行），只在本人名下標注「嗣孫」
+      if (hasZu(node)) node._inMark = zuMark(node, { trad: true })
       byId.get(bioId).children.push(node)
     } else {
+      if (hasZu(node)) node._inMark = zuMark(node, { trad: true })
       roots.push(node)
     }
   })
@@ -408,10 +412,8 @@ const tree = computed(() => {
   const collectAll = (n) => { allNodes.push(n); (n.children || []).forEach(collectAll) }
   roots.forEach(collectAll)
 
-  // 女兒（若顯示）作為末端節點：不延續子孫
-  byId.forEach(node => {
-    if (node.isDaughter) node.children = []
-  })
+  // 女兒（若顯示）傳統上作為末端節點；但若她名下有子女（女儿生女儿 / 招赘续房），
+  // 子女已按母亲（mother_id）挂在她名下，这里不再清空 children，避免整支消失。
 
   // 失考 / 無嗣 / 出繼·入繼 等「框右側豎排標注」文本，先算好列（佈局時要把標注寬度計入右延伸）
   function annotTextOf(n) {

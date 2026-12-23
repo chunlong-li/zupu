@@ -116,6 +116,8 @@ var ioCols = []ioColumn{
 	{Key: "dna_mito", Label: "DNA线粒体", Aliases: []string{"线粒体", "mtDNA"}, Priv: "dna", ReadOnly: true},
 	{Key: "created_at", Label: "创建时间", ReadOnly: true},
 	{Key: "updated_at", Label: "更新时间", ReadOnly: true},
+	// 嗣祖（孙辈过继给祖辈承嗣）：放在「归属」之前（测试/约定要求「归属」保持最后一列）
+	{Key: "zu_names", Label: "嗣祖", Aliases: []string{"嗣祖姓名"}},
 	// 归属（兼祧子女归哪一房）：放末尾，兼容旧模板/旧 CSV 的列顺序
 	{Key: "lineage_side", Label: "归属", Aliases: []string{"lineage_side", "生父线", "嗣父线"}},
 }
@@ -374,7 +376,7 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 	if all, err := loadMemberLite(h.DB); err == nil {
 		lite = all
 	}
-	// 过继/收养关系（嗣父、养父）→ 导出的「嗣父」「养父」两列
+	// 过继/收养关系（嗣父、养父、嗣祖）→ 导出的「嗣父」「养父」「嗣祖」三列
 	if ars, err := h.DB.Query(`SELECT a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父')
 		FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id
 		ORDER BY a.member_id, a.sort_order, a.id`); err == nil {
@@ -482,10 +484,12 @@ func exportCell(m exportMember, key string) string {
 		return m.ClanType
 	case "birth_father_text":
 		return m.BirthFatherText
-	case "foster_names", "raise_names":
+	case "foster_names", "raise_names", "zu_names":
 		kind := "嗣父"
 		if key == "raise_names" {
 			kind = "养父"
+		} else if key == "zu_names" {
+			kind = "嗣祖"
 		}
 		names := []string{}
 		for _, a := range m.Adoptions {
@@ -1884,7 +1888,7 @@ func (h *MemberIOHandler) decideAction(r *importRow, all map[int64]*memberLite, 
 
 // prepareCreate 组装新增成员
 
-// parseImportAdoptions 解析导入列里的嗣父/养父：多人用「、，,;」分隔；
+// parseImportAdoptions 解析导入列里的嗣父/养父/嗣祖：多人用「、，,;」分隔；
 // 能在本谱查到同名成员（唯一）就记 father_id，否则原样存成谱外文本。
 func (h *MemberIOHandler) parseImportAdoptions(raw, kind string) []Adoption {
 	raw = strings.TrimSpace(raw)
@@ -1991,9 +1995,10 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 	setStr("clan_type", &m.ClanType)
 	setStr("record_type", &m.RecordType)
 	setStr("birth_father_text", &m.BirthFatherText)
-	// 嗣父/养父：多人用「、」「，」「;」分隔；本谱能查到同名成员就存 id，否则留作文本
+	// 嗣父/养父/嗣祖：多人用「、」「，」「;」分隔；本谱能查到同名成员就存 id，否则留作文本
 	m.Adoptions = append(m.Adoptions, h.parseImportAdoptions(r.Raw["foster_names"], "嗣父")...)
 	m.Adoptions = append(m.Adoptions, h.parseImportAdoptions(r.Raw["raise_names"], "养父")...)
+	m.Adoptions = append(m.Adoptions, h.parseImportAdoptions(r.Raw["zu_names"], "嗣祖")...)
 	setStr("birth_calendar", &m.BirthCalendar)
 	setStr("birth_gregorian", &m.BirthGregorian)
 	setStr("birth_lunar", &m.BirthLunar)
@@ -2020,6 +2025,11 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 	}
 	if m.RecordType == "外纪" && m.Generation < 0 {
 		m.Generation = 0
+	}
+	// 世代防御：内纪必须 ≥1（导入表里显式写 0 视为未填，按第 1 世并提示）；外纪允许 0 起编
+	if m.RecordType != "外纪" && m.Generation < 1 {
+		m.Generation = 1
+		r.Warns = append(r.Warns, "内纪世代必须 ≥ 1，已按第 1 世导入")
 	}
 	// 房支：branch_id 有值时同步名称
 	if m.BranchID > 0 && m.Branch == "" {
@@ -2218,8 +2228,17 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 		}
 	}
 	if r.Raw["generation"] != "" && old.Generation != r.Generation {
-		changes = append(changes, "世代")
-		old.Generation = r.Generation
+		// 世代防御：内纪不允许被导入成 0/负数（保留原值并提示）；外纪允许 0 起编
+		newType := old.RecordType
+		if v := strings.TrimSpace(r.Raw["record_type"]); v != "" {
+			newType = v
+		}
+		if newType != "外纪" && r.Generation < 1 {
+			r.Warns = append(r.Warns, "内纪世代必须 ≥ 1，忽略导入的世代 "+strconv.Itoa(r.Generation)+"（保留原值）")
+		} else {
+			changes = append(changes, "世代")
+			old.Generation = r.Generation
+		}
 	}
 	if r.Gender != old.Gender && r.Raw["gender"] != "" {
 		changes = append(changes, "性别")
@@ -2610,6 +2629,13 @@ func (h *MemberIOHandler) insertSpousesTx(tx *sql.Tx, memberID int64, r *importR
 			return n, err
 		}
 		n++
+	}
+	// 名分优先：导入后按 (名分, 婚次, id) 把该成员配偶统一编号 1..N，
+	// 保证「正配排最前」且婚次与显示顺序一致（例如 CSV 里继配写在正配前面）。
+	if n > 0 {
+		if err := reorderSpousesTx(tx, memberID, 0, 0); err != nil {
+			return n, err
+		}
 	}
 	return n, nil
 }

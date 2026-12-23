@@ -94,28 +94,50 @@
                 <el-select :model-value="'生父'" disabled style="width:90px"><el-option label="生父" value="生父" /></el-select>
                 <el-select v-model="editForm.father_id" filterable clearable placeholder="生父（本族）" style="width:160px" @change="onFatherChange">
                   <el-option v-for="m in fatherCandidates" :key="'f'+m.id" :label="`${m.name || (m.surname||'')+(m.given_name||'')}（${genLabel(m)}）`" :value="m.id" />
+                  <!-- 下拉防御：当前 father_id 不在候选（性别/世代过滤）时也显示姓名，不显示原始 id -->
+                  <el-option v-if="fatherExtraOption" :key="'fe'+fatherExtraOption.id" :label="fatherExtraOption.label" :value="fatherExtraOption.id" />
                 </el-select>
-                <el-select v-if="editForm.record_type !== '外纪'" v-model="editForm.mother_spouse_id" filterable clearable placeholder="生母" style="width:160px" @focus="loadEditMotherCandidates">
+                <!-- 生母（本族成员，mother_id）：女性成员生女儿 / 无生父时用 -->
+                <el-select v-if="editForm.record_type !== '外纪' && (editForm.mother_id || !editForm.father_id)" v-model="editForm.mother_id" filterable clearable placeholder="生母（本族）" style="width:160px">
+                  <el-option v-for="m in motherCandidates" :key="'m'+m.id" :label="`${m.name || (m.surname||'')+(m.given_name||'')}（母亲）`" :value="m.id" />
+                  <el-option v-if="motherExtraOption" :key="'me'+motherExtraOption.id" :label="motherExtraOption.label" :value="motherExtraOption.id" />
+                </el-select>
+                <!-- 生母（父亲的配偶，mother_spouse_id）：有生父时保持原口径 -->
+                <el-select v-if="editForm.record_type !== '外纪' && editForm.father_id && !editForm.mother_id" v-model="editForm.mother_spouse_id" filterable clearable placeholder="生母" style="width:160px" @focus="loadEditMotherCandidates">
                   <el-option v-for="m in editMotherCandidates" :key="'sp'+m.id" :label="`${m.name}（${m.type}）`" :value="m.id" />
+                  <el-option v-if="motherSpouseExtraOption" :key="'spe'+motherSpouseExtraOption.id" :label="motherSpouseExtraOption.label" :value="motherSpouseExtraOption.id" />
                 </el-select>
                 <el-input v-if="!editForm.father_id" v-model="editForm.birth_father_text" placeholder="生父在谱外：姓名" style="width:180px" />
               </div>
-              <!-- 嗣父 / 养父（各带母） -->
+              <div v-if="parentFixHint" style="margin-bottom:8px">
+                <el-alert type="warning" :closable="false" show-icon :title="parentFixHint" />
+              </div>
+              <div v-if="femaleFatherHint" style="margin-bottom:8px">
+                <el-alert type="warning" :closable="false" show-icon :title="femaleFatherHint" />
+                <el-button size="small" type="warning" plain style="margin-top:6px" @click="moveFemaleFatherToMother">挪到生母</el-button>
+              </div>
+              <!-- 嗣父 / 养父 / 嗣祖（各带母） -->
               <div v-for="(a, i) in editForm.adoptions" :key="'ad'+i" style="display:flex;gap:8px;margin-bottom:8px;align-items:center;flex-wrap:wrap">
-                <el-select v-model="a.kind" style="width:90px" @change="syncClanTypeByAdoption">
+                <el-select v-model="a.kind" style="width:90px" @change="onAdoptKindChange(a)">
                   <el-option label="嗣父" value="嗣父" />
                   <el-option label="养父" value="养父" />
+                  <el-option label="嗣祖" value="嗣祖" />
                 </el-select>
-                <el-select v-model="a.father_id" filterable clearable placeholder="父（本族）" style="width:160px" @change="onAdoptFatherChange(a)">
-                  <el-option v-for="m in fatherCandidates" :key="'af'+m.id" :label="`${m.name || (m.surname||'')+(m.given_name||'')}（${genLabel(m)}）`" :value="m.id" />
+                <el-select v-model="a.father_id" filterable clearable :placeholder="a.kind === '嗣祖' ? '祖父（本族）' : '父（本族）'" style="width:160px" @change="onAdoptFatherChange(a)">
+                  <el-option v-for="m in adoptCandidates(a)" :key="'af'+m.id" :label="`${m.name || (m.surname||'')+(m.given_name||'')}（${genLabel(m)}）`" :value="m.id" />
+                  <el-option v-if="adoptFatherExtra(a)" :key="'afe'+adoptFatherExtra(a).id" :label="adoptFatherExtra(a).label" :value="adoptFatherExtra(a).id" />
                 </el-select>
-                <el-select v-model="a.mother_id" filterable clearable placeholder="母（本族）" style="width:160px">
+                <el-select v-model="a.mother_id" filterable clearable :placeholder="a.kind === '嗣祖' ? '祖母（本族）' : '母（本族）'" style="width:160px">
                   <el-option v-for="m in (fatherSpouseCache[a.father_id] || [])" :key="'am'+m.id" :label="`${m.name}（${m.type}）`" :value="m.id" />
+                  <el-option v-if="adoptMotherExtra(a)" :key="'ame'+adoptMotherExtra(a).id" :label="adoptMotherExtra(a).label" :value="adoptMotherExtra(a).id" />
                 </el-select>
                 <el-button text type="danger" @click="removeAdoption(i)">删除</el-button>
               </div>
               <div>
                 <el-button size="small" @click="addAdoption">+ 添加父母</el-button>
+              </div>
+              <div v-if="generationMissing" style="color:#e6a23c;font-size:12px;margin-top:2px">
+                未填世代：生父 / 嗣父 / 嗣祖候选暂列全部男性成员；填写世代后嗣父只列上一世代（第 N-1 世），嗣祖只列上两代及以上（≤ 第 N-2 世）
               </div>
             </div>
           </div>
@@ -181,6 +203,8 @@ import { normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/d
 import { canViewDNA } from '../utils/auth'
 import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
 import { isJiantiao } from '../utils/adoptInfo'
+import { normalizeMemberGeneration } from '../utils/memberGeneration'
+import { lineageParentId } from '../utils/lineage'
 import HanziPicker from './HanziPicker.vue'
 
 // 十二时辰（存单字，显示补「时」）
@@ -239,12 +263,117 @@ const fatherCandidates = computed(() => {
   return list.filter(m => m.gender === 1 && (!g || (Number(m.generation) || 0) === g - 1))
 })
 
+// 过继候选：嗣父/养父 = 上一世代男性（与原口径一致）；嗣祖 = 上两代及以上男性（世代 ≤ 本人-2）。
+// 外纪沿用现有保守口径（只按性别筛）；未填世代时暂列全部男性，填完自动收窄。
+function adoptCandidates(a) {
+  const selfId = Number(editForm.id) || 0
+  const list = (props.members || []).filter(m => !selfId || Number(m.id) !== selfId)
+  const kind = (a && a.kind) || '嗣父'
+  if (kind === '嗣祖') {
+    if (editForm.record_type === '外纪') return list.filter(m => m.gender === 1)
+    const g = Number(editForm.generation) || 0
+    return list.filter(m => m.gender === 1 && (!g || (Number(m.generation) || 0) <= g - 2))
+  }
+  return fatherCandidates.value.filter(m => !selfId || Number(m.id) !== selfId)
+}
+
+// 未填世代（或世代为 NaN/0）时给个明确提示：候选暂列全部男性，填完世代后自动收窄
+const generationMissing = computed(() => {
+  if (editForm.record_type === '外纪') return false
+  return !(Number(editForm.generation) > 0)
+})
+
 const motherCandidates = computed(() => {
   const list = props.members || []
   if (editForm.record_type === '外纪') return list.filter(m => m.gender === 2)
   const g = Number(editForm.generation) || 0
   return list.filter(m => m.gender === 2 && (!g || (Number(m.generation) || 0) === g - 1))
 })
+
+// ===== 父母字段显示防御（2026-12-24）=====
+// 下拉的候选项会按性别/世代过滤；当前值不在候选里时，Element Plus Select 会直接显示原始 id。
+// 这里为任何「不在候选里」的当前值补一条选项：查得到人显示姓名，查不到才显示「未知(id)」。
+function memberOf(id) {
+  const n = Number(id) || 0
+  if (!n) return null
+  return (props.members || []).find(m => Number(m.id) === n) || null
+}
+function memberNameOf(id) {
+  const m = memberOf(id)
+  return m ? (m.name || ((m.surname || '') + (m.given_name || ''))) : ''
+}
+function spouseOfId(id) {
+  const n = Number(id) || 0
+  if (!n) return null
+  const inEdit = (editMotherCandidates.value || []).find(s => Number(s.id) === n)
+  if (inEdit) return inEdit
+  for (const list of Object.values(fatherSpouseCache.value || {})) {
+    const s = (list || []).find(x => Number(x.id) === n)
+    if (s) return s
+  }
+  return null
+}
+const fatherExtraOption = computed(() => {
+  const id = Number(editForm.father_id) || 0
+  if (!id || fatherCandidates.value.some(m => Number(m.id) === id)) return null
+  const m = memberOf(id)
+  if (!m) return { id, label: `未知(${id})` }
+  // 指向女性成员时把性别也标出来（提示这是历史脏数据，不是生父）
+  return { id, label: `${memberNameOf(id)}（${genLabel(m)}${Number(m.gender) === 2 ? '·女' : ''}）` }
+})
+const motherExtraOption = computed(() => {
+  const id = Number(editForm.mother_id) || 0
+  if (!id || motherCandidates.value.some(m => Number(m.id) === id)) return null
+  const m = memberOf(id)
+  return { id, label: m ? `${memberNameOf(id)}（母亲）` : `未知(${id})` }
+})
+const motherSpouseExtraOption = computed(() => {
+  const id = Number(editForm.mother_spouse_id) || 0
+  if (!id || (editMotherCandidates.value || []).some(s => Number(s.id) === id)) return null
+  const s = spouseOfId(id)
+  return { id, label: s ? `${s.name || ((s.surname || '') + (s.given_name || ''))}（${s.type || '配偶'}）` : `未知(${id})` }
+})
+function adoptFatherExtra(a) {
+  const id = Number(a && a.father_id) || 0
+  if (!id) return null
+  if (adoptCandidates(a).some(m => Number(m.id) === id)) return null
+  const m = memberOf(id)
+  return { id, label: m ? `${memberNameOf(id)}（${genLabel(m)}）` : `未知(${id})` }
+}
+function adoptMotherExtra(a) {
+  const id = Number(a && a.mother_id) || 0
+  if (!id) return null
+  const list = (a && fatherSpouseCache.value[a.father_id]) || []
+  if (list.some(m => Number(m.id) === id)) return null
+  const m = memberOf(id)
+  if (m) return { id, label: `${memberNameOf(id)}（${genLabel(m)}）` }
+  const s = spouseOfId(id)
+  if (s) return { id, label: `${s.name || ((s.surname || '') + (s.given_name || ''))}（${s.type || '配偶'}）` }
+  return { id, label: `未知(${id})` }
+}
+
+// 历史数据提示：原 father_id 指向女性 → 已按生母显示（保存后写回 mother_id）
+const parentFixHint = computed(() => {
+  if (!editForm._parentRefFixed && !editForm.parent_ref_fixed) return ''
+  const nm = editForm._parentRefFixedName || (editForm.mother_id ? memberNameOf(editForm.mother_id) : '')
+  return `历史数据：原「生父」指向女性成员${nm ? '「' + nm + '」' : ''}，已按「生母」显示；保存后会自动写回生母字段（不丢数据）。`
+})
+// father_id 仍指向女性、但已有生母/配偶母记录：只提示并可一键挪到生母
+const femaleFatherHint = computed(() => {
+  if (!editForm._fatherRefIsFemale) return ''
+  const nm = editForm._fatherRefIsFemaleName || (editForm.father_id ? memberNameOf(editForm.father_id) : '')
+  return `当前「生父」指向女性成员${nm ? '「' + nm + '」' : ''}；已有生母/配偶母记录，未自动改写。可点下方按钮挪到「生母」。`
+})
+function moveFemaleFatherToMother() {
+  const id = Number(editForm.father_id) || 0
+  if (!id) return
+  editForm.mother_id = id
+  editForm.father_id = null
+  editForm._parentRefFixed = true
+  editForm._parentRefFixedName = memberNameOf(id)
+  editForm._fatherRefIsFemale = false
+  ElMessage.success('已改到「生母」位置，保存后生效')
+}
 
 function genLabel(m) {
   if (m.record_type === '外纪') {
@@ -284,7 +413,7 @@ function onFatherChange(fid) {
     }
     return
   }
-  const father = props.members || [].find(m => m.id === fid)
+  const father = (props.members || []).find(m => Number(m.id) === Number(fid))
   // 选了生父：拉他的配偶作为生母候选，并默认选正配
   loadEditMotherCandidates().then(() => {
     if (!editForm.mother_spouse_id) {
@@ -293,7 +422,12 @@ function onFatherChange(fid) {
     }
   })
   if (father) {
-    editForm.generation = father.generation + 1
+    // 规则：子女世代 = 父.generation + 1（父世代缺失时保持用户已填的值，绝不置空/NaN）
+    // 外纪父辈允许 0（外纪 1 世 = 0），所以外纪用 fg+1、内纪只在 fg≥1 时推。
+    const fg = Number(father.generation)
+    if (Number.isFinite(fg) && (editForm.record_type === '外纪' || fg > 0)) {
+      editForm.generation = Math.max(editForm.record_type === '外纪' ? 0 : 1, Math.trunc(fg) + 1)
+    }
     // 自动继承父亲的房支：未手动选择房支时，跟随父亲
     if ((!editForm.branch_id || editForm.branch_id === 0) && father.branch_id) {
       editForm.branch_id = father.branch_id
@@ -311,9 +445,22 @@ function onSonChange(sid) {
     }
     return
   }
-  const son = props.members || [].find(m => m.id === sid)
+  const son = (props.members || []).find(m => Number(m.id) === Number(sid))
   if (son) {
-    editForm.generation = son.generation - 1
+    // 同理：儿子世代 - 1；世代缺失时不写入 NaN。
+    // 内纪父亲最小第 1 世：儿子第 1 世时父亲算出来是 0，兜底为 1 并提示。
+    const sg = Number(son.generation)
+    if (Number.isFinite(sg)) {
+      const g = Math.trunc(sg) - 1
+      if (editForm.record_type === '外纪') {
+        editForm.generation = Math.max(0, g)
+      } else if (g >= 1) {
+        editForm.generation = g
+      } else {
+        editForm.generation = 1
+        ElMessage.warning('儿子已是第 1 世，内纪父亲的世代不能小于 1，请确认世代')
+      }
+    }
   }
 }
 
@@ -343,6 +490,13 @@ async function loadFatherSpouses(fid) {
     }
   }
   return fatherSpouseCache.value[fid]
+}
+// 切换过继类型：清掉配偶与不再符合新候选口径的父/祖选择，再同步宗法
+function onAdoptKindChange(a) {
+  a.mother_id = null
+  const cand = adoptCandidates(a)
+  if (a.father_id && !cand.some(m => Number(m.id) === Number(a.father_id))) a.father_id = null
+  syncClanTypeByAdoption()
 }
 async function onAdoptFatherChange(a) {
   a.mother_id = null
@@ -402,7 +556,7 @@ function addAdoption() {
 }
 // 过继/收养说明气泡：点「?」打开/关闭；点页面其它地方也会关闭
 const adoptTipVisible = ref(false)
-const adoptTipHtml = '<div>每行是「父母」一对：<b>生父/生母</b>、<b>嗣父/嗣母</b>、<b>养父/养母</b>。父与母都从本族成员里选。</div><div style="margin-top:6px"><b>外族人是生父</b>：生父不在本谱时，把姓名填在生父框右边的输入框里。</div><div style="margin-top:6px">兼祧＝加多条「嗣父」；生父在本谱＝出继（生父侧）/ 入继（嗣父侧）；生父在谱外＝收养。</div><div style="margin-top:6px;color:#999">点问号打开；再点问号或点页面其它地方关闭。</div>'
+const adoptTipHtml = '<div>每行是「父母」一对：<b>生父/生母</b>、<b>嗣父/嗣母</b>、<b>养父/养母</b>、<b>嗣祖/嗣祖母</b>。父与母都从本族成员里选。</div><div style="margin-top:6px"><b>外族人是生父</b>：生父不在本谱时，把姓名填在生父框右边的输入框里。</div><div style="margin-top:6px">兼祧＝加多条「嗣父」；生父在本谱＝出继（生父侧）/ 入继（嗣父侧）；生父在谱外＝收养。</div><div style="margin-top:6px"><b>嗣祖</b>＝本人是孙辈、过继给祖辈承嗣（只能选上两代及以上的男性）；可多条（兼祧嗣孙）；行传写「出继X为嗣孙」。</div><div style="margin-top:6px;color:#999">点问号打开；再点问号或点页面其它地方关闭。</div>'
 const adoptQRef = ref(null)
 function toggleAdoptTip() {
   adoptTipVisible.value = !adoptTipVisible.value
@@ -442,7 +596,7 @@ function openEdit() {
     const w = String(editForm.death_era || '').trim()
     if (isDeathMark(w)) editForm.death_gregorian = w
   }
-  // 过继/收养关系（嗣父/养父，可多条）
+  // 过继/收养关系（嗣父/养父/嗣祖，可多条）
   editForm.adoptions = JSON.parse(JSON.stringify((props.member || {}).adoptions || []))
   // 兼祧子女归属（生父线 / 嗣父线）；老数据为空
   editForm.lineage_side = editForm.lineage_side || ''
@@ -451,6 +605,29 @@ function openEdit() {
   editForm.mother_id = editForm.mother_id || null
   editForm.mother_spouse_id = editForm.mother_spouse_id || null
   editForm.adoptions.forEach(a => { a.father_id = a.father_id || null; a.mother_id = a.mother_id || null })
+  // 历史脏数据：father_id 指向女性成员（女性成员「添加子女」时误写进生父）。
+  // 无生母/配偶母记录 → 自动显示在「生母」位置并提示（保存后写回 mother_id，不丢数据）；
+  // 已有母记录（有配偶口径）→ 不改字段，只提示，可用「挪到生母」一键规范化。
+  {
+    const fid = Number(editForm.father_id) || 0
+    const f = fid ? memberOf(fid) : null
+    if (f && Number(f.gender) === 2) {
+      if (!editForm.mother_id && !editForm.mother_spouse_id) {
+        editForm.mother_id = fid
+        editForm.father_id = null
+        editForm._parentRefFixed = true
+        editForm._parentRefFixedName = memberNameOf(fid)
+      } else {
+        editForm._fatherRefIsFemale = true
+        editForm._fatherRefIsFemaleName = memberNameOf(fid)
+      }
+    }
+    // 后端读接口已按生母纠正（parent_ref_fixed）：只补提示
+    if (editForm.parent_ref_fixed) {
+      editForm._parentRefFixed = true
+      if (!editForm._parentRefFixedName && editForm.mother_id) editForm._parentRefFixedName = memberNameOf(editForm.mother_id)
+    }
+  }
   emit('update:modelValue', true)
   // 预加载编辑时的生母候选人
   loadEditMotherCandidates()
@@ -464,7 +641,7 @@ async function loadEditMotherCandidates() {
   } catch (e) { editMotherCandidates.value = [] }
 }
 
-// 统计某成员的后代数量（沿 father_id 遍历）
+// 统计某成员的后代数量（沿挂树上辈：父优先、无父取母）
 function countDescendants(memberId) {
   let count = 0
   const queue = [memberId]
@@ -472,7 +649,7 @@ function countDescendants(memberId) {
   while (queue.length) {
     const pid = queue.shift()
     for (const m of props.members || []) {
-      if (m.father_id === pid && !visited.has(m.id)) {
+      if (lineageParentId(m) === pid && !visited.has(m.id)) {
         visited.add(m.id)
         count++
         queue.push(m.id)
@@ -516,6 +693,9 @@ async function saveMember() {
     payload.biography = editForm.biography_raw || ''
   }
   delete payload.biography_raw
+  // 纯 UI / 只读提示字段，不提交给后端
+  ;['parent_ref_fixed', 'father_ref_is_female', '_parentRefFixed', '_parentRefFixedName',
+    '_fatherRefIsFemale', '_fatherRefIsFemaleName'].forEach(k => { delete payload[k] })
   // 选择框空着是 null，提交前统一回 0
   ;['father_id', 'mother_id', 'mother_spouse_id', 'son_id'].forEach(k => { if (!payload[k]) payload[k] = 0 })
   if (Array.isArray(payload.adoptions)) {
@@ -527,6 +707,13 @@ async function saveMember() {
   if (!payload.branch_id) payload.branch = ''
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era
   normalizeDeathFields(payload)
+  // 世代防御（提交前）：内纪必须 ≥1 的整数；NaN/''/0 → 编辑时保留原值（不传字段）、新增时拦住并提示
+  const genCheck = normalizeMemberGeneration(payload, { old: props.member })
+  if (genCheck.blocked) {
+    ElMessage.warning(genCheck.message)
+    return
+  }
+  if (genCheck.message) ElMessage.warning(genCheck.message)
   // birth_gregorian/death_gregorian 已由换算函数设置，不再从 UI 日期覆盖；
   // birth_calendar/death_calendar 要入库：它决定详情页与行傳按农历还是公历显示。
   delete payload.birth_date
@@ -535,7 +722,7 @@ async function saveMember() {
   if (editForm.id && (payload.branch_id || 0) !== (originalBranchId.value || 0)) {
     const desc = countDescendants(editForm.id)
     if (desc > 0) {
-      const bname = props.branches || [].find(b => b.id === payload.branch_id)?.name || '未分房'
+      const bname = (props.branches || []).find(b => b.id === payload.branch_id)?.name || '未分房'
       try {
         await ElMessageBox.confirm(
           `该成员有 ${desc} 个后代，将一起归入「${bname}」，是否继续？`,

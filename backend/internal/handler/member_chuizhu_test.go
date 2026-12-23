@@ -94,6 +94,53 @@ func TestAdoptionTextJianTiao(t *testing.T) {
 	}
 }
 
+// 嗣祖（孙辈过继给祖辈承嗣）：行传写「出继X为嗣孙」，多个祖辈用「、」；
+// 生父在谱外沿用「收养」口径但写「为X嗣孙」；嗣祖不能算进「嗣父/兼祧」。
+func TestAdoptionTextSiZu(t *testing.T) {
+	zu := func(nm string) Adoption {
+		return Adoption{FatherID: int64(len(nm) + 300), FatherName: nm, Kind: "嗣祖"}
+	}
+	cases := []struct {
+		name      string
+		node      *chuiZhuNode
+		ads       []Adoption
+		wantAdopt string
+	}{
+		{"单嗣祖-出继", &chuiZhuNode{fatherID: 1}, []Adoption{zu("瑞兴")}, "出继瑞兴为嗣孙"},
+		{"单嗣祖-生父谱外收养", &chuiZhuNode{fatherID: 0, birthFatherText: "城东王氏 王某某"}, []Adoption{zu("瑞兴")}, "自城东王氏 王某某收养，为瑞兴嗣孙"},
+		{"双嗣祖-多个用顿号", &chuiZhuNode{fatherID: 1}, []Adoption{zu("瑞兴"), zu("瑞祥")}, "出继瑞兴、瑞祥为嗣孙"},
+		{"嗣父+嗣祖", &chuiZhuNode{fatherID: 1}, append([]Adoption{{FatherID: 200, FatherName: "瑞兴", Kind: "嗣父"}}, zu("瑞祥")), "出继瑞兴为嗣，出继瑞祥为嗣孙"},
+		{"嗣祖+养父", &chuiZhuNode{fatherID: 1}, append([]Adoption{zu("瑞兴")}, Adoption{FatherID: 200, FatherName: "某养父", Kind: "养父"}), "出继瑞兴为嗣孙，某养父养子"},
+	}
+	for _, c := range cases {
+		if got := adoptionText(c.node, c.ads); got != c.wantAdopt {
+			t.Errorf("%s: adoptionText = %q, want %q", c.name, got, c.wantAdopt)
+		}
+	}
+	// 嗣祖不算嗣父：1 位嗣父 + 1 位嗣祖 仍是单嗣父（不触发兼祧）
+	ads := []Adoption{{FatherID: 200, FatherName: "瑞兴", Kind: "嗣父"}, zu("瑞祥")}
+	if got := fosterNames(ads); len(got) != 1 || got[0] != "瑞兴" {
+		t.Errorf("fosterNames 应只看嗣父，得到 %v", got)
+	}
+	if got := zuNames(ads); len(got) != 1 || got[0] != "瑞祥" {
+		t.Errorf("zuNames = %v, want [瑞祥]", got)
+	}
+	// kind 为空按历史默认「嗣父」
+	if got := adoptionKind(Adoption{FatherName: "旧数据", Kind: ""}); got != "嗣父" {
+		t.Errorf("adoptionKind(空) = %q, want 嗣父", got)
+	}
+}
+
+// 五世图承嗣孙计数：嗣孙N
+func TestFormatAdoptSunChildren(t *testing.T) {
+	if got := formatAdoptSunChildren(0); got != "" {
+		t.Errorf("0 → %q", got)
+	}
+	if got := formatAdoptSunChildren(2); got != "嗣孙2" {
+		t.Errorf("2 → %q, want 嗣孙2", got)
+	}
+}
+
 // 去世标记（已故/失考/不详…）：谱书写「卒失考」，不把标记当成年号。
 func TestDeathMarkBookText(t *testing.T) {
 	cases := []struct {

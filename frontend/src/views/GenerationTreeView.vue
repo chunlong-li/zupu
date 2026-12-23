@@ -49,7 +49,7 @@
         <g :transform="`translate(${pan.x},${pan.y}) scale(${zoom})`">
           <!-- 世代横向分隔线 + 世代标签（先画底层，再画线，最后画节点） -->
           <g>
-            <template v-for="r in rows" :key="'row' + r.gen">
+            <template v-for="r in rows" :key="'row' + (r.key || r.gen)">
               <line :x1="0" :x2="contentW" :y1="r.y - ROW_TOP" :y2="r.y - ROW_TOP"
                     stroke="#e3d6c2" stroke-width="1" />
               <g class="gen-tag">
@@ -61,7 +61,7 @@
                       font-size="17" fill="#fdf6e6">{{ ch }}</text>
               </g>
               <!-- 第二支及以后：每支开头也重复画一组世代标签，滚到右边也能看出第几世 -->
-              <g v-for="(bx, bi) in bandStarts.slice(1)" :key="'tag' + r.gen + '_' + bi" class="gen-tag">
+              <g v-for="(bx, bi) in bandStarts.slice(1)" :key="'tag' + (r.key || r.gen) + '_' + bi" class="gen-tag">
                 <rect :x="bx - 44" :y="r.y - ROW_TOP + 16" :width="GEN_TAG_W" :height="tagH(r)"
                       rx="2" fill="#8c2b1e" stroke="#5f1a11" stroke-width="1" />
                 <text v-for="(ch, ci) in r.tagChars" :key="ci"
@@ -70,6 +70,9 @@
                       font-size="17" fill="#fdf6e6">{{ ch }}</text>
               </g>
             </template>
+            <!-- 外纪 / 内纪分界线（中间留出垂直空间，两组不再挤在同一世代行） -->
+            <line v-if="waijiBoundaryY > 0" :x1="0" :x2="contentW" :y1="waijiBoundaryY" :y2="waijiBoundaryY"
+                  stroke="#8c5a3c" stroke-width="1.2" stroke-dasharray="8,4" opacity="0.55" />
           </g>
 
           <!-- 连线（先画线，后画节点，保证线在圈下面） -->
@@ -161,9 +164,10 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'v
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
-import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
+import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { spouseMaritalMark } from '../utils/spouseStatus'
-import { adoptInMark } from '../utils/adoptInfo'
+import { lineageParentId } from '../utils/lineage'
+import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
 import { genderText } from '../utils/gender'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
@@ -188,6 +192,7 @@ const ROW_TOP = 22        // 行顶部留白（放圈内上缘标注）
 const ROW_BOTTOM = 20     // 姓名下方留白
 const ABOVE_GAP = 16      // 「横杠 → 子圈顶」间距（属主指定 16px）
 const NAME_DROP = 6       // 「该行姓名块下沿 → 横杠」的固定长度（一丁点）
+const WAIGI_GAP = 80      // 外纪/内纪分界间距（外纪在上、内纪在下，单独留垂直空间）
 
 const CN_NUM = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
 const CN_DIGIT = '〇一二三四五六七八九'
@@ -195,7 +200,8 @@ const MARK_TEXT = {
   失: '失（迁居失联）', 夭: '夭（幼年早逝，殁时未满 14 岁）', 入: '入（嗣子）', 养: '养（养子）', 出: '出（出继，有嗣父）',
   收: '收（收养，外姓进来）', 外: '外（出继外姓）',
   '入兼': '入兼（入继·兼祧，一子继两房）', '收兼': '收兼（收养·兼祧，一子继两房）',
-  赘: '赘（入赘）', 祧: '祧（兼祧）', 迁: '迁（迁居外地）', 止: '止（无嗣无子女）'
+  赘: '赘（入赘）', 祧: '祧（兼祧）', 迁: '迁（迁居外地）', 止: '止（无嗣无子女）',
+  '嗣孙': '嗣孙（孙辈出继祖辈承嗣）'
 }
 
 const members = ref([])
@@ -228,6 +234,7 @@ const svgH = ref(800)
 const layoutError = ref('')
 const contentW = ref(1000)
 const contentH = ref(800)
+const waijiBoundaryY = ref(0)   // 外纪/内纪分界线 y（只有两纪并存时 >0）
 const tipVisible = ref(false)
 const onlyRootIdx = ref(0)   // 0=第一大支（临时：单支调试用）
 const tip = reactive({})
@@ -312,7 +319,12 @@ function spouseNameOf(s) {
 function isFemaleGender(g) { return Number(g) === 2 }  // 1=男 2=女，其它按未填（不再把 0/未知当女）
 
 // 世代标签（竖排「一世」）高度：随行高自适应，不越出行范围
-function tagH(r) { return Math.max(62, Math.min((r.rowH || 160) - 24, 100)) }
+function tagH(r) {
+  // 标签高度随字数（「外纪1世」4 字比「〇世」2 字高）；上限仍受行高约束，避免压到下一行
+  const n = (r.tagChars || []).length || 2
+  const want = 24 + n * 20 + 8
+  return Math.max(62, Math.min(Math.max((r.rowH || 160) - 24, 62), Math.max(100, want)))
+}
 
 // 把 [x1,x2] 上被若干区间遮住的部分切开，返回未被遮挡的多段（用于横杠绕开姓名块）
 function segmentsX(x1, x2, blocks) {
@@ -344,7 +356,7 @@ function parseMigratedIds(list, byId) {
       let hasAncestorInList = false
       let guard = 0
       while (cur && guard++ < 200) {
-        const pid = Number(cur.father_id) || 0
+        const pid = lineageParentId(cur) // 无生父时按生母回溯
         if (!pid) break
         if (inList.has(pid)) { hasAncestorInList = true; break }
         cur = byId.get(pid)
@@ -430,6 +442,7 @@ function isEarlyDeath(m) {
 // ===== 布局：一行一辈（最上为第一世）；层内先按长幼排序，再由下往上把父居中于子嗣组 =====
 const layout = computed(() => {
   try {
+    waijiBoundaryY.value = 0
     const bandXs = []   // 各始祖分带的起始 x（供模板重复画世代标签）
   const raw = members.value || []
   // 全部成员都渲染（多始祖由后面的分带逻辑处理）
@@ -442,7 +455,7 @@ const layout = computed(() => {
   const ids = new Set(base.map(m => m.id))
   const list = []
   base.forEach(m => {
-    const bioId = m.father_id || 0
+    const bioId = lineageParentId(m) // 无生父时取生母（女性成员生女儿）
     const adoptId = m.adopt_father_id || 0
     if (adoptId > 0 && adoptId !== bioId && ids.has(adoptId)) {
       list.push({ ...m, father_id: adoptId, _inMark: adoptInMark(m, bioId > 0, { short: true }), _realId: m.id })
@@ -484,7 +497,7 @@ const layout = computed(() => {
   const kids = new Map()
   const parentIn = new Map()
   list.forEach(m => {
-    const pid = m.father_id || 0
+    const pid = lineageParentId(m)
     const has = pid > 0 && byId.has(pid) && pid !== m.id
     parentIn.set(m.id, has)
     if (has) {
@@ -496,7 +509,7 @@ const layout = computed(() => {
 
   // ② 有无子女（用于「止」判定：no_heir 且无子女）
   const hasChild = new Set()
-  list.forEach(m => { if (parentIn.get(m.id)) hasChild.add(m.father_id) })
+  list.forEach(m => { if (parentIn.get(m.id)) hasChild.add(lineageParentId(m)) })
 
   // ③ 标注判定（每个节点只出一个）：优先级 失 > 夭 > 入 > 养 > 出 > 赘 > 祧 > 迁 > 止
   //    失 = lost_contact（迁居外地失联 / 存殁未详，1）
@@ -506,7 +519,7 @@ const layout = computed(() => {
   //    止 = no_heir 且无子女；出嫁不做标记、传记标记不做
   const migratedIds = parseMigratedIds(migrations.value, byId)
   const markOf = new Map()
-  const stat = { 失: 0, 夭: 0, 入: 0, 养: 0, 出: 0, 外: 0, 收: 0, '入兼': 0, '收兼': 0, 赘: 0, 祧: 0, 迁: 0, 止: 0, bothChuRu: 0, 夭未解析: 0 }
+  const stat = { 失: 0, 夭: 0, 入: 0, 养: 0, 出: 0, 外: 0, 收: 0, '入兼': 0, '收兼': 0, 赘: 0, 祧: 0, 迁: 0, 止: 0, '嗣孙': 0, bothChuRu: 0, 夭未解析: 0 }
   list.forEach(m => {
     const ct = String(m.clan_type || '')
     const isLost = Number(m.lost_contact) === 1
@@ -521,6 +534,7 @@ const layout = computed(() => {
     let mk = ''
     if (m._outMark) mk = m._outMark
     else if (m._inMark) mk = m._inMark
+    else if (hasZu(m)) mk = zuMark(m)   // 嗣祖：孙辈出继祖辈（仍跟生父，不改树挂载）
     else if (isLost) mk = '失'
     else if (isYao) mk = '夭'
     else if (isIn) mk = '入'
@@ -537,10 +551,33 @@ const layout = computed(() => {
   // 注：stat 在下面节点建完后回填 marks.value（此处 List 尚未生成节点，无需等待）
 
   // ④ 按世代分层（生成的世代号可能不连续，按序号逐行排）
-  const gens = [...new Set(list.map(m => Number(m.generation) || 0))].sort((a, b) => a - b)
-  const genIndex = new Map(gens.map((g, i) => [g, i]))
-  const layers = gens.map(() => [])
-  list.forEach(m => layers[genIndex.get(Number(m.generation) || 0)].push(m))
+  //    外纪/内纪并存时分开成两段：外纪在上、内纪在下，各自按世代号排。
+  //    以前只按 generation 分行，外纪与内纪世代号相同（很常见：外纪从 0/1 重编号、内纪也从 0/1 起）
+  //    就会落在同一行、同一 x 上完全重叠。只有一种纪别时保持原样，老数据外观不变。
+  const hasWaijiRow = list.some(m => m.record_type === '外纪')
+  const hasNeijiRow = list.some(m => m.record_type !== '外纪')
+  const splitWaiji = hasWaijiRow && hasNeijiRow
+  const rowKindOf = (m) => (splitWaiji ? (m.record_type === '外纪' ? '外纪' : '内纪') : '')
+  const rowKeyOf = (m) => {
+    const g = Number(m.generation) || 0
+    return splitWaiji ? rowKindOf(m) + '|' + g : String(g)
+  }
+  const rowDefs = []
+  if (splitWaiji) {
+    for (const kind of ['外纪', '内纪']) {
+      const gs = [...new Set(list.filter(m => rowKindOf(m) === kind).map(m => Number(m.generation) || 0))].sort((a, b) => a - b)
+      gs.forEach(gen => rowDefs.push({ key: kind + '|' + gen, kind, gen }))
+    }
+  } else {
+    const gs = [...new Set(list.map(m => Number(m.generation) || 0))].sort((a, b) => a - b)
+    gs.forEach(gen => rowDefs.push({ key: String(gen), kind: '', gen }))
+  }
+  const rowIndex = new Map(rowDefs.map((r, i) => [r.key, i]))
+  const layers = rowDefs.map(() => [])
+  list.forEach(m => layers[rowIndex.get(rowKeyOf(m))].push(m))
+  const waijiMinGen = hasWaijiRow
+    ? Math.min(...list.filter(m => m.record_type === '外纪').map(m => Number(m.generation) || 0))
+    : 0
 
   const tagWidth = GEN_TAG_X + GEN_TAG_W + 24   // 左侧世代标签占用宽度
 
@@ -566,7 +603,7 @@ const layout = computed(() => {
     orderSeq.forEach((v, k) => prevIndex.set(k, v))
     const withKey = layer.map(m => {
       const hasParent = !!parentIn.get(m.id)
-      const pid = hasParent ? (m.father_id || 0) : 0
+      const pid = hasParent ? lineageParentId(m) : 0
       const father = hasParent ? byId.get(pid) : null
       return {
         m,
@@ -609,6 +646,11 @@ const layout = computed(() => {
   sortedLayers.forEach((sorted, gi) => {
     const rowH = rowHs[gi]
     const rowNameLen = rowNameLens[gi]
+    // 外纪段落结束、内纪段落开始：插入固定间隔，外纪/内纪绝不共用同一行
+    if (splitWaiji && gi > 0 && rowDefs[gi - 1].kind === '外纪' && rowDefs[gi].kind === '内纪') {
+      waijiBoundaryY.value = y + WAIGI_GAP / 2
+      y += WAIGI_GAP
+    }
     const rowTop = y
     y += rowH
     const rowNodes = sorted.map((m, idx) => {
@@ -649,12 +691,18 @@ const layout = computed(() => {
     })
     rowNodes.forEach(nd => { placed.set(nd.id, nd); nodes.push(nd) })
     layerNodes.push(rowNodes)
+    const rowDef = rowDefs[gi]
+    const tagLabel = splitWaiji && rowDef.kind === '外纪'
+      ? `外纪${rowDef.gen - waijiMinGen + 1}世`
+      : cnNum(rowDef.gen) + '世'
     rows.push({
-      gen: gens[gi],
+      key: rowDef.key,
+      kind: rowDef.kind,
+      gen: rowDef.gen,
       y: rowTop + ROW_TOP + R,
       rowTop,
       rowH,
-      tagChars: Array.from(cnNum(gens[gi]) + '世')
+      tagChars: Array.from(tagLabel)
     })
   })
 
@@ -734,7 +782,7 @@ const layout = computed(() => {
 
     // 根（没有父，或父不在本图里）先排；每个根的整棵子树占一段
     const rootNodes = nodes.filter(nd => {
-      const f = nd.m && nd.m.father_id
+      const f = nd.m && lineageParentId(nd.m)
       return !f || !placed.has(f)
     }).sort((a, b) => (a.m.generation || 0) - (b.m.generation || 0) || a.id - b.id)
     rootNodes.forEach((nd, i) => {
@@ -785,7 +833,8 @@ const layout = computed(() => {
       name: (nd.chars || []).join(''),
       x: Math.round(nd.cx),
       y: Math.round(nd.y),
-      father: (nd.m && nd.m.father_id) || 0,
+      father: (nd.m && lineageParentId(nd.m)) || 0, // 挂树用的上辈（无生父时是生母）
+      record_type: (nd.m && nd.m.record_type) || '',
       rowTop: Math.round(nd.rowTop),
       spouses: (nd.spouses || []).map(s => Math.round(s.cx))
     }))
@@ -837,9 +886,8 @@ const layout = computed(() => {
       ks.forEach(k => connections.push({ kind: 'riser', x: k.cx, y1: barY, y2: k.y - R, segs: [[k.cx, barY, k.cx, k.y - R]] }))
     }
     // 正配组（与无母直连组合并）的老画法：横杠范围补上父 cx，保证父竖线与横杠接得上
-    const pushOldBar = (list) => {
+    const pushOldBar = (list, barY = oldBarYOf()) => {
       if (!list.length) return
-      const barY = oldBarYOf()
       const xs = list.map(k => k.cx)
       const bx1 = Math.min(...xs, p.cx), bx2 = Math.max(...xs, p.cx)
       connections.push({ kind: 'drop', id: p.id, label: p.chars.join(''), chars: p.chars.length, rowNameLen: p.rowNameLen,
@@ -868,7 +916,7 @@ const layout = computed(() => {
       pushOldDirect()
       return
     }
-    const baseBarY = oldBarYOf()
+    let baseBarY = oldBarYOf()
     const { base, extras } = splitMotherGroups(groups)
     const baseKids = base.flatMap(g => g.kids).map(x => x.kn)
     const baseX = baseKids.length ? p.cx : null
@@ -878,7 +926,31 @@ const layout = computed(() => {
       const port = ls ? { x: ls.cx, y: spouseGlyphInkBottomOf(p, ls) } : { x: isFosterLineGroup(g) ? linePortX(g.kids.map(x => x.kn.cx), p.cx) : p.cx, y: dropY }
       return { g, ls, port, kids: g.kids.map(x => x.kn), xs: g.kids.map(x => x.kn.cx) }
     })
-    const topY = Math.max(dropY, ...extraInfos.map(i => i.port.y)) + 2
+    // 配偶竖排姓名列（这版把婚姻状态括注画在圈内，不影响列高；姓名长度却会影响额外横线可用高度）
+    const spouseCols = p.spouses.map(sp => ({ x: sp.cx, bottom: spouseGlyphInkBottomOf(p, sp) }))
+    const extraSpans = extraInfos.map(info => {
+      const xs = info.xs.length ? info.xs : [info.port.x]
+      return { x1: Math.min(info.port.x, ...xs), x2: Math.max(info.port.x, ...xs) }
+    })
+    const extraPortSpans = extraInfos.map(info => ({ x1: info.port.x, x2: info.port.x }))
+    const topY = Math.max(dropY, ...extraInfos.map(i => i.port.y),
+      crossedTextBottom(spouseCols, [...extraSpans, ...extraPortSpans])) + 2
+    // 基准横杠经过的配偶姓名列若比默认横杠还低，把基准横杠往下让一点
+    let baseTextBottom = -Infinity
+    if (baseKids.length) {
+      const xs = baseKids.map(k => k.cx)
+      baseTextBottom = crossedTextBottom(spouseCols, [{ x1: Math.min(p.cx, ...xs), x2: Math.max(p.cx, ...xs) }])
+    }
+    const barDefault = oldBarYOf()
+    let wantBaseBarY = barDefault
+    // 只有出现额外层时才动基准横杠（纯正配/无母老数据保持原横杠高度，逐项回归）
+    if (extraInfos.length) {
+      if (Number.isFinite(baseTextBottom)) wantBaseBarY = Math.max(wantBaseBarY, baseTextBottom + 2)
+      wantBaseBarY = Math.max(wantBaseBarY, baseBarMinYForExtras(topY, extraInfos.length, 4))
+    }
+    // 额外层若装不下，先只把基准横杠往下让（上限 topOfKids-6：横杠仍须在子圈上方）；
+    // 仍装不下才回退父亲单线（无母亲信息老数据在更早的 groups.length===1 && si<0 分支已返回）
+    baseBarY = Math.min(wantBaseBarY, topOfKids - 6)
     const childBarY = Math.min(baseBarY + 3, topOfKids - 2)
     const layerPlan = extraInfos.length ? planExtraLayers(extraInfos.length, baseBarY, topY) : { ys: [] }
     let plans = null
@@ -906,7 +978,7 @@ const layout = computed(() => {
         return
       }
     }
-    pushOldBar(baseKids)
+    pushOldBar(baseKids, baseBarY)
     if (extraInfos.length) {
       extraInfos.forEach((info, i) => {
         const pl = plans[i]
@@ -1474,7 +1546,7 @@ onMounted(async () => {
     const alignInfo = []
     let alignBad = 0
     nodes.value.forEach(p => {
-      const ks = nodes.value.filter(n => (n.m.father_id || 0) === p.id)
+      const ks = nodes.value.filter(n => lineageParentId(n.m) === p.id)
       if (!ks.length) return
       const minKid = Math.min(...ks.map(k => k.cx - R))
       const rec = { parent: p.chars.join(''), parentX: +p.cx.toFixed(2), leftKidX: +(minKid + R).toFixed(2),

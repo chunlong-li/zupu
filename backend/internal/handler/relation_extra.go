@@ -95,6 +95,15 @@ func buildKinIndex(db *sql.DB) *kinIndex {
 		}
 		rows.Close()
 	}
+	// 父母字段规范化（与读接口同口径）：father_id 指向女性且无母记录 → 视为把母亲写进了生父
+	for _, n := range idx.members {
+		if n.fatherID > 0 {
+			if f := idx.members[n.fatherID]; f != nil && f.gender == 2 && n.motherID == 0 && n.motherSpouseID == 0 {
+				n.motherID = n.fatherID
+				n.fatherID = 0
+			}
+		}
+	}
 
 	// 配偶：spouses 表无性别列，按配偶（member）的相反性别推断；世代/内外纪随配偶
 	srows, err := db.Query(`SELECT id, member_id, surname, given_name, name, type, birth_gregorian FROM spouses ORDER BY member_id, ` + spouseOrderColumns)
@@ -168,7 +177,13 @@ func (idx *kinIndex) fatherOf(n *kinNode) *kinNode {
 	if n == nil || n.fatherID <= 0 {
 		return nil
 	}
-	return idx.members[n.fatherID]
+	f := idx.members[n.fatherID]
+	// 生父位置存的是女性成员（历史脏数据）：不能当父亲；有母记录时不自动迁移，
+	// 这里退回 nil，让 motherOf 兜底按母亲处理。
+	if f != nil && f.gender == 2 {
+		return nil
+	}
+	return f
 }
 
 func (idx *kinIndex) motherOf(n *kinNode) *kinNode {
@@ -182,6 +197,12 @@ func (idx *kinIndex) motherOf(n *kinNode) *kinNode {
 	}
 	if n.motherID > 0 {
 		return idx.members[n.motherID]
+	}
+	// 兜底：father_id 指向女性且没有母记录 → 按母亲返回（不改库）
+	if n.fatherID > 0 {
+		if f := idx.members[n.fatherID]; f != nil && f.gender == 2 {
+			return f
+		}
 	}
 	return nil
 }

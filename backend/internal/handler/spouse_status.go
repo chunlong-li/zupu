@@ -91,9 +91,29 @@ func (s *Spouse) fillMaritalDerived() {
 	s.MaritalMark = spouseMaritalMark(eff)
 }
 
-// spouseOrderClause 配偶排序 SQL：按婚次（sort_order）升序；没有婚次的老/导入数据排最后，
-// 再按传统名分（正配→继配→侧室）与 id 兜底，保证老数据顺序与改前一致。
-const spouseOrderColumns = `CASE WHEN COALESCE(sort_order,0) > 0 THEN 0 ELSE 1 END, COALESCE(sort_order,0),` +
-	` CASE type WHEN '正配' THEN 1 WHEN '继配' THEN 2 WHEN '繼配' THEN 2 WHEN '侧室' THEN 3 WHEN '側室' THEN 3 ELSE 4 END, id`
+// spouseTypeRank 名分优先级：正配（原配）永远在最前，其次继配、侧室，其它名分垫底。
+// 婚次只在同一名分类别里争顺序（「正配锁定第 1 任，继配/侧室不能排到正配之前」）。
+func spouseTypeRank(typ string) int {
+	switch strings.TrimSpace(typ) {
+	case "正配", "原配":
+		return 1
+	case "继配", "繼配":
+		return 2
+	case "侧室", "側室":
+		return 3
+	}
+	return 4
+}
+
+// spouseOrderColumns 配偶排序 SQL：
+//
+//	先按名分类别（正配 → 继配 → 侧室 → 其它），再按婚次 sort_order 升序；
+//	同一类别里没有婚次的老/导入数据排最后，最后按 id 兜底。
+//
+// 所以 正配 永远排在继配/侧室之前；继配/侧室想在同类里往前排只能靠 sort_order，
+// 想排到第 1 任必须先把名分改成正配（写入口另有校验，见 spouse_order.go）。
+const spouseOrderColumns = `CASE type WHEN '正配' THEN 1 WHEN '原配' THEN 1 WHEN '继配' THEN 2 WHEN '繼配' THEN 2` +
+	` WHEN '侧室' THEN 3 WHEN '側室' THEN 3 ELSE 4 END,` +
+	` CASE WHEN COALESCE(sort_order,0) > 0 THEN 0 ELSE 1 END, COALESCE(sort_order,0), id`
 
 const spouseOrderClause = ` ORDER BY ` + spouseOrderColumns
