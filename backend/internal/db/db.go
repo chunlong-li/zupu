@@ -16,6 +16,12 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// Path 返回 SQLite 数据库文件路径（数据根目录下的 data/familytree.db）。
+// fpk 的 cmd/main 判断「是否首次安装（还没有数据库）」时也按这个路径检查，两处必须一致。
+func Path(cfg *config.Config) string {
+	return filepath.Join(cfg.DataDir, "data", "familytree.db")
+}
+
 // Init 初始化数据库连接并自动建表
 func Init(cfg *config.Config) (*sql.DB, error) {
 	// 确保目录存在
@@ -28,7 +34,7 @@ func Init(cfg *config.Config) (*sql.DB, error) {
 		}
 	}
 
-	dbPath := filepath.Join(dataDir, "familytree.db")
+	dbPath := Path(cfg)
 	database, err := sql.Open("sqlite3", dbPath+"?_busy_timeout=5000&_journal_mode=WAL")
 	if err != nil {
 		return nil, fmt.Errorf("打开数据库失败: %w", err)
@@ -298,6 +304,18 @@ CREATE TABLE IF NOT EXISTS users (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 多设备 token：手机 App 用长时 token（不覆盖 users.token，网页登录不会把它顶掉）
+CREATE TABLE IF NOT EXISTS user_tokens (
+    token VARCHAR(128) PRIMARY KEY,
+    user_id INT NOT NULL,
+    client VARCHAR(32) DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    expires_at DATETIME,
+    last_used_at DATETIME
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_tokens_user ON user_tokens (user_id);
+
 CREATE TABLE IF NOT EXISTS operation_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INT DEFAULT 0,
@@ -502,6 +520,10 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('family_name', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('family_surname', '');
 -- 外姓入谱开关（外姓同宗）：默认关。开=成员姓氏可自由填写/修改，不再强制本族姓
 INSERT OR IGNORE INTO settings (key, value) VALUES ('allow_foreign_surname', '0');
+-- 固定初始密码开关：默认关。开=新建用户/自动建号用 settings.fixed_initial_password 作初始密码
+INSERT OR IGNORE INTO settings (key, value) VALUES ('use_fixed_initial_password', '0');
+-- 局域网自动发现（mDNS）开关：默认关。开=在局域网广播 5353/UDP（仅 IPv4），供手机 App 自动发现本服务
+INSERT OR IGNORE INTO settings (key, value) VALUES ('mdns_enabled', '0');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('tanghao', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('junwang', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('zuji', '');
@@ -518,7 +540,7 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_max_tokens', '2048');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_timeout_sec', '180');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_path', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('biography_criteria', '');
-INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.3');
+INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.4');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('deployed_at', CAST(strftime('%s','now') AS TEXT));
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_enabled', '0');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_submitters', '[]');
@@ -592,6 +614,8 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		// 多媒体素材归属：0＝总谱；>0＝某房支 id（旧记录无此列 → 迁移后默认 0＝总谱，仍可见）
 		`ALTER TABLE media_assets ADD COLUMN branch_id INT DEFAULT 0`,
 		`ALTER TABLE members ADD COLUMN lost_contact TINYINT DEFAULT 0`,
+		// 兼祧子女归属（生父线 / 嗣父线）；老数据为空 = 不分线、按原单线显示
+		`ALTER TABLE members ADD COLUMN lineage_side VARCHAR(8) DEFAULT ''`,
 		`ALTER TABLE member_adoptions ADD COLUMN mother_id INT DEFAULT 0`,
 		// 出继/入继：生父在谱外时记文本（如「城东王氏 王某某」）
 		`ALTER TABLE members ADD COLUMN birth_father_text VARCHAR(128) DEFAULT ''`,
@@ -763,6 +787,11 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	// 归一化：把已归属房支的成员 branch 文本对齐为房支规范名（去掉旧数据的首尾空格）
 	database.Exec(`UPDATE members SET branch = (SELECT b.name FROM branches b WHERE b.id = members.branch_id) WHERE branch_id > 0`)
 
+	// 性别修复（一次性幂等）：旧版「传代树」把「女」写成了 gender=0（应为 2），
+	// 这些成员在别的页面显示成「男」、统计里男女都漏算 → 统一修正为 2=女。
+	// 后端其它入口只会写 1/2（导入、默认值都是 1），所以 0 只可能来自那条旧写路径。
+	database.Exec(`UPDATE members SET gender = 2 WHERE gender = 0 OR gender IS NULL`)
+
 	// 生平条目迁移：把旧 members.biography 文本一次性转为首条「生平」条目（仅当该成员尚无条目时）
 	database.Exec(`INSERT INTO member_bio_entries (member_id, title, content, sort_order)
 		SELECT id, '生平', biography, 0 FROM members
@@ -775,75 +804,10 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		WHERE COALESCE(biography,'') <> ''
 		  AND NOT EXISTS (SELECT 1 FROM spouse_bio_entries e WHERE e.spouse_id = spouses.id)`)
 
-	// 传记单列与「生平条目」对齐：正文权威存储是条目表，biography 只是遗留列
-	alignBiographyWithEntries(database)
-
 	// 历史数据补齐农历：只有公历（或只有年份）的先辈，按农历补生/殁的农历、干支、年号
 	backfillLunarInfo(database)
 
 	return nil
-}
-
-// alignBiographyWithEntries 把遗留的 biography 单列刷成「生平条目」的拼接结果。
-// 早期版本把 members.biography 当正文，后面的迁移又只在「该人还没有条目」时搬家，
-// 于是出现「条目已改/已删、卡片仍旧显示」的分叉。这里每次启动对齐一次（幂等、代价很小），
-// 让 GEDCOM 导出、AI 立传素材等直接读列的旧代码也拿到条目后的正文；
-// 接口层另有 bio_overlay.go 在出库时统一覆盖，保证不重启也立即生效。
-func alignBiographyWithEntries(database *sql.DB) {
-	type target struct {
-		entryTable  string
-		ownerCol    string
-		targetTable string
-	}
-	targets := []target{
-		{"member_bio_entries", "member_id", "members"},
-		{"spouse_bio_entries", "spouse_id", "spouses"},
-	}
-	for _, t := range targets {
-		rows, err := database.Query(`SELECT ` + t.ownerCol + `, COALESCE(content,'') FROM ` + t.entryTable +
-			` WHERE TRIM(COALESCE(content,'')) <> '' ORDER BY ` + t.ownerCol + `, sort_order, id`)
-		if err != nil {
-			continue
-		}
-		type rec struct {
-			id   int64
-			text string
-		}
-		recs := []rec{}
-		var last int64 = -1
-		buf := []string{}
-		for rows.Next() {
-			var id int64
-			var content string
-			if rows.Scan(&id, &content) != nil {
-				continue
-			}
-			if id != last {
-				if last >= 0 && len(buf) > 0 {
-					recs = append(recs, rec{last, strings.Join(buf, "\n")})
-				}
-				last = id
-				buf = buf[:0]
-			}
-			if s := strings.TrimSpace(content); s != "" {
-				buf = append(buf, s)
-			}
-		}
-		if last >= 0 && len(buf) > 0 {
-			recs = append(recs, rec{last, strings.Join(buf, "\n")})
-		}
-		rows.Close()
-
-		for _, r := range recs {
-			var cur string
-			if err := database.QueryRow(`SELECT COALESCE(biography,'') FROM `+t.targetTable+` WHERE id=?`, r.id).Scan(&cur); err != nil {
-				continue
-			}
-			if strings.TrimSpace(cur) != r.text {
-				database.Exec(`UPDATE `+t.targetTable+` SET biography=? WHERE id=?`, r.text, r.id)
-			}
-		}
-	}
 }
 
 // lunarFromGregorian 公历字符串（YYYY-MM-DD 或 YYYY）→ 农历/干支/年号；无法解析返回空

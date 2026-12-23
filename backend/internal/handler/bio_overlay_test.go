@@ -8,7 +8,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-// newOverlayTestDB 建立只含传记相关列的内存库，用于验证“条目优先于遗留列”的覆盖逻辑。
+// newOverlayTestDB 建立只含传记相关列的内存库，用于验证「条目优先于遗留列」的覆盖逻辑。
 func newOverlayTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	database, err := sql.Open("sqlite3", ":memory:")
@@ -23,7 +23,7 @@ func newOverlayTestDB(t *testing.T) *sql.DB {
 		`CREATE TABLE spouse_bio_entries (id INTEGER PRIMARY KEY, spouse_id INTEGER, title TEXT, content TEXT, sort_order INTEGER)`,
 		`INSERT INTO members (id, biography) VALUES (1, 'LEGACY-OLD'), (2, 'LEGACY-ONLY')`,
 		`INSERT INTO member_bio_entries (id, member_id, title, content, sort_order) VALUES (1, 1, '生平', '正文一', 0), (2, 1, '考证', '考证二', 1)`,
-		`INSERT INTO spouses (id, member_id, biography) VALUES (1, 1, 'SP-LEGACY')`,
+		`INSERT INTO spouses (id, member_id, biography) VALUES (1, 1, 'SP-LEGACY'), (2, 2, 'SP-ONLY')`,
 		`INSERT INTO spouse_bio_entries (id, spouse_id, title, content, sort_order) VALUES (1, 1, '生平', '配偶正文', 0)`,
 	}
 	for _, s := range stmts {
@@ -34,54 +34,52 @@ func newOverlayTestDB(t *testing.T) *sql.DB {
 	return database
 }
 
-func TestOverlayMemberBioUsesEntries(t *testing.T) {
+// 配偶侧：有条目用「标题：内容」拼接，无条目保留遗留列。
+func TestOverlaySpouseBioUsesEntries(t *testing.T) {
 	database := newOverlayTestDB(t)
-	list := []Member{{ID: 1, Biography: "LEGACY-OLD"}, {ID: 2, Biography: "LEGACY-ONLY"}}
-	overlayMemberBio(database, list)
-	if got := list[0].Biography; got != "正文一\n考证二" {
+	spouses := []Spouse{{ID: 1, Biography: "SP-LEGACY"}, {ID: 2, Biography: "SP-ONLY"}}
+	overlaySpouseBio(database, spouses)
+	if got := spouses[0].Biography; got != "生平：配偶正文" {
 		t.Fatalf("有条目者应使用条目拼接，实际 %q", got)
 	}
-	if got := list[1].Biography; got != "LEGACY-ONLY" {
+	if got := spouses[1].Biography; got != "SP-ONLY" {
 		t.Fatalf("无条目者应保留遗留列，实际 %q", got)
 	}
 }
 
-func TestOverlayMemberBioOne(t *testing.T) {
-	database := newOverlayTestDB(t)
-	m := Member{ID: 1, Biography: "LEGACY-OLD"}
-	overlayMemberBioOne(database, &m)
-	if m.Biography != "正文一\n考证二" {
-		t.Fatalf("单条覆盖失败，实际 %q", m.Biography)
-	}
-}
-
-func TestOverlayBioForListAndSpouse(t *testing.T) {
+// 谱树列表：成员由 ListWithSpouses 自身聚合（含 BiographyRaw），配偶由这里补齐。
+func TestOverlayBioForListMembersAndSpouses(t *testing.T) {
 	database := newOverlayTestDB(t)
 	rows := []MemberWithSpouseList{
 		{Member: Member{ID: 1, Biography: "LEGACY-OLD"}, Spouses: []Spouse{{ID: 1, Biography: "SP-LEGACY"}}},
 		{Member: Member{ID: 2, Biography: "LEGACY-ONLY"}},
 	}
 	overlayBioForList(database, rows)
-	if !strings.Contains(rows[0].Biography, "正文一") || strings.Contains(rows[0].Biography, "LEGACY") {
-		t.Fatalf("树图列表成员覆盖失败: %q", rows[0].Biography)
+
+	if got := rows[0].Spouses[0].Biography; got != "生平：配偶正文" {
+		t.Fatalf("配偶覆盖失败: %q", got)
 	}
-	if rows[0].Spouses[0].Biography != "配偶正文" {
-		t.Fatalf("配偶覆盖失败: %q", rows[0].Spouses[0].Biography)
-	}
-	if rows[1].Biography != "LEGACY-ONLY" {
-		t.Fatalf("无条目者不应被清空: %q", rows[1].Biography)
+	if rows[0].Biography != "LEGACY-OLD" {
+		t.Fatalf("成员侧不由本函数改写，实际 %q", rows[0].Biography)
 	}
 }
 
-// 条目删空后，覆盖应回落为遗留列（不把卡片正文变成空）。
+// 条目删空后应回落为遗留列（不把卡片正文变成空）——删库路径由 bio.go 同步清空遗留列。
 func TestOverlayFallsBackWhenNoEntries(t *testing.T) {
 	database := newOverlayTestDB(t)
-	if _, err := database.Exec(`DELETE FROM member_bio_entries WHERE member_id = 1`); err != nil {
+	if _, err := database.Exec(`DELETE FROM spouse_bio_entries WHERE spouse_id = 1`); err != nil {
 		t.Fatalf("删除条目失败: %v", err)
 	}
-	m := Member{ID: 1, Biography: "LEGACY-OLD"}
-	overlayMemberBioOne(database, &m)
-	if m.Biography != "LEGACY-OLD" {
-		t.Fatalf("条目为空时应回落遗留列，实际 %q", m.Biography)
+	var got string
+	if err := database.QueryRow(`SELECT COALESCE(biography,'') FROM spouses WHERE id=1`).Scan(&got); err != nil {
+		t.Fatalf("读遗留列失败: %v", err)
+	}
+	if !strings.Contains(got, "SP-LEGACY") {
+		t.Fatalf("遗留列不应被覆盖写库: %q", got)
+	}
+	spouses := []Spouse{{ID: 1, Biography: got}}
+	overlaySpouseBio(database, spouses)
+	if spouses[0].Biography != got {
+		t.Fatalf("条目为空时应回落遗留列，实际 %q", spouses[0].Biography)
 	}
 }

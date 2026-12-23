@@ -38,7 +38,7 @@
             <div class="info-item"><span class="label">号</span><span>{{ member.hao || '—' }}</span></div>
             <div class="info-item"><span class="label">排行</span><span>{{ member.rank || '—' }}</span></div>
             <div class="info-item"><span class="label">房支</span><span>{{ branchName(member.branch_id) || member.branch || '—' }}</span></div>
-            <div class="info-item"><span class="label">性别</span><span>{{ member.gender === 1 ? '男' : '女' }}</span></div>
+            <div class="info-item"><span class="label">性别</span><span>{{ genderText(member.gender) }}</span></div>
             <div class="info-item" v-if="member.zodiac"><span class="label">生肖</span><span>{{ member.zodiac }}</span></div>
             <div class="info-item"><span class="label">宗法类型</span><span>{{ member.clan_type }}</span></div>
             <div class="info-item"><span class="label">族谱分类</span><span>{{ member.record_type || '内纪' }}</span></div>
@@ -215,7 +215,8 @@
           </template>
           <div class="child-item" v-for="ch in children" :key="ch.id">
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
-            <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ ch.gender === 1 ? '男' : '女' }}</span>
+            <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ genderText(ch.gender) }}</span>
+            <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
           <el-empty v-if="!children.length" description="暂无子女记录" :image-size="40" />
         </el-card>
@@ -249,16 +250,17 @@
         <el-form-item label="出生">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-select v-model="spouseForm.birth_calendar" style="width:88px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
-            <el-input v-model="spouseForm.birth_date" placeholder="1900-08-01" style="width:150px" @blur="spouseConvertDate" />
+            <el-input v-model="spouseForm.birth_date" placeholder="如 1951 或 1951-03-15" style="width:150px" @blur="spouseConvertDate" />
             <el-select v-model="spouseForm.birth_hour" clearable placeholder="时辰（不详）" style="width:120px">
               <el-option v-for="h in HOURS" :key="'sbh'+h" :label="h + '时'" :value="h" />
             </el-select>
+            <span style="color:#909399;font-size:12px">只知年份可只填 1951；农历请先选左侧「农历」</span>
           </div>
         </el-form-item>
         <el-form-item label="卒年">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-select v-model="spouseForm.death_calendar" style="width:88px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
-            <el-input v-model="spouseForm.death_date" placeholder="留空=在世" style="width:150px" @blur="spouseDeathConvertDate" />
+            <el-input v-model="spouseForm.death_date" placeholder="留空=在世；卒年不详可填「失考」" style="width:150px" @blur="spouseDeathConvertDate" />
             <el-select v-model="spouseForm.death_hour" clearable placeholder="时辰（不详）" style="width:120px">
               <el-option v-for="h in HOURS" :key="'sdh'+h" :label="h + '时'" :value="h" />
             </el-select>
@@ -507,7 +509,9 @@ import { SOURCE_KINDS } from '../utils/memberSources'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
+import { genderText } from '../utils/gender'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
+import { isJiantiao } from '../utils/adoptInfo'
 
 const buildId = __BUILD_ID__ || 'dev'
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -988,15 +992,16 @@ async function onAdoptFatherChange(a) {
 }
 
 
-// 嗣父/养父选了人 → 宗法自动跟着变（有嗣父＝嗣子，有养父＝养子）
+// 嗣父/养父选了人 → 宗法自动跟着变：嗣父 ≥2 条＝兼祧；＝1 条＝嗣子；有养父＝养子
 function syncClanTypeByAdoption() {
   const rows = editForm.adoptions || []
-  const hasFoster = rows.some(a => a.kind === '嗣父' && a.father_id)
-  const hasRaise = rows.some(a => a.kind === '养父' && a.father_id)
-  if (hasFoster) editForm.clan_type = '嗣子'
+  const fosterCount = rows.filter(a => a.kind === '嗣父' && (a.father_id || String(a.father_text || '').trim())).length
+  const hasRaise = rows.some(a => a.kind === '养父' && (a.father_id || String(a.father_text || '').trim()))
+  if (fosterCount >= 2) editForm.clan_type = '兼祧'
+  else if (fosterCount === 1) editForm.clan_type = '嗣子'
   else if (hasRaise) editForm.clan_type = '养子'
-  // 行删光了：如果当前宗法是自动设上去的（嗣子/养子），回退成「本生」
-  else if (editForm.clan_type === '嗣子' || editForm.clan_type === '养子') editForm.clan_type = '本生'
+  // 行删光了：如果当前宗法是自动设上去的，回退成「本生」
+  else if (['嗣子', '养子', '兼祧'].includes(editForm.clan_type)) editForm.clan_type = '本生'
 }
 function removeAdoption(i) {
   editForm.adoptions.splice(i, 1)
@@ -1059,6 +1064,9 @@ function countDescendants(memberId) {
 async function saveMember() {
   await convertDate()  // 确保转换已执行
   const payload = { ...editForm }
+  // biography 是展示用的条目聚合文本；members.biography 原值在 biography_raw，编辑时原样回写
+  if (Object.prototype.hasOwnProperty.call(editForm, 'biography_raw')) payload.biography = editForm.biography_raw || ''
+  delete payload.biography_raw
   // 选择框空着是 null，提交前统一回 0
   ;['father_id', 'mother_id', 'mother_spouse_id', 'son_id'].forEach(k => { if (!payload[k]) payload[k] = 0 })
   if (Array.isArray(payload.adoptions)) {
@@ -1145,6 +1153,15 @@ async function convertDate() {
   }
 }
 
+// 兼祧父亲的子女：显示归生父线 / 嗣父线（老数据空 = 不显示）
+function childSideLabel(ch) {
+  if (!isJiantiao(member)) return ''
+  const v = String((ch && ch.lineage_side) || '')
+  if (v === '生父') return '生父线'
+  if (v === '嗣父') return '嗣父线'
+  return ''
+}
+
 function openAddChild() {
   editingNew.value = true
   // 使用与编辑/新增成员相同的弹窗，预填父亲为当前成员
@@ -1174,6 +1191,7 @@ function openAddChild() {
     generation: member.generation + 1,
     generation_word: '',
     clan_type: '本生',
+    lineage_side: '',
     record_type: '内纪',
     branch_id: member.branch_id || 0,
     branch: member.branch || '',
@@ -1204,6 +1222,8 @@ function openSpouseDialog(s = null) {
     copy.death_calendar = copy.death_calendar || 'solar'
     copy.birth_hour = copy.birth_hour || ''
     copy.death_hour = copy.death_hour || ''
+    // 去世标记（已故/失考/不详…）回显到卒年框，保存时再转回 death_era，避免“留空=在世”误判
+    if (isDeathMark(copy.death_era) && !copy.death_gregorian) copy.death_gregorian = String(copy.death_era).trim()
     const lunarB = copy.birth_calendar === 'lunar' ? lunarTextToInput(copy.birth_lunar) : ''
     const lunarD = copy.death_calendar === 'lunar' ? lunarTextToInput(copy.death_lunar || copy.death_era) : ''
     copy.birth_date = lunarB || copy.birth_date || copy.birth_gregorian || ''

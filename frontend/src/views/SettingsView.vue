@@ -17,6 +17,33 @@
             切换回关不会改动已有外姓成员的数据。
           </span>
         </el-form-item>
+        <el-form-item label="初始密码">
+          <div class="initpw-box">
+            <el-switch v-model="form.use_fixed_initial_password" active-text="使用固定初始密码（关 = 随机 / 姓名派生）" />
+            <template v-if="form.use_fixed_initial_password">
+              <div class="initpw-row">
+                <el-input
+                  v-model="form.fixed_initial_password"
+                  type="password"
+                  show-password
+                  autocomplete="new-password"
+                  maxlength="72"
+                  style="width: 260px"
+                  :placeholder="form.fixed_initial_password_set ? '留空 = 沿用已设置的固定密码' : '固定初始密码，至少 6 位'"
+                />
+                <el-button v-if="form.fixed_initial_password_set" size="small" text type="danger" @click="clearFixedPassword">清除已存固定密码</el-button>
+              </div>
+              <span class="form-hint">
+                {{ form.fixed_initial_password_set ? '已设置过固定密码（不回显，安全优先）；要改就直接输新的，至少 6 位。' : '还没有设置固定密码：保存前必须填一个至少 6 位的密码。' }}
+              </span>
+            </template>
+            <span class="form-hint">
+              默认关。开：新建用户、成员首次登录自动建号、重置密码、命令行 --add-admin / --reset-admin-password
+              的初始密码都用这个固定值；关：保持原行为（自动建号按姓名派生 12 位数字，重置类场合随机 12 位）。
+              无论哪种，首次登录仍强制修改密码。
+            </span>
+          </div>
+        </el-form-item>
         <el-form-item label="堂口">
           <el-input v-model="form.tanghao" placeholder="如：陇西堂（选填）" clearable />
           <span class="form-hint">宗族堂号/堂口，可不填；祠堂牌匾中间优先显示堂号，未填则显示姓氏</span>
@@ -69,6 +96,10 @@
         <el-form-item label="垂珠体女儿">
           <el-switch v-model="form.chuizhu_show_daughters" />
           <span class="form-hint">苏氏垂珠体中是否显示女儿。默认开；关闭后女儿整支不显示（只走男丁世系）。女儿照常列出其子女（含招赘续房一支）。</span>
+        </el-form-item>
+        <el-form-item label="无母归正配">
+          <el-switch v-model="form.mother_default" />
+          <span class="form-hint">子女没填「生母」时，世系图/谱书是否自动归组：父亲只有一位配偶→自动归她；有多位配偶→默认归正配。默认关（不猜母亲，保持旧外观）；打开后老数据也能按原配/继配分开连线。只影响连线分组，不改数据。</span>
         </el-form-item>
       </el-form>
     </el-card>
@@ -334,9 +365,13 @@ const form = reactive({
   totem_image: '', totem_style: 'wood', totem_font_size: 200,
   dieji_show_sisters: true,
   chuizhu_show_daughters: true,
+  mother_default: false,         // 无母归正配（默认关，保持旧外观）
   xiuci: '重修',                 // 修次：創修/初修/二修/三修/四修/五修/重修/續修（或自定义）
   title_with_xiuci: false,       // 题名含修次（默认不勾）→「李氏創修族譜」
-  allow_foreign_surname: false   // 外姓入谱（外姓同宗）：默认关；开=成员可用非本族姓氏且可改
+  allow_foreign_surname: false,  // 外姓入谱（外姓同宗）：默认关；开=成员可用非本族姓氏且可改
+  use_fixed_initial_password: false,  // 固定初始密码开关（默认关）；开=建号/重置用固定密码
+  fixed_initial_password: '',         // 固定初始密码（password 输入；接口不回显，留空=沿用已存的）
+  fixed_initial_password_set: false   // 接口只回「是否已设置」，不回明文
 })
 const XIUCI_OPTS = ['創修', '初修', '二修', '三修', '四修', '五修', '重修', '續修']
 
@@ -623,7 +658,11 @@ onMounted(async () => {
     form.xiuci = data.xiuci || '重修'
     form.title_with_xiuci = !!data.title_with_xiuci
     form.chuizhu_show_daughters = data.chuizhu_show_daughters !== false
+    form.mother_default = !!data.mother_default
     form.allow_foreign_surname = !!data.allow_foreign_surname
+    form.use_fixed_initial_password = !!data.use_fixed_initial_password
+    form.fixed_initial_password_set = !!data.fixed_initial_password_set
+    form.fixed_initial_password = ''   // 接口不回显明文：只显示「是否已设置」
   } catch (e) { /* ignore */ }
 })
 
@@ -660,8 +699,30 @@ async function onTotemCrop(blob) {
   }
 }
 
+// 清除已保存的固定初始密码（同时把开关关掉，避免出现「开着但没密码」）
+async function clearFixedPassword() {
+  try {
+    const { data } = await api.put('/settings/family-surname', {
+      fixed_initial_password: '',
+      use_fixed_initial_password: false
+    })
+    form.fixed_initial_password = ''
+    form.fixed_initial_password_set = !!data?.fixed_initial_password_set
+    form.use_fixed_initial_password = !!data?.use_fixed_initial_password
+    ElMessage.success('已清除固定初始密码，初始密码回到随机/姓名派生')
+  } catch (e) {
+    ElMessage.error('清除失败：' + (e?.response?.data?.error || e?.message || e))
+  }
+}
+
 async function saveSettings() {
-  await api.put('/settings/family-surname', {
+  // 固定初始密码校验：新填的密码至少 6 位；开关打开且此前没设过 → 必须填
+  const fpw = (form.fixed_initial_password || '').trim()
+  if (fpw && Array.from(fpw).length < 6) { ElMessage.warning('固定初始密码至少 6 位'); return }
+  if (form.use_fixed_initial_password && !fpw && !form.fixed_initial_password_set) {
+    ElMessage.warning('开启「固定初始密码」前请先设置至少 6 位的密码'); return
+  }
+  const payload = {
     surname: form.surname, family_name: form.family_name,
     tanghao: form.tanghao, junwang: form.junwang, branch_designation: form.branch_designation, zuji: form.zuji,
     shizu_name: form.shizu_name, shizu_bio: form.shizu_bio,
@@ -669,10 +730,15 @@ async function saveSettings() {
     totem_image: form.totem_image, totem_style: form.totem_style, totem_font_size: Number(form.totem_font_size),
     dieji_show_sisters: form.dieji_show_sisters,
     chuizhu_show_daughters: form.chuizhu_show_daughters,
+    mother_default: form.mother_default,
     allow_foreign_surname: form.allow_foreign_surname,
+    use_fixed_initial_password: form.use_fixed_initial_password,
     xiuci: form.xiuci,
     title_with_xiuci: form.title_with_xiuci
-  })
+  }
+  // 只在填了新密码时提交（留空=沿用已存的固定密码，不清空）
+  if (fpw) payload.fixed_initial_password = fpw
+  await api.put('/settings/family-surname', payload)
   ElMessage.success('已保存')
   location.reload()
 }
@@ -688,6 +754,9 @@ const roleAliasForm = ref({})
 .settings-page { max-width: 1000px; }
 .settings-form { max-width: 520px; }
 .form-hint { margin-left: 10px; color: #999; font-size: 12px; }
+.initpw-box { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.initpw-box .form-hint { margin-left: 0; line-height: 1.6; }
+.initpw-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .surname-locked { color: #909399; font-size: 14px; user-select: none; }
 .totem-preview { width: 96px; height: 96px; object-fit: contain; border: 1px solid #dcdfe6; border-radius: 4px; margin: 0 8px; vertical-align: middle; }.section { margin-bottom: 16px; }
 .ancestor-tip { margin-bottom: 12px; }

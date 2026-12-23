@@ -62,7 +62,8 @@ type Member struct {
 	Title            string     `json:"title"`
 	Occupation       string     `json:"occupation"`
 	Education        string     `json:"education"`
-	Biography        string     `json:"biography"`
+	Biography        string     `json:"biography"`     // 展示用生平：有 member_bio_entries 时为条目聚合文本，否则为 members.biography 原值
+	BiographyRaw     string     `json:"biography_raw"` // members.biography 库中原值（仅接口返回；编辑成员其他字段时原样回写，避免聚合文本覆盖旧字段）
 	BurialPlace      string     `json:"burial_place"`
 	Portrait         string     `json:"portrait"`
 	MarriedOut       string     `json:"married_out"`
@@ -74,6 +75,7 @@ type Member struct {
 	HasBio           bool       `json:"has_bio"`      // 是否有名人传记（世系图右上角金色卷轴标记）
 	NoHeir           int        `json:"no_heir"`      // 无嗣（1=无嗣，禁止新增子女，图谱标注「无嗣」）
 	LostContact      int        `json:"lost_contact"` // 迁居外地失联（1=存殁未详，不进生日/祭日，图谱标注「存殁未详，子女未详」）
+	LineageSide      string     `json:"lineage_side"` // 兼祧子女归属：生父 / 嗣父（空=老数据不分线，单线显示）
 }
 
 // MemberHandler 成员处理器
@@ -91,7 +93,7 @@ func (h *MemberHandler) List(c *gin.Context) {
 	q := `SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side
 		FROM members`
 	args := []interface{}{}
 	if branchID > 0 {
@@ -125,19 +127,19 @@ func (h *MemberHandler) List(c *gin.Context) {
 			&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra,
 			&m.BirthHour, &m.DeathHour, &m.DeathCalendar, &m.Lifespan,
-			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito); err != nil {
+			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		members = append(members, m)
 	}
-	// 传记正文以「生平条目」为准，覆盖遗留的 members.biography 列（树图卡片/GEDCOM 用）
-	overlayMemberBio(h.DB, members)
+	// 生平统一：以 member_bio_entries 聚合文本为准，无条目时回退 members.biography（一次批量查询，不做 N+1）
+	applyMemberBioTexts(members, memberBioTextMap(h.DB))
 	// 批量附加过继关系（树图要用「承嗣父」做双向挂载）
 	if len(members) > 0 {
 		adoptByMember := map[int64][]Adoption{}
-		if ars, aerr := h.DB.Query(`SELECT a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.kind,'嗣父')
-			FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id ORDER BY a.member_id, a.sort_order, a.id`); aerr == nil {
+		if ars, aerr := h.DB.Query(`SELECT a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父')
+			FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id ORDER BY a.member_id, a.sort_order, a.id`); aerr == nil {
 			for ars.Next() {
 				var mid int64
 				var a Adoption
@@ -174,13 +176,13 @@ func (h *MemberHandler) Get(c *gin.Context) {
 	err := h.DB.QueryRow(`SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side
 		FROM members WHERE id = ?`, id).Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID, &m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao,
 		&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
 		&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra,
 		&m.BirthHour, &m.DeathHour, &m.DeathCalendar, &m.Lifespan,
-		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito)
+		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide)
 	if err == sql.ErrNoRows {
 		c.JSON(http.StatusNotFound, gin.H{"error": "成员不存在"})
 		return
@@ -190,11 +192,14 @@ func (h *MemberHandler) Get(c *gin.Context) {
 		return
 	}
 
+	// 生平统一：有 member_bio_entries 用聚合文本，没有则保留 members.biography 原值
+	m.BiographyRaw = m.Biography
+	if bio := memberBioText(h.DB, m.ID); bio != "" {
+		m.Biography = bio
+	}
+
 	// 生肖：按农历年算（有完整公历日期就精确到日，只有年份则按该年年中近似）
 	m.Zodiac = zodiacOf(m.BirthGregorian, m.BirthLunar)
-
-	// 传记正文以「生平条目」为准（members.biography 为遗留列）
-	overlayMemberBioOne(h.DB, &m)
 
 	// 解密敏感字段
 	m.DecryptSensitive(h.EncKey)
@@ -370,13 +375,13 @@ func (h *MemberHandler) applyCreate(m *Member, changedBy int, changedByName stri
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
 		birth_hour, death_hour, death_calendar,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID, m.BirthFatherText,
 		m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra, m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra,
 		m.BirthHour, m.DeathHour, m.DeathCalendar,
-		m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.DNAHaploid, m.DNADiploid, m.DNAMito)
+		m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide)
 	if err != nil {
 		return nil, err
 	}
@@ -396,9 +401,10 @@ func (h *MemberHandler) applyCreate(m *Member, changedBy int, changedByName stri
 	applyAdoptions(h.DB, id, m)
 	// 记录版本：新增即 v1 快照
 	_ = recordVersion(h.DB, "member", id, m, changedBy, changedByName, "新增")
-	// 新增成员：只按姓名算出初始密码返回给前端展示（不建号；首次登录时才自动建号）
+	// 新增成员：算出初始密码返回给前端展示（不建号；首次登录时才自动建号）。
+	// 家族设置开了「固定初始密码」→ 用固定值；否则按姓名派生 12 位（与自动建号保持一致）
 	if n := strings.TrimSpace(m.Name); n != "" {
-		m.AccountPassword = deriveNamePassword(n, memberPwSalt(h.DB))
+		m.AccountPassword = InitialPassword(h.DB, func() string { return deriveNamePassword(n, memberPwSalt(h.DB)) })
 	}
 	return m, nil
 }
@@ -445,10 +451,21 @@ func (h *MemberHandler) Update(c *gin.Context) {
 // applyUpdate 实际执行更新成员
 func (h *MemberHandler) applyUpdate(id int64, m *Member, changedBy int, changedByName string) error {
 	var oldBranchID int64
+	var oldBio string
+	var haveOld bool
 	// 记录修改前快照（若有旧记录）
 	if old, err := fetchMemberRow(h.DB, id); err == nil {
 		oldBranchID = old.BranchID
+		oldBio = old.Biography
+		haveOld = true
 		_ = recordVersion(h.DB, "member", id, old, changedBy, changedByName, "修改")
+	}
+	// 兼容旧前端：/members 返回的 biography 是生平条目聚合文本（BiographyRaw 才是库中原值）。
+	// 若客户端把聚合文本原样 PUT 回来，不要用它覆盖 members.biography 原值 —— 保留旧值作回退。
+	if haveOld {
+		if agg := memberBioText(h.DB, id); agg != "" && m.Biography == agg && m.Biography != oldBio {
+			m.Biography = oldBio
+		}
 	}
 	// 自动设置全名 = 姓氏 + 名字（姓氏用成员自己的，外姓不会被换成本族姓）；
 	// 开关开时允许把姓氏清空 → 回落本族姓，避免出现「无姓」成员（关时保持原样，不加强限制）
@@ -472,13 +489,13 @@ func (h *MemberHandler) applyUpdate(id int64, m *Member, changedBy int, changedB
 		rank=?, gender=?, father_id=?, mother_id=?, mother_spouse_id=?, clan_type=?, record_type=?, foster_father_id=?, birth_father_text=?,
 		birth_calendar=?, birth_gregorian=?, birth_lunar=?, birth_ganzhi=?, birth_era=?, death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,
 		birth_hour=?, death_hour=?, death_calendar=?,
-		lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, portrait=?, married_out=?, former_name=?, phone=?, dna_haploid=?, dna_diploid=?, dna_mito=?,
+		lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, portrait=?, married_out=?, former_name=?, phone=?, dna_haploid=?, dna_diploid=?, dna_mito=?, lineage_side=?,
 		updated_at=CURRENT_TIMESTAMP WHERE id=?`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID, m.BirthFatherText,
 		m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra, m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra,
 		m.BirthHour, m.DeathHour, m.DeathCalendar,
-		m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.DNAHaploid, m.DNADiploid, m.DNAMito, id)
+		m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, id)
 	if err != nil {
 		return err
 	}
@@ -799,6 +816,16 @@ func parseWordsArray(s string) []string {
 func (m *Member) fillLunarInfo() {
 	m.BirthGregorian = strings.TrimSpace(m.BirthGregorian)
 	m.DeathGregorian = strings.TrimSpace(m.DeathGregorian)
+	// 去世标记（已故/失考/不详…）：统一存进 death_era、清空日期列；标记优先于旧日期。
+	// 前端保存时会做同样的事；这里再兜一层，旧客户端/API 直接写 death_gregorian=失考 也能入库一致。
+	if isDeathMarkText(m.DeathGregorian) {
+		m.DeathEra = m.DeathGregorian
+	}
+	if isDeathMarkText(m.DeathEra) {
+		m.DeathGregorian = ""
+		m.DeathLunar = ""
+		m.DeathGanzhi = ""
+	}
 	// 处理出生日期：有公历日期则重算农历、干支和年号（保证改公历后关联字段同步更新）
 	if m.BirthGregorian != "" {
 		if t, err := time.Parse("2006-01-02", m.BirthGregorian); err == nil {

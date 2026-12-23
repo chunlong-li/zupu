@@ -320,6 +320,7 @@ func applyMemberLevel(m *Member, item string, lvl int) {
 	case "bio":
 		if lvl == 0 {
 			m.Biography = ""
+			m.BiographyRaw = ""
 			m.MotherID = 0
 			m.MotherSpouseID = 0
 			m.FosterFatherID = 0

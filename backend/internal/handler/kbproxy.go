@@ -158,14 +158,12 @@ func (h *KBHandler) Proxy(c *gin.Context) {
 		if tok == "" {
 			tok, _ = c.Cookie("kb_token")
 		}
-		var uid int
-		var uname, role string
-		err := h.DB.QueryRow(`SELECT id, username, role FROM users WHERE token = ? AND token != ''`, tok).
-			Scan(&uid, &uname, &role)
-		if err != nil {
+		u, ok := findUserByToken(h.DB, tok)
+		if !ok {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "未登录"})
 			return
 		}
+		uid, uname, role := u.ID, u.Username, u.Role
 		// 首次带 token 进入：落 Cookie，供 iframe 子请求（无自定义头）续用
 		if c.Query("token") != "" {
 			c.SetCookie("kb_token", tok, 8*3600, "/knowledge", "", false, true)

@@ -139,9 +139,10 @@ import { aiValidateSave, confirmSaveProblems, buildMemberText, localMemberProble
 import { canEdit, canViewDNA, canRollback } from '../utils/auth'
 import { saveBlob, filenameFromDisposition } from '../utils/download'
 import MemberImportWizard from '../components/MemberImportWizard.vue'
-import { normalizeDeathFields } from '../utils/dateFormat'
+import { normalizeDeathFields, isDeathMark } from '../utils/dateFormat'
 import HanziPicker from '../components/HanziPicker.vue'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
+import { genderText } from '../utils/gender'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
 import { branchCtx, branchParams, setCurrent, loadBranches, buildFlatOptions } from '../utils/branchContext'
 
@@ -165,12 +166,12 @@ const shownMembers = computed(() => {
 // ===== 虚拟表格的列定义 =====
 // 只渲染可视区 + 上下预加载的行（TableV2 内部按需挂载/卸载），500 人也不会一次渲染整张表。
 function rowClassName({ rowIndex }) { return rowIndex % 2 ? 'm-row m-row--stripe' : 'm-row' }
-// 卒年显示：有具体日期显示日期；年号是「已故」（导入「已逝/殁/亡故…」归一而来）显示「已故」；
-// 两者都没有才是「在世」——否则填了「已逝」的人会被当成活人显示。
+// 卒年显示：有具体日期显示日期；年号是去世标记（已故/已逝/失考/不详…）原样显示；
+// 两者都没有才是「在世」——否则填了「失考」的人会被当成活人显示。
 function deathLabel(r) {
-  // 已故标记优先：库里可能同时留着旧日期（历史数据），有「已故」就按已故算
+  // 去世标记优先：库里可能同时留着旧日期（历史数据），有标记就按标记算
   const era = String(r.death_era || '').trim()
-  if (/已逝|已故|逝世|已卒|殁|病故|亡故|去世/.test(era)) return era
+  if (isDeathMark(era)) return era
   if (r.death_gregorian) return r.death_gregorian
   return '在世'
 }
@@ -190,7 +191,7 @@ const memberColumns = computed(() => {
     { key: 'zi', title: '字', width: 84, cellRenderer: ({ rowData }) => cellSpan(rowData.zi) },
     { key: 'hao', title: '号', width: 84, cellRenderer: ({ rowData }) => cellSpan(rowData.hao) },
     { key: 'branch', title: '房支', width: 108, cellRenderer: ({ rowData }) => cellSpan(branchName(rowData.branch_id) || rowData.branch) },
-    { key: 'gender', title: '性别', width: 64, align: 'center', cellRenderer: ({ rowData }) => cellSpan(rowData.gender === 1 ? '男' : '女') },
+    { key: 'gender', title: '性别', width: 64, align: 'center', cellRenderer: ({ rowData }) => cellSpan(genderText(rowData.gender)) },
     { key: 'clan_type', title: '宗法', width: 76, cellRenderer: ({ rowData }) => cellSpan(rowData.clan_type) },
     { key: 'record_type', title: '类型', width: 76, cellRenderer: ({ rowData }) => cellSpan(rowData.record_type) },
     { key: 'parents', title: '父母', width: 150, cellRenderer: ({ rowData }) => {
@@ -443,15 +444,16 @@ async function onAdoptFatherChange(a) {
 }
 
 
-// 嗣父/养父选了人 → 宗法自动跟着变（有嗣父＝嗣子，有养父＝养子）
+// 嗣父/养父选了人 → 宗法自动跟着变：嗣父 ≥2 条＝兼祧；＝1 条＝嗣子；有养父＝养子
 function syncClanTypeByAdoption() {
   const rows = editForm.adoptions || []
-  const hasFoster = rows.some(a => a.kind === '嗣父' && a.father_id)
-  const hasRaise = rows.some(a => a.kind === '养父' && a.father_id)
-  if (hasFoster) editForm.clan_type = '嗣子'
+  const fosterCount = rows.filter(a => a.kind === '嗣父' && (a.father_id || String(a.father_text || '').trim())).length
+  const hasRaise = rows.some(a => a.kind === '养父' && (a.father_id || String(a.father_text || '').trim()))
+  if (fosterCount >= 2) editForm.clan_type = '兼祧'
+  else if (fosterCount === 1) editForm.clan_type = '嗣子'
   else if (hasRaise) editForm.clan_type = '养子'
-  // 行删光了：如果当前宗法是自动设上去的（嗣子/养子），回退成「本生」
-  else if (editForm.clan_type === '嗣子' || editForm.clan_type === '养子') editForm.clan_type = '本生'
+  // 行删光了：如果当前宗法是自动设上去的，回退成「本生」
+  else if (['嗣子', '养子', '兼祧'].includes(editForm.clan_type)) editForm.clan_type = '本生'
 }
 function removeAdoption(i) {
   editForm.adoptions.splice(i, 1)
@@ -483,11 +485,11 @@ function _legacyOpenEdit(row) {
   if (!editForm.surname) editForm.surname = familySurname.value
   editForm.birth_calendar = editForm.birth_calendar || 'solar'
   editForm.birth_date = editForm.birth_gregorian || ''   // 只用成员自己的生年，不回退到残留值
-  // 已故（卒年不详）：导入把「已逝/殁…」归一到 death_era='已故'，卒年框是空的，
-  // 用户看到的却是「留空=在世」，会以为这人是活的。这里把「已故」回显到卒年框，
+  // 去世但卒年不详（已故/失考/不详…）：库里放在 death_era，卒年框是空的，
+  // 用户看到的却是「留空=在世」。这里把标记词回显到卒年框，
   // 保存时 normalizeDeathFields 会再把它转回 death_era，不会丢。
-  if (!editForm.death_gregorian && /已逝|已故|逝世|已卒|殁|病故|亡故|去世/.test(String(editForm.death_era || ''))) {
-    editForm.death_gregorian = '已故'
+  if (!editForm.death_gregorian && isDeathMark(String(editForm.death_era || ''))) {
+    editForm.death_gregorian = String(editForm.death_era || '').trim()
   }
   editForm.adoptions = JSON.parse(JSON.stringify(row.adoptions || []))
   // 0 不是有效 id：转成 null，选择框才会显示灰色「父 / 母」占位
@@ -549,6 +551,9 @@ async function saveMember() {
   if (saving.value) return
   await convertDate()  // 确保转换已执行
   const payload = { ...editForm }
+  // biography 是展示用的条目聚合文本；members.biography 原值在 biography_raw，编辑时原样回写
+  if (Object.prototype.hasOwnProperty.call(editForm, 'biography_raw')) payload.biography = editForm.biography_raw || ''
+  delete payload.biography_raw
   // 选择框空着是 null，提交前统一回 0
   ;['father_id', 'mother_id', 'mother_spouse_id', 'son_id'].forEach(k => { if (!payload[k]) payload[k] = 0 })
   if (Array.isArray(payload.adoptions)) {

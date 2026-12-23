@@ -1,7 +1,7 @@
 <template>
   <div class="server-settings-page">
     <h2 class="page-title">🖥️ 服务器设置</h2>
-    <p class="page-desc">登录防爆破与修谱助手（AI）配置，仅族长（理事长）与超级管理员可访问</p>
+    <p class="page-desc">登录防爆破、局域网自动发现与修谱助手（AI）配置，仅族长（理事长）与超级管理员可访问</p>
     <el-divider />
 
     <!-- 登录安全（防爆破） -->
@@ -35,6 +35,27 @@
           description="若族谱挂在同机反向代理（如 Lucky）后面，代理转发过来的请求对端也是 127.0.0.1 —— 开启后所有经代理访问的人都会变成免登录的「族员」。仅在确认「直连本机、无同机反代」时开启（例如本机脚本/打印服务需要免登录调用）。" />
         <el-form-item style="margin-top: 12px">
           <el-button type="primary" :loading="savingLocalNoAuth" @click="saveLocalNoAuth">保存</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <!-- 局域网自动发现（mDNS） -->
+    <el-card class="section">
+      <template #header><span>局域网自动发现（mDNS）</span></template>
+      <el-form label-width="140px" class="settings-form">
+        <el-form-item label="局域网自动发现">
+          <el-switch v-model="mdns.enabled" :disabled="mdns.env_override" />
+          <span class="form-hint">{{ mdns.enabled ? '已开启' : '已关闭（默认）' }}</span>
+        </el-form-item>
+        <el-alert type="warning" :closable="false" show-icon
+          title="安全风险提示"
+          description="开启后会在局域网广播 5353/UDP，供手机 App 自动发现本服务；在公网 IPv6 环境下可能暴露服务，请仅在可信内网开启。本版本已限制仅监听 IPv4，不会绑定 IPv6 的 5353/UDP。" />
+        <el-alert v-if="mdns.env_override" type="info" :closable="false" show-icon style="margin-top: 10px"
+          :title="`当前由环境变量 FAMILY_TREE_MDNS=${mdns.env_value} 强制${mdns.env_value === '1' ? '开启' : '关闭'}`"
+          description="环境变量的优先级高于本开关；此时保存设置不会改变实际行为，需修改启动环境变量。" />
+        <el-form-item style="margin-top: 12px">
+          <el-button type="primary" :loading="savingMdns" @click="saveMdns">保存</el-button>
+          <span class="form-hint">保存后需重启应用生效（应用中心停止后重新启动 / 重启容器）</span>
         </el-form-item>
       </el-form>
     </el-card>
@@ -199,6 +220,36 @@ async function saveLocalNoAuth() {
   }
 }
 onMounted(loadLocalNoAuth)
+
+// 局域网自动发现（mDNS 5353/UDP）：默认关；开启后仅监听 IPv4，需重启应用生效。
+// 环境变量 FAMILY_TREE_MDNS=0/1 优先级高于本开关。
+const mdns = reactive({ enabled: false, env_override: false, env_value: '' })
+const savingMdns = ref(false)
+async function loadMdns() {
+  try {
+    const { data } = await api.get('/settings/mdns')
+    mdns.env_override = !!data.env_override
+    mdns.env_value = data.env_value || ''
+    mdns.enabled = mdns.env_override ? !!data.effective : !!data.enabled
+  } catch (e) { /* 无权限或旧后端时忽略 */ }
+}
+async function saveMdns() {
+  savingMdns.value = true
+  try {
+    const { data } = await api.put('/settings/mdns', { enabled: mdns.enabled })
+    mdns.env_override = !!data.env_override
+    mdns.env_value = data.env_value || ''
+    mdns.enabled = mdns.env_override ? !!data.effective : !!data.enabled
+    ElMessage.success(data.effective
+      ? '已保存：局域网自动发现已开启，重启应用后生效'
+      : '已保存：局域网自动发现已关闭，重启应用后生效')
+  } catch (e) {
+    ElMessage.error('保存失败：' + (e?.response?.data?.error || e.message || '未知错误'))
+  } finally {
+    savingMdns.value = false
+  }
+}
+onMounted(loadMdns)
 
 // ===== 修谱助手（AI） =====
 const ai = reactive({

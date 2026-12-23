@@ -369,8 +369,7 @@ func (h *UpdateHandler) UpdateFromManifest(c *gin.Context) {
 	dlURL := resolveManifestURL(bestSource, best.URL)
 
 	// 下载到 staging
-	stagingRoot := filepath.Join(h.Cfg.AppDir, ".update")
-	os.MkdirAll(stagingRoot, 0o755)
+	stagingRoot := h.updateStagingDir()
 	dlPath := filepath.Join(stagingRoot, "manifest_download.tar.gz")
 
 	// 部署时用包文件名携带版本号（deployUpdate 从文件名解析版本；无名字时回退到按版本生成）

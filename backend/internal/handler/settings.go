@@ -7,6 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"familytree/internal/discovery"
 
 	"github.com/gin-gonic/gin"
 )
@@ -14,8 +18,8 @@ import (
 // SettingsHandler 系统设置
 type SettingsHandler struct {
 	DB      *sql.DB
-	DataDir string   // 数据根目录（属主覆盖：<DataDir>/config/menu.json，升级不覆盖）
-	WebDir  string   // 前端静态目录（随更新包下发的默认菜单：<WebDir>/menu.json）
+	DataDir string // 数据根目录（属主覆盖：<DataDir>/config/menu.json，升级不覆盖）
+	WebDir  string // 前端静态目录（随更新包下发的默认菜单：<WebDir>/menu.json）
 }
 
 // FamilyName 获取/设置家族名称
@@ -91,12 +95,60 @@ func (h *SettingsHandler) UpdateLocalNoAuth(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"enabled": body.Enabled})
 }
 
+// MDNSSetting 读取「局域网自动发现（mDNS）」设置（默认关）。
+func MDNSSetting(db *sql.DB) bool {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'mdns_enabled'), '0')`).Scan(&v)
+	return v == "1" || v == "true"
+}
+
+// GetMDNS 读取「局域网自动发现（mDNS）」开关（默认关）。
+// env_override=true 表示启动时环境变量 FAMILY_TREE_MDNS 显式指定了 0/1，会覆盖这里的设置。
+func (h *SettingsHandler) GetMDNS(c *gin.Context) {
+	env, overridden := discovery.MDNSEnvOverride()
+	c.JSON(http.StatusOK, gin.H{
+		"enabled":      MDNSSetting(h.DB),
+		"effective":    discovery.MDNSEnabled(h.DB),
+		"env_override": overridden,
+		"env_value":    env,
+	})
+}
+
+// UpdateMDNS 保存「局域网自动发现（mDNS）」开关，落库 settings.mdns_enabled（0/1）。
+// 仅理事长/超级管理员可改（路由用 system_settings 权限项）；监听在启动时建立，需重启应用生效。
+func (h *SettingsHandler) UpdateMDNS(c *gin.Context) {
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	v := "0"
+	if body.Enabled {
+		v = "1"
+	}
+	if _, err := h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('mdns_enabled', ?)`, v); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存失败：" + err.Error()})
+		return
+	}
+	env, overridden := discovery.MDNSEnvOverride()
+	c.JSON(http.StatusOK, gin.H{
+		"enabled":          body.Enabled,
+		"effective":        discovery.MDNSEnabled(h.DB),
+		"env_override":     overridden,
+		"env_value":        env,
+		"restart_required": true,
+		"message":          "已保存，重启应用后生效",
+	})
+}
+
 // GetVersion 获取版本号
 func (h *SettingsHandler) GetVersion(c *gin.Context) {
 	var val string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'version'`).Scan(&val)
 	if val == "" {
-		val = "1.4.3"
+		val = "1.4.4"
 	}
 	var sinceStr string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'deployed_at'`).Scan(&sinceStr)
@@ -113,6 +165,50 @@ func AllowForeignSurname(db *sql.DB) bool {
 	return v == "1" || v == "true"
 }
 
+// FixedInitialPasswordMinLen 固定初始密码的最短长度（按字符计，至少 6 位）。
+const FixedInitialPasswordMinLen = 6
+
+// UseFixedInitialPassword 「固定初始密码」开关（默认关）。
+// 开 = 新建用户/自动建号等初始密码场合统一用 settings.fixed_initial_password；
+// 关 = 保持原行为（自动建号按姓名派生 12 位、重置/随机类场合随机 12 位数字）。
+func UseFixedInitialPassword(db *sql.DB) bool {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'use_fixed_initial_password'), '0')`).Scan(&v)
+	return v == "1" || v == "true"
+}
+
+// fixedInitialPasswordStored 只读设置里的固定密码原文（不看开关），供「是否已设置」判定用。
+func fixedInitialPasswordStored(db *sql.DB) string {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'fixed_initial_password'), '')`).Scan(&v)
+	return strings.TrimSpace(v)
+}
+
+// FixedInitialPassword 生效的固定初始密码：开关开 且 已配置了 >=6 位的密码时返回它，否则返回空串。
+func FixedInitialPassword(db *sql.DB) string {
+	if !UseFixedInitialPassword(db) {
+		return ""
+	}
+	v := fixedInitialPasswordStored(db)
+	if utf8.RuneCountInString(v) < FixedInitialPasswordMinLen {
+		return ""
+	}
+	return v
+}
+
+// InitialPassword 初始密码统一入口：开关开 + 已设固定密码 → 用固定密码；否则用 fallback 生成
+// （自动建号传「姓名派生 12 位」，重置/随机类场合传「随机 12 位数字」）。
+// 注意：只对「初始/临时」密码生效，用户自己设定的密码不受影响。
+func InitialPassword(db *sql.DB, fallback func() string) string {
+	if v := FixedInitialPassword(db); v != "" {
+		return v
+	}
+	if fallback == nil {
+		return ""
+	}
+	return fallback()
+}
+
 // GetFamilySurname 获取家族姓氏
 func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	var surname, familyName, tanghao, junwang, branchDesignation, zuji string
@@ -120,6 +216,7 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	var diejiShowSisters string
 	var chuizhuShowDaughters string
 	var spouseShowName string
+	var motherDefault string
 	var xiuci, titleWithXiuci string
 	var innerCoverTitle string
 	// 牌記（版權頁）四行自定義文案：堂號／修次／紀年／藏板。
@@ -142,6 +239,8 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_daughters'), '1')`).Scan(&chuizhuShowDaughters)
 	// 谱书配偶是否显示本人姓名：默认关（值是 '0' 或没有该键 → 仍写「王氏」）
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'spouse_show_name'), '0')`).Scan(&spouseShowName)
+	// 子女未填生母时是否按「单配偶自动 / 多配偶归正配」推断分组：默认关（不猜母亲，保持旧外观）
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'mother_default'), '0')`).Scan(&motherDefault)
 	// 修次（創修/初修/二修/三修/四修/五修/重修/續修/自定义）：默认「重修」，保持改动前外观
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'xiuci'), '重修')`).Scan(&xiuci)
 	// 题名是否含修次（默认关）：勾上后谱名如「李氏創修族譜」
@@ -166,7 +265,11 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		"dieji_show_sisters":     diejiShowSisters != "0",
 		"chuizhu_show_daughters": chuizhuShowDaughters != "0",
 		"spouse_show_name":       spouseShowName == "1" || spouseShowName == "true",
+		"mother_default":         motherDefault == "1" || motherDefault == "true",
 		"allow_foreign_surname":  AllowForeignSurname(h.DB),
+		// 固定初始密码开关 + 是否已设置（不回显明文，安全优先；改密/清空走 PUT）
+		"use_fixed_initial_password": UseFixedInitialPassword(h.DB),
+		"fixed_initial_password_set": utf8.RuneCountInString(fixedInitialPasswordStored(h.DB)) >= FixedInitialPasswordMinLen,
 		// 复姓表：前端新增/编辑成员时本地判定「疑似复姓」并弹一次提示（与导入预览共用同一份清单）
 		"compound_surnames": CompoundSurnames(),
 		"xiuci":             xiuci,
@@ -200,7 +303,11 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		DiejiShowSisters     *bool   `json:"dieji_show_sisters"`
 		ChuizhuShowDaughters *bool   `json:"chuizhu_show_daughters"`
 		SpouseShowName       *bool   `json:"spouse_show_name"`
+		MotherDefault        *bool   `json:"mother_default"`
 		AllowForeignSurname  *bool   `json:"allow_foreign_surname"`
+		// 固定初始密码：开关 + 固定密码（password 输入；空串=清除；至少 6 位）
+		UseFixedInitialPassword *bool   `json:"use_fixed_initial_password"`
+		FixedInitialPassword    *string `json:"fixed_initial_password"`
 		Xiuci                string  `json:"xiuci"`
 		TitleWithXiuci       *bool   `json:"title_with_xiuci"`
 		InnerCoverTitle      *string `json:"inner_cover_title"`
@@ -282,6 +389,14 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('spouse_show_name', ?)`, v)
 	}
+	// 子女未填生母时按正配归组开关（不传则保持原值）；默认关，打开后老库也能按母亲分开连线
+	if body.MotherDefault != nil {
+		v := "0"
+		if *body.MotherDefault {
+			v = "1"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('mother_default', ?)`, v)
+	}
 	// 外姓入谱开关（不传则保持原值）；0/1 存库，与其它开关一致
 	if body.AllowForeignSurname != nil {
 		v := "0"
@@ -289,6 +404,33 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 			v = "1"
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_foreign_surname', ?)`, v)
+	}
+	// 固定初始密码密码本体：提交了就校验并落库（空串 = 清空，回落随机/姓名派生）；不回显明文
+	if body.FixedInitialPassword != nil {
+		pw := strings.TrimSpace(*body.FixedInitialPassword)
+		if pw == "" {
+			h.DB.Exec(`DELETE FROM settings WHERE key = 'fixed_initial_password'`)
+		} else if utf8.RuneCountInString(pw) < FixedInitialPasswordMinLen {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "固定初始密码至少 6 位"})
+			return
+		} else if len([]byte(pw)) > 72 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "固定初始密码过长，最多 72 字节（约 24 个中文字符）"})
+			return
+		} else {
+			h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('fixed_initial_password', ?)`, pw)
+		}
+	}
+	// 固定初始密码开关（不传则保持原值）。开关开但没设密码时不允许（否则等于没开）
+	if body.UseFixedInitialPassword != nil {
+		if *body.UseFixedInitialPassword && utf8.RuneCountInString(fixedInitialPasswordStored(h.DB)) < FixedInitialPasswordMinLen {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "开启「固定初始密码」前请先设置至少 6 位的固定密码"})
+			return
+		}
+		v := "0"
+		if *body.UseFixedInitialPassword {
+			v = "1"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('use_fixed_initial_password', ?)`, v)
 	}
 	deref := func(v *string) string {
 		if v == nil {
@@ -302,6 +444,8 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		"shizu_name": deref(body.ShizuName), "shizu_bio": deref(body.ShizuBio),
 		"shiqianzu_name": deref(body.ShiqianzuName), "shiqianzu_place": deref(body.ShiqianzuPlace),
 		"totem_image": deref(body.TotemImage), "totem_style": deref(body.TotemStyle),
+		"use_fixed_initial_password": UseFixedInitialPassword(h.DB),
+		"fixed_initial_password_set": utf8.RuneCountInString(fixedInitialPasswordStored(h.DB)) >= FixedInitialPasswordMinLen,
 	})
 }
 
@@ -464,7 +608,6 @@ func (h *SettingsHandler) UpdateBookOrder(c *gin.Context) {
 	h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('book_order', ?)`, body.Order)
 	c.JSON(http.StatusOK, gin.H{"order": body.Order})
 }
-
 
 // GetMenu 读取「左侧菜单」：<WebDir>/menu.json —— 随更新包一起下发，多端共用同一份。
 // 菜单改动 = 改仓库里的 frontend/public/menu.json → 发版 → 各端在线更新后自动生效。

@@ -16,9 +16,9 @@ import (
 func (h *MemberHandler) Search(c *gin.Context) {
 	q := "%" + c.Query("q") + "%"
 	rows, err := h.DB.Query(`SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
-		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id,
+		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone
+		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, lineage_side
 		FROM members WHERE
 		name LIKE ? OR surname LIKE ? OR given_name LIKE ? OR zi LIKE ? OR hao LIKE ? OR generation_word LIKE ? OR
 		native_place LIKE ? OR current_place LIKE ? OR title LIKE ? OR occupation LIKE ? OR education LIKE ? OR biography LIKE ? OR
@@ -38,12 +38,13 @@ func (h *MemberHandler) Search(c *gin.Context) {
 			&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
 			&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
-			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone); err != nil {
+			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.LineageSide); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		members = append(members, m)
 	}
+	applyMemberBioTexts(members, memberBioTextMap(h.DB))
 	viewerID := FindMemberByName(h.DB, c.GetString("username"))
 	SanitizeMembers(members, c.GetString("role"), viewerID, c.GetString("branch"), h.DB)
 	c.JSON(http.StatusOK, members)
@@ -56,7 +57,7 @@ func (h *MemberHandler) Children(c *gin.Context) {
 	rows, err := h.DB.Query(`SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone
+		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, lineage_side
 		FROM members WHERE father_id = ? ORDER BY gender DESC, id`, id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -71,12 +72,13 @@ func (h *MemberHandler) Children(c *gin.Context) {
 			&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
 			&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
-			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone); err != nil {
+			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.LineageSide); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		children = append(children, m)
 	}
+	applyMemberBioTexts(children, memberBioTextMap(h.DB))
 	viewerID := FindMemberByName(h.DB, c.GetString("username"))
 	SanitizeMembers(children, c.GetString("role"), viewerID, c.GetString("branch"), h.DB)
 	c.JSON(http.StatusOK, children)
@@ -98,12 +100,12 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, birth_hour,
 		death_gregorian, death_lunar, death_ganzhi, death_era, death_hour, death_calendar,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito
+		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side
 		FROM members WHERE id = ?`, id).Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID, &m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao,
 		&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
 		&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra, &m.BirthHour,
 		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.DeathHour, &m.DeathCalendar, &m.Lifespan,
-		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito)
+		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide)
 	if err == sql.ErrNoRows {
 		c.JSON(http.StatusNotFound, gin.H{"error": "成员不存在"})
 		return
@@ -113,11 +115,14 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 		return
 	}
 
+	// 生平统一：有 member_bio_entries 用聚合文本，没有则保留 members.biography 原值
+	m.BiographyRaw = m.Biography
+	if bio := memberBioText(h.DB, m.ID); bio != "" {
+		m.Biography = bio
+	}
+
 	// 生肖：详情页用的是这个接口（/members/:id/detail），和 Get 一样在这里算
 	m.Zodiac = zodiacOf(m.BirthGregorian, m.BirthLunar)
-
-	// 传记正文以「生平条目」为准（members.biography 为遗留列）
-	overlayMemberBioOne(h.DB, &m)
 
 	// 过继/收养关系（嗣父/养父，可多个）——详情页的编辑框和展示都靠它
 	m.Adoptions = loadAdoptions(h.DB, m.ID)

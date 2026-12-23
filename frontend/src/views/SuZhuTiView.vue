@@ -12,6 +12,8 @@
       <el-switch v-model="tocEditing" size="small" class="no-print" />
       <span class="hint">配偶名稱</span>
       <el-switch v-model="spouseShowName" size="small" class="no-print" @change="onSpouseShowNameChange" />
+      <span class="hint">無母歸正配</span>
+      <el-switch v-model="motherDefault" size="small" class="no-print" @change="onMotherDefaultChange" />
       <span class="hint">裝訂</span>
       <el-switch v-model="bind" size="small" />
       <span class="hint">邊距</span>
@@ -209,6 +211,7 @@
         <template v-for="(sh, si) in sheets" :key="'s' + si">
         <div v-if="si === wushiPos && showWushi && sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
           <DiejiBookPages embedded :compact="true" :tanghao="tanghao" :spouse-show-name="spouseShowName"
+                              :infer-mother="motherDefault"
                               :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
                               @pages="wushiCount = $event" />
         </div>
@@ -526,6 +529,7 @@
         <!-- 世系圖（五世一提）排在最後一章時，插在 sheets 之後 -->
         <div v-if="showWushi && sheets.length && wushiPos >= sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
           <DiejiBookPages embedded :compact="true" :tanghao="tanghao" :spouse-show-name="spouseShowName"
+                              :infer-mother="motherDefault"
                               :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
                               @pages="wushiCount = $event" />
         </div>
@@ -801,6 +805,8 @@ const tocEditing = ref(false)  // 目錄排序模式（此模式下點條目不�
 // 譜書「配偶名稱」開關（伺服器設定，預設關）：關 = 傳統「王氏」；開 = 配偶本人姓名「王秀兰」。
 // 只影響譜書渲染（垂珠體圖上配偶列 / 行傳配偶列 / 世系圖配偶列），不影響成員管理與世系圖頁。
 const spouseShowName = ref(false)
+// 無母歸正配（伺服器設定，預設關）：子女沒填生母時，單配偶自動歸她 / 多配偶歸正配。只影響連線分組。
+const motherDefault = ref(false)
 const dragUnit = ref('')
 const dragOverUnit = ref('')
 // 書頁版用的成員：直接摊平宿主已取到的 /members/chuizhu 分頁資料（同一房支/分支口徑）
@@ -886,7 +892,7 @@ async function renderAllPages() {
   }
 }
 // 按鈕顯示使用者期望的百分比；實際渲染值另有提示
-const zoomLabel = computed(() => effPct.value + '%')
+const zoomLabel = computed(() => Math.round(effPct.value) + '%')
 // 手動值被「螢幕只夠這麼寬」壓回時給提示（屬主預期行為，非 bug）
 const clampedByFit = ref(false)
 let clampTimer = null
@@ -895,21 +901,184 @@ function notifyClamped() {
   if (clampTimer) clearTimeout(clampTimer)
   clampTimer = setTimeout(() => { clampedByFit.value = false }, 4000)
 }
+
+// ===== 縮放：以錨點（鼠標 / 視口中心）為中心，補償滾動位置 =====
+// 目標：縮放前鼠標下的那張紙頁上的同一個點，縮放後仍在鼠標下（誤差 < 2px）。
+// 做法：記錄鼠標在所在紙頁內的相對位置（fx/fy），縮放並等 DOM 排版後，
+//       按新紙頁位置把 scrollLeft/scrollTop 補回差值。按鈕不傳坐標 → 以視口中心為錨點。
+function clampPct(v) {
+  const n = Math.round(v * 10) / 10
+  return Math.min(400, Math.max(20, n))
+}
+function pickZoomAnchor(clientX, clientY) {
+  const wrap = scrollRef.value
+  if (!wrap) return null
+  const el = document.elementFromPoint(clientX, clientY)
+  let anchor = el && el.closest ? (el.closest('.page, .bp-page') || el.closest('.wushi-sheet')) : null
+  if (anchor && anchor.closest('.measure')) anchor = null
+  if (!anchor) {
+    // 鼠標在灰色背景 / 占位頁上：退到最近的一張紙頁
+    let best = null, bestD = Infinity
+    wrap.querySelectorAll('.page, .bp-page, .wushi-sheet').forEach(node => {
+      if (node.closest('.measure')) return
+      const r = node.getBoundingClientRect()
+      if (r.width < 10 || r.height < 10) return
+      const dx = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0
+      const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0
+      const d = dx * dx + dy * dy
+      if (d < bestD) { bestD = d; best = node }
+    })
+    anchor = best
+  }
+  if (!anchor) return null
+  const r = anchor.getBoundingClientRect()
+  if (r.width < 1 || r.height < 1) return null
+  return { el: anchor, fx: (clientX - r.left) / r.width, fy: (clientY - r.top) / r.height }
+}
+// 內容比視口窄時（例如預設 50%），頁面由 flex 居中、scrollLeft 無法為負，
+// 光靠 scrollLeft 保不住鼠標下的內容點 → 用一個額外的水平位移（transform）補足差額；
+// 等到內容放大到超出視口、可正常滾動後，再把這段位移折算回 scrollLeft。
+let pagesShiftX = 0
+function applyPagesShift() {
+  const pages = scrollRef.value && scrollRef.value.querySelector('.pages')
+  if (pages) pages.style.transform = pagesShiftX ? 'translateX(' + pagesShiftX + 'px)' : ''
+}
+function normalizePagesShift() {
+  const wrap = scrollRef.value
+  const pages = wrap && wrap.querySelector('.pages')
+  if (!wrap || !pages || !pagesShiftX) return
+  const max = wrap.scrollWidth - wrap.clientWidth
+  if (max <= 0) return
+  if (pagesShiftX < 0) {
+    const conv = Math.min(max - wrap.scrollLeft, -pagesShiftX)
+    if (conv > 0) { pagesShiftX += conv; wrap.scrollLeft += conv; applyPagesShift() }
+  } else {
+    const conv = Math.min(wrap.scrollLeft, pagesShiftX)
+    if (conv > 0) { pagesShiftX -= conv; wrap.scrollLeft -= conv; applyPagesShift() }
+  }
+}
+function applyZoomAnchor(anchor, clientX, clientY) {
+  const wrap = scrollRef.value
+  if (!wrap || !anchor || !anchor.el || !anchor.el.isConnected) return
+  const r = anchor.el.getBoundingClientRect()
+  const nx = r.left + anchor.fx * r.width
+  const ny = r.top + anchor.fy * r.height
+  const dx = nx - clientX
+  if (Math.abs(dx) > 0.01) {
+    const before = wrap.scrollLeft
+    wrap.scrollLeft = Math.max(0, before + dx)   // 滾動能吸收的部分
+    const residual = dx - (wrap.scrollLeft - before)
+    if (Math.abs(residual) > 0.01) { pagesShiftX -= residual; applyPagesShift() }
+  }
+  wrap.scrollTop += ny - clientY
+  normalizePagesShift()
+}
+function withZoomAnchor(clientX, clientY, mutate) {
+  const anchor = pickZoomAnchor(clientX, clientY)
+  mutate()
+  nextTick(() => {
+    requestAnimationFrame(() => applyZoomAnchor(anchor, clientX, clientY))
+  })
+}
+function setZoomPct(next, clientX, clientY) {
+  const wrap = scrollRef.value
+  const n = clampPct(next)
+  if (Math.abs(n - effPct.value) < 0.05) return false
+  const rect = wrap ? wrap.getBoundingClientRect() : null
+  const ax = clientX == null ? (rect ? rect.left + wrap.clientWidth / 2 : 0) : clientX
+  const ay = clientY == null ? (rect ? rect.top + wrap.clientHeight / 2 : 0) : clientY
+  withZoomAnchor(ax, ay, () => {
+    explicitManual.value = true
+    rememberedPct.value = n
+    saveSuzhuZoomPct(n)
+  })
+  return true
+}
 function zoomIn() {
-  const next = Math.min(400, effPct.value + 10)
-  explicitManual.value = true
-  rememberedPct.value = next
-  saveSuzhuZoomPct(next)
-  if (next > fitPct.value) notifyClamped()   // 只做提示：同屏手動放大仍生效
+  const next = clampPct(effPct.value + 10)
+  if (setZoomPct(next) && next > fitPct.value) notifyClamped()   // 只做提示：同屏手動放大仍生效
 }
 function zoomOut() {
-  const next = Math.max(20, effPct.value - 10)
-  explicitManual.value = true
-  rememberedPct.value = next
-  saveSuzhuZoomPct(next)
+  setZoomPct(clampPct(effPct.value - 10))
 }
-// 回到「自動」：清掉本次手動檔，實際 = min(適合寬度, 記住的值)
-function zoomReset() { explicitManual.value = false }
+// 回到「自動」：清掉本次手動檔，實際 = min(適合寬度, 記住的值)；仍以視口中心為錨點
+function zoomReset() {
+  const wrap = scrollRef.value
+  if (!wrap) { explicitManual.value = false; return }
+  const rect = wrap.getBoundingClientRect()
+  withZoomAnchor(rect.left + wrap.clientWidth / 2, rect.top + wrap.clientHeight / 2, () => {
+    explicitManual.value = false
+  })
+}
+// Ctrl+滾輪（含觸控板雙指縮放）以鼠標為中心縮放；普通滾輪仍照常滾動頁面
+function onZoomWheel(e) {
+  if (!e.ctrlKey && !e.metaKey) return
+  e.preventDefault()
+  const factor = Math.exp(-e.deltaY * 0.0015)
+  const next = clampPct(effPct.value * factor)
+  if (setZoomPct(next, e.clientX, e.clientY) && next > fitPct.value) notifyClamped()
+}
+
+// ===== 拖動平移：鼠標按住拖動 / 觸屏單指（直接改 scrollLeft/scrollTop） =====
+let panDrag = null
+let panSuppressClick = false
+let panSuppressTimer = 0
+function isPanInteractive(t) {
+  if (!t || !t.closest) return false
+  if (t.closest('input, textarea, select, button, a, [contenteditable="true"], .toc-handle')) return true
+  if (tocEditing.value && t.closest('.toc-row, [draggable="true"]')) return true
+  return false
+}
+function onPanDown(e) {
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  const wrap = scrollRef.value
+  if (!wrap || isPanInteractive(e.target)) return
+  panDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop, moved: false }
+  wrap.style.userSelect = 'none'
+  wrap.style.webkitUserSelect = 'none'
+}
+function onPanMove(e) {
+  if (!panDrag || e.pointerId !== panDrag.id) return
+  const dx = e.clientX - panDrag.x, dy = e.clientY - panDrag.y
+  if (!panDrag.moved) {
+    if (Math.hypot(dx, dy) < 4) return
+    panDrag.moved = true
+    if (scrollRef.value) scrollRef.value.classList.add('panning')
+  }
+  if (e.cancelable) e.preventDefault()
+  const wrap = scrollRef.value
+  if (!wrap) return
+  wrap.scrollLeft = panDrag.sl - dx
+  wrap.scrollTop = panDrag.st - dy
+}
+function onPanUp(e) {
+  if (!panDrag || (e && e.pointerId != null && e.pointerId !== panDrag.id)) return
+  const moved = panDrag.moved
+  panDrag = null
+  const wrap = scrollRef.value
+  if (wrap) {
+    wrap.classList.remove('panning')
+    wrap.style.userSelect = ''
+    wrap.style.webkitUserSelect = ''
+  }
+  if (moved) {
+    panSuppressClick = true
+    clearTimeout(panSuppressTimer)
+    panSuppressTimer = setTimeout(() => { panSuppressClick = false }, 400)
+  }
+}
+// 拖動後吞掉緊跟的原生 click（避免誤點目錄 / 翻頁）
+function onPanClickCapture(e) {
+  if (panSuppressClick) {
+    e.stopPropagation()
+    e.preventDefault()
+    panSuppressClick = false
+  }
+}
+function onPanDragStart(e) {
+  if (tocEditing.value && e.target && e.target.closest && e.target.closest('.toc-row')) return
+  e.preventDefault()
+}
 const tanghao = ref('')
 const xiuci = ref('重修')   // 修次：封面「公元…岁次…X」用（服务器设置）
 // 封面書名自適應：横排封面，4 字用 180px（属主要求 170~180 取上限），更长按 180×4/n 收缩；
@@ -1024,7 +1193,9 @@ function bioText(m) {
   if (m.burial) a.push(m.burial)
   // 出繼/入繼/養子（嗣父、養父）
   if (m.adopt) a.push(m.adopt)
-  if (m.bio) a.push(m.bio)
+  // 生平：後端 /members/chuizhu 的 biography 與 bio 同口徑（member_bio_entries 聚合文本，無條目回退 members.biography）
+  const bio = m.biography || m.bio
+  if (bio) a.push(bio)
   // 無嗣：名下無子者，行傳正文末注「無嗣」
   if (m.no_heir && !(m.sons && m.sons.length)) a.push('無嗣')
   return a.join('。')
@@ -1928,6 +2099,7 @@ async function loadAll() {
     xiuci.value = (b.data && b.data.xiuci) || '重修'   // 修次（服务器设置，默认「重修」）
     // 譜書配偶顯示名稱（服务器设置，默认关；旧库没有该键 → false，行为不变）
     spouseShowName.value = !!(b.data && b.data.spouse_show_name)
+    motherDefault.value = !!(b.data && b.data.mother_default)
     // 內封面標題（服务器设置）：空串 = 用預設 coverTitle（舊版沒有這個鍵 → 也是空串，行為不變）
     innerCoverTitle.value = (b.data && b.data.inner_cover_title) || ''
     // 牌記四行（服务器设置）：空串 = 用預設生成（堂號／修次／歲次干支／X堂藏板）；舊庫無鍵時同樣是空串
@@ -1962,6 +2134,15 @@ async function loadAll() {
 
 // 世系圖佔幾頁是子組件排完才回報的：回報數變了、或開關切換 → 重排一次，讓後面的章節頁碼順延
 let reorderRebuildLock = false
+// 縮放後紙頁高度變了 → 更新懶加載占位頁高度（否則縮放後占位頁與真實頁高度不一致）
+watch(zoomScale, async () => {
+  await nextTick()
+  const sheet = document.querySelector('.sheet[data-page]')
+  if (sheet) {
+    const h = sheet.getBoundingClientRect().height
+    if (h > 100) sheetH.value = Math.round(h)
+  }
+})
 watch([wushiCount, showWushi], () => {
   if (reorderRebuildLock || !sheets.value.length) return
   const used = showWushi.value ? wushiCount.value : 0
@@ -2219,6 +2400,17 @@ async function onSpouseShowNameChange(v) {
   await rebuildAfterReorder()
 }
 
+// 無母歸正配：切換 → 存伺服器（全域設定，其他世系視圖刷新後同樣生效）；世系圖子組件靠 prop 即時重排。
+async function onMotherDefaultChange(v) {
+  const on = !!v
+  try {
+    await api.put('/settings/family-surname', { mother_default: on })
+    ElMessage.success(on ? '已開啟：無母親資訊時按單配偶/正配歸組' : '已關閉：無母親資訊時保持父系單線')
+  } catch (e) {
+    ElMessage.error('無母歸正配設定保存失敗：' + (e?.response?.data?.error || e?.message || e))
+  }
+}
+
 function jumpToPage(pageNo) {
   if (pageNo == null) return
   const root = rootRef.value || document
@@ -2236,6 +2428,10 @@ async function exportPDF() {
   customOpen.value = false      // 自定义弹窗若还开着：先关掉（顺带保存），打印时不留任何 UI 痕迹
   exportOpen.value = true
   exportPct.value = 5
+  // 关键：打印前要**关掉懒渲染**（lazyMode），否则窗口外的页仍是占位页 → 导出 PDF 出现
+  // 「第 N 页 · 滚动到此自动载入」的空白页（2026-12-21 属主实测）。
+  const prevLazy = lazyMode.value
+  lazyMode.value = false
   await nextTick()
   const total = sheets.value.length || 1
   while (renderCount.value < total) {
@@ -2252,13 +2448,25 @@ async function exportPDF() {
   await new Promise(r => setTimeout(r, 120))
   exportOpen.value = false
   window.print()
+  // 打印回来后恢复懒渲染（避免一次导出后整本书都常驻 DOM）
+  lazyMode.value = prevLazy
+  if (prevLazy) updateWindow()
 }
 
 onMounted(async () => {
   window.__suzhuProbe = prefaceLineProbe
   await loadBookOrder()          // 先拿章节顺序，排版时才按它排
   loadGallery()
-  if (scrollRef.value) scrollRef.value.addEventListener('scroll', onScrollAny, { passive: true })
+  if (scrollRef.value) {
+    scrollRef.value.addEventListener('scroll', onScrollAny, { passive: true })
+    scrollRef.value.addEventListener('wheel', onZoomWheel, { passive: false })
+    scrollRef.value.addEventListener('pointerdown', onPanDown)
+    scrollRef.value.addEventListener('click', onPanClickCapture, true)
+    scrollRef.value.addEventListener('dragstart', onPanDragStart)
+  }
+  window.addEventListener('pointermove', onPanMove)
+  window.addEventListener('pointerup', onPanUp)
+  window.addEventListener('pointercancel', onPanUp)
   loadAll()
   computeScale()
   applyPrintStyle()
@@ -2270,7 +2478,17 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   delete window.__suzhuProbe
-  if (scrollRef.value) scrollRef.value.removeEventListener('scroll', onScrollAny)
+  if (scrollRef.value) {
+    scrollRef.value.removeEventListener('scroll', onScrollAny)
+    scrollRef.value.removeEventListener('wheel', onZoomWheel)
+    scrollRef.value.removeEventListener('pointerdown', onPanDown)
+    scrollRef.value.removeEventListener('click', onPanClickCapture, true)
+    scrollRef.value.removeEventListener('dragstart', onPanDragStart)
+  }
+  window.removeEventListener('pointermove', onPanMove)
+  window.removeEventListener('pointerup', onPanUp)
+  window.removeEventListener('pointercancel', onPanUp)
+  clearTimeout(panSuppressTimer)
   if (ro) ro.disconnect()
   const el = document.getElementById('chuizhu-print-page')
   if (el) el.remove()
@@ -2288,8 +2506,12 @@ onBeforeUnmount(() => {
 .cz-sec { margin: 2px 0 10px; padding-top: 10px; border-top: 1px dashed #e4d9c8;
           color: #8c5a3c; font-size: 13px; font-weight: 600; letter-spacing: 1px; }
 
-.scroll { flex: 1; overflow: auto; background: #d8d2c2; border: 1px solid #c8b896; border-radius: 4px; padding: 24px; }
-.pages { display: flex; flex-direction: column; align-items: center; gap: 28px; }
+.scroll { flex: 1; overflow: auto; background: #d8d2c2; border: 1px solid #c8b896; border-radius: 4px; padding: 24px;
+  cursor: grab; touch-action: none; }
+.scroll.panning { cursor: grabbing; }
+/* width:max-content + min-width:100%：內容比視口寬時 .pages 跟著內容變寬（避免 flex 居中溢出時
+   左半頁不可滾到）；內容較窄時仍保持 100% 讓頁面居中。 */
+.pages { display: flex; flex-direction: column; align-items: center; gap: 28px; width: max-content; min-width: 100%; }
 /* 裝訂線：在頁面左側預留一條真正的空白裝訂邊（14mm 留白），線畫在留白内、離紙邊 8mm（不會被打印裁切），屏幕預覽與打印一致 */
 .chuizhu.bind-on .page { position: relative; padding-left: calc(9px + 14mm); }
 .chuizhu.bind-on .page::before {
@@ -2640,7 +2862,7 @@ onBeforeUnmount(() => {
      連同遮罩一起隱藏；不支援 :has 的老內核至少 .no-print 已把彈窗本身藏掉。 */
   .el-overlay:has(.no-print) { display: none !important; }
   .chuizhu .scroll { overflow: visible !important; padding: 0 !important; border: none !important; background: none !important; }
-  .chuizhu .pages { display: block !important; gap: 0 !important; }
+  .chuizhu .pages { display: block !important; gap: 0 !important; width: auto !important; min-width: 0 !important; transform: none !important; }
   .chuizhu .sheet { display: block !important; width: auto !important; page-break-after: always; }
   /* 祠宇志/茔墓志：一逻辑页=一打印页；内容超长时裁切，绝不拆成第二页 */
   .chuizhu .sheet.sg-sheet { break-before: page !important; page-break-before: always !important;

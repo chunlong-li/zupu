@@ -112,7 +112,7 @@
           <template #header><span>子女（{{ children.length }}）</span></template>
           <div class="child-item" v-for="ch in children" :key="ch.id">
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
-            <span class="child-sub">{{ ch.gender === 1 ? '男' : '女' }} · 第{{ ch.generation }}世</span>
+            <span class="child-sub">{{ genderText(ch.gender) }} · 第{{ ch.generation }}世</span>
           </div>
           <el-empty v-if="!children.length" description="暂无子女" :image-size="40" />
         </el-card>
@@ -131,16 +131,17 @@
         <el-form-item label="出生">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-select v-model="editForm.birth_calendar" style="width:88px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
-            <el-input v-model="editForm.birth_date" placeholder="1900-08-01" style="width:150px" @blur="spouseConvertDate" />
+            <el-input v-model="editForm.birth_date" placeholder="如 1951 或 1951-03-15" style="width:150px" @blur="spouseConvertDate" />
             <el-select v-model="editForm.birth_hour" clearable placeholder="时辰（不详）" style="width:120px">
               <el-option v-for="h in HOURS" :key="'pbh'+h" :label="h + '时'" :value="h" />
             </el-select>
+            <span style="color:#909399;font-size:12px">只知年份可只填 1951；农历请先选左侧「农历」</span>
           </div>
         </el-form-item>
         <el-form-item label="卒年">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-select v-model="editForm.death_calendar" style="width:88px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
-            <el-input v-model="editForm.death_date" placeholder="留空=在世" style="width:150px" @blur="spouseDeathConvertDate" />
+            <el-input v-model="editForm.death_date" placeholder="留空=在世；卒年不详可填「失考」" style="width:150px" @blur="spouseDeathConvertDate" />
             <el-select v-model="editForm.death_hour" clearable placeholder="时辰（不详）" style="width:120px">
               <el-option v-for="h in HOURS" :key="'pdh'+h" :label="h + '时'" :value="h" />
             </el-select>
@@ -295,6 +296,7 @@ const HOURS = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '�
 import api from '../api'
 import { canEdit, canUseAI, canRollback, canViewDNA } from '../utils/auth'
 import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
+import { genderText } from '../utils/gender'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
 
@@ -506,6 +508,8 @@ function openEdit() {
   copy.death_calendar = copy.death_calendar || 'solar'
   copy.birth_hour = copy.birth_hour || ''
   copy.death_hour = copy.death_hour || ''
+  // 去世标记（已故/失考/不详…）回显到卒年框，保存时再转回 death_era，避免“留空=在世”误判
+  if (isDeathMark(copy.death_era) && !copy.death_gregorian) copy.death_gregorian = String(copy.death_era).trim()
   const lunarB = copy.birth_calendar === 'lunar' ? lunarTextToInput(copy.birth_lunar) : ''
   const lunarD = copy.death_calendar === 'lunar' ? lunarTextToInput(copy.death_lunar || copy.death_era) : ''
   copy.birth_date = lunarB || copy.birth_date || copy.birth_gregorian || ''

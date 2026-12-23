@@ -413,6 +413,9 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			// 本机（127.0.0.1）访问免登录：默认关；仅理事长/超管（system_settings 权限项）可开关
 			authGroup.GET("/settings/local-no-auth", handler.RequirePriv("system_settings"), settings.GetLocalNoAuth)
 			authGroup.PUT("/settings/local-no-auth", handler.RequirePriv("system_settings"), settings.UpdateLocalNoAuth)
+			// 局域网自动发现（mDNS 5353/UDP）：默认关；仅理事长/超管（system_settings 权限项）可开关，重启后生效
+			authGroup.GET("/settings/mdns", handler.RequirePriv("system_settings"), settings.GetMDNS)
+			authGroup.PUT("/settings/mdns", handler.RequirePriv("system_settings"), settings.UpdateMDNS)
 			authGroup.PUT("/settings/login-security", handler.RequirePriv("system_settings"), settings.UpdateLoginSecurity)
 			authGroup.GET("/settings/demo-mode", handler.RequireRole(handler.RoleChief), settings.GetDemoMode)
 			authGroup.PUT("/settings/demo-mode", handler.RequireRole(handler.RoleSuperAdmin), settings.SetDemoMode)

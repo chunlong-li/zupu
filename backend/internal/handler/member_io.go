@@ -116,6 +116,8 @@ var ioCols = []ioColumn{
 	{Key: "dna_mito", Label: "DNA线粒体", Aliases: []string{"线粒体", "mtDNA"}, Priv: "dna", ReadOnly: true},
 	{Key: "created_at", Label: "创建时间", ReadOnly: true},
 	{Key: "updated_at", Label: "更新时间", ReadOnly: true},
+	// 归属（兼祧子女归哪一房）：放末尾，兼容旧模板/旧 CSV 的列顺序
+	{Key: "lineage_side", Label: "归属", Aliases: []string{"lineage_side", "生父线", "嗣父线"}},
 }
 
 func ioColumnByLabel(label string) (ioColumn, bool) {
@@ -181,7 +183,7 @@ func (h *MemberIOHandler) Export(c *gin.Context) {
 		"birth_ganzhi": true, "death_ganzhi": true,
 		"birth_calendar": true, "birth_lunar": true, "death_lunar": true,
 		"children_count": true,
-		"created_at": true, "updated_at": true,
+		"created_at":     true, "updated_at": true,
 	}
 	cols := make([]ioColumn, 0, len(ioCols))
 	for _, col := range ioCols {
@@ -297,7 +299,7 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 		COALESCE(m.portrait,''), COALESCE(m.married_out,''), COALESCE(m.former_name,''), COALESCE(m.phone,''),
 		COALESCE(m.no_heir,0), COALESCE(m.lost_contact,0),
 		COALESCE(m.dna_haploid,''), COALESCE(m.dna_diploid,''), COALESCE(m.dna_mito,''),
-		COALESCE(m.created_at,''), COALESCE(m.updated_at,'')
+		COALESCE(m.created_at,''), COALESCE(m.updated_at,''), COALESCE(m.lineage_side,'')
 		FROM members m WHERE 1=1`
 	args := []interface{}{}
 	scope := strings.ToLower(strings.TrimSpace(c.Query("scope")))
@@ -345,7 +347,7 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography,
 			&m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone,
 			&m.NoHeir, &m.LostContact, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito,
-			&m.CreatedAt, &m.UpdatedAt); err != nil {
+			&m.CreatedAt, &m.UpdatedAt, &m.LineageSide); err != nil {
 			return nil, err
 		}
 		// 解密敏感字段（手机号/DNA）
@@ -587,6 +589,8 @@ func exportCell(m exportMember, key string) string {
 		return m.CreatedAt
 	case "updated_at":
 		return m.UpdatedAt
+	case "lineage_side":
+		return m.LineageSide
 	case "dna_haploid":
 		return m.DNAHaploid
 	case "dna_diploid":
@@ -631,6 +635,7 @@ func (h *MemberIOHandler) Template(c *gin.Context) {
 		{"生母ID / 生母姓名", "可填女性成员；若填的是生父的配偶（不在成员表中），会自动关联为生母（配偶）。"},
 		{"配偶 / 配偶类型", "配偶姓名多个用「、」分隔；类型可填 正配/继配/侧室，留空默认正配。"},
 		{"无嗣 / 失联", "填「是」或「否」。"},
+		{"归属", "兼祧子女归属哪一房：填「生父」或「嗣父」；留空 = 不设置（更新时保留原值）。"},
 		{"导入语义", "更新时：单元格留空 = 保持库中原值；只有填了值才会覆盖。"},
 		{"只读列", "享年、干支、子女数、头像、创建/更新时间、DNA 等列只用于导出查看，导入时忽略。"},
 	}
@@ -740,21 +745,22 @@ type importAnalysis struct {
 }
 
 type importRowView struct {
-	RowNo      int      `json:"row_no"`
-	Action     string   `json:"action"`
-	MemberID   int64    `json:"member_id"`
-	Name       string   `json:"name"`
-	Surname    string   `json:"surname"`
-	GivenName  string   `json:"given_name"`
-	Generation int      `json:"generation"`
-	Gender     string   `json:"gender"`
-	Branch     string   `json:"branch"`
-	Father     string   `json:"father"`
-	Mother     string   `json:"mother"`
-	Reasons    []string `json:"reasons,omitempty"`
-	Warnings   []string `json:"warnings,omitempty"`
-	Changes    []string `json:"changes,omitempty"`
-	SpouseAdd  int      `json:"spouse_add"`
+	RowNo       int      `json:"row_no"`
+	Action      string   `json:"action"`
+	MemberID    int64    `json:"member_id"`
+	Name        string   `json:"name"`
+	Surname     string   `json:"surname"`
+	GivenName   string   `json:"given_name"`
+	Generation  int      `json:"generation"`
+	Gender      string   `json:"gender"`
+	Branch      string   `json:"branch"`
+	LineageSide string   `json:"lineage_side"`
+	Father      string   `json:"father"`
+	Mother      string   `json:"mother"`
+	Reasons     []string `json:"reasons,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
+	Changes     []string `json:"changes,omitempty"`
+	SpouseAdd   int      `json:"spouse_add"`
 }
 
 func (r *importRow) view() importRowView {
@@ -782,7 +788,8 @@ func (r *importRow) view() importRowView {
 		RowNo: r.RowNo, Action: r.Action, MemberID: r.MemberID, Name: r.Name,
 		Surname: r.Surname, GivenName: r.GivenName,
 		Generation: r.Generation, Gender: gender, Branch: r.BranchName,
-		Father: father, Mother: mother,
+		LineageSide: r.Raw["lineage_side"],
+		Father:      father, Mother: mother,
 		Reasons: r.Reasons, Warnings: r.Warns, Changes: r.Changes, SpouseAdd: r.SpouseAdd,
 	}
 }
@@ -804,12 +811,13 @@ func (h *MemberIOHandler) Preview(c *gin.Context) {
 	for _, r := range a.Rows {
 		views = append(views, r.view())
 	}
-	// 「原记录已有具体卒年，新值只是已故」的冲突列表：前端弹确认框，逐条勾选要不要覆盖
+	// 「原记录已有具体卒年，新值只是已故/失考」的冲突列表：前端弹确认框，逐条勾选要不要覆盖
 	deathConflicts := []gin.H{}
 	for _, r := range a.Rows {
 		if r.DeathMark && r.DeathConflictOld != "" {
 			deathConflicts = append(deathConflicts, gin.H{
-				"row_no": r.RowNo, "member_id": r.MemberID, "name": r.Name, "old": r.DeathConflictOld, "new": "已故",
+				"row_no": r.RowNo, "member_id": r.MemberID, "name": r.Name, "old": r.DeathConflictOld,
+				"new": firstNonEmptyStr(r.DeathMarkText, "已故"),
 			})
 		}
 	}
@@ -1549,16 +1557,28 @@ func (h *MemberIOHandler) validateBasics(r *importRow, seenID map[int64]int) {
 			}
 		}
 	}
+	// 归属（兼祧子女归哪一房）：生父 / 嗣父（也容忍「生父线」「嗣父线」写法）；
+	// 非法值只忽略该列并记警告，不把整行判废。
+	if v := strings.TrimSpace(r.Raw["lineage_side"]); v != "" {
+		switch v {
+		case "生父", "生父线":
+			r.Raw["lineage_side"] = "生父"
+		case "嗣父", "嗣父线":
+			r.Raw["lineage_side"] = "嗣父"
+		default:
+			r.Warns = append(r.Warns, fmt.Sprintf("归属「%s」无法识别（只能填「生父」或「嗣父」），该列已忽略", v))
+			r.Raw["lineage_side"] = ""
+		}
+	}
 	if r.Action == "" {
 		r.Action = "pending"
 	}
 }
 
 // normalizeImportDate 接受 YYYY-MM-DD / YYYY/M/D / YYYY.M.D / YYYY年M月D日 / YYYY
-// 去世标记：与前端 utils/dateFormat.js 的 DEATH_MARKS 保持一致。
-// 导入时把这些词归一成「已故」（写进年号列、清空日期列），
-// 这样书页显示「卒年未详」、列表显示「已故」，不会被当成在世。
-var importDeathMarks = []string{"已逝", "已故", "逝世", "已卒", "殁", "病故", "亡故", "去世"}
+// 去世标记的识别统一用 member_chuizhu.go 的 deathMarkTexts/isDeathMarkText
+// （与前端 utils/dateFormat.js 的 DEATH_MARKS 保持一致：已故/已逝/失考/不详/未详…）。
+// 导入时清除日期列、把原词存进 death_era，这样书页/列表不会被当成在世。
 
 func firstNonEmptyStr(vals ...string) string {
 	for _, v := range vals {
@@ -1598,13 +1618,7 @@ func parseRowNoSet(s string) map[int]bool {
 }
 
 func isImportDeathMark(s string) bool {
-	s = strings.TrimSpace(s)
-	for _, m := range importDeathMarks {
-		if s == m {
-			return true
-		}
-	}
-	return false
+	return isDeathMarkText(s)
 }
 
 // 年号纪年：乾隆9年 / 康熙六十一年 / 民国12年 …… 原样作为纪年文本，进 birth_era / death_era
@@ -1998,6 +2012,7 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 	setStr("married_out", &m.MarriedOut)
 	setStr("former_name", &m.FormerName)
 	setStr("phone", &m.Phone)
+	setStr("lineage_side", &m.LineageSide)
 	if v := r.Raw["no_heir"]; v == "1" {
 		m.NoHeir = 1
 	}
@@ -2013,6 +2028,14 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 	}
 	if m.GenerationWord == "" {
 		m.GenerationWord = (&MemberHandler{DB: h.DB}).detectGenerationWord(m.GivenName, m.Branch, m.Generation)
+	}
+	// 卒年列填了去世标记（已故/失考…）：新建时也进 death_era，否则标记会丢、人被当成在世
+	// （更新路径在 prepareUpdate 里做同样处理）。
+	if r.DeathMark {
+		m.DeathEra = firstNonEmptyStr(r.DeathMarkText, m.DeathEra, "已故")
+		m.DeathGregorian = ""
+		m.DeathLunar = ""
+		m.DeathGanzhi = ""
 	}
 	m.fillLunarInfo()
 	if v := strings.TrimSpace(r.Raw["birth_era"]); v != "" {
@@ -2230,6 +2253,7 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 	setStr("married_out", "出嫁", &old.MarriedOut)
 	setStr("former_name", "曾用名", &old.FormerName)
 	setStr("phone", "电话", &old.Phone)
+	setStr("lineage_side", "归属", &old.LineageSide)
 	setInt("no_heir", "无嗣", &old.NoHeir)
 	setInt("lost_contact", "失联", &old.LostContact)
 
@@ -2265,24 +2289,25 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 		changes = append(changes, "去世年号")
 	}
 
-	// 卒年填的是「已逝/殁/亡故…」：清掉死亡日期与反推字段，年号记「已故」。
+	// 卒年填的是「已故/已逝/失考/不详…」：清掉死亡日期与反推字段，年号记原词。
 	// 必须放在 fillLunarInfo 之前，否则年号会被按旧日期反推覆盖（实测「已故」被改回「乾隆五十九」）。
 	if r.DeathMark {
-		// 原记录已有具体卒年（日期或农历）→ 这是「用已故覆盖具体日期」，必须由用户在确认框里逐条勾选
+		markText := firstNonEmptyStr(r.DeathMarkText, "已故")
+		// 原记录已有具体卒年（日期或农历）→ 这是「用已故/失考覆盖具体日期」，必须由用户在确认框里逐条勾选
 		hasOldDate := strings.TrimSpace(old.DeathGregorian) != "" || strings.TrimSpace(old.DeathLunar) != ""
 		switch {
 		case hasOldDate && !r.DeathOverwrite:
 			// 没勾选：死亡字段一律不动，只把冲突记下来给前端弹框
 			r.DeathConflictOld = firstNonEmptyStr(old.DeathGregorian, old.DeathLunar, old.DeathEra)
 			r.Raw["death_era"] = ""
-		case old.DeathGregorian == "" && old.DeathEra == "已故":
-			// 已经是「已故」，无需再改
+		case strings.TrimSpace(old.DeathGregorian) == "" && strings.TrimSpace(old.DeathLunar) == "" && old.DeathEra == markText:
+			// 已经是同一个标记，无需再改
 		default:
 			old.DeathGregorian = ""
 			old.DeathLunar = ""
 			old.DeathGanzhi = ""
-			old.DeathEra = firstNonEmptyStr(r.DeathMarkText, "已故")
-			changes = append(changes, "已故")
+			old.DeathEra = markText
+			changes = append(changes, markText)
 		}
 	}
 
@@ -2494,15 +2519,15 @@ func (h *MemberIOHandler) insertMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
 		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone,
-		no_heir, lost_contact, dna_haploid, dna_diploid, dna_mito)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		no_heir, lost_contact, dna_haploid, dna_diploid, dna_mito, lineage_side)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID,
 		m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra,
 		m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra, m.Lifespan,
 		m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography,
 		m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.NoHeir, m.LostContact,
-		m.DNAHaploid, m.DNADiploid, m.DNAMito)
+		m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide)
 	if err != nil {
 		return 0, err
 	}
@@ -2529,7 +2554,7 @@ func (h *MemberIOHandler) updateMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 		rank=?, gender=?, father_id=?, mother_id=?, mother_spouse_id=?, clan_type=?, record_type=?, foster_father_id=?,
 		birth_calendar=?, birth_gregorian=?, birth_lunar=?, birth_ganzhi=?, birth_era=?, death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,
 		lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, portrait=?, married_out=?, former_name=?, phone=?,
-		no_heir=?, lost_contact=?, dna_haploid=?, dna_diploid=?, dna_mito=?, updated_at=CURRENT_TIMESTAMP
+		no_heir=?, lost_contact=?, dna_haploid=?, dna_diploid=?, dna_mito=?, lineage_side=?, updated_at=CURRENT_TIMESTAMP
 		WHERE id=?`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID,
@@ -2537,7 +2562,7 @@ func (h *MemberIOHandler) updateMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 		m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra, m.Lifespan,
 		m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography,
 		m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.NoHeir, m.LostContact,
-		m.DNAHaploid, m.DNADiploid, m.DNAMito, m.ID)
+		m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, m.ID)
 	if err != nil {
 		return err
 	}
@@ -2720,7 +2745,8 @@ func fetchImportMemberRow(db *sql.DB, id int64) (*Member, error) {
 		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(burial_place,''),
 		COALESCE(portrait,''), COALESCE(married_out,''), COALESCE(former_name,''), COALESCE(phone,''),
 		COALESCE(no_heir,0), COALESCE(lost_contact,0),
-		COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,'')
+		COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''),
+		COALESCE(lineage_side,'')
 		FROM members WHERE id = ?`, id).Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID,
 		&m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao, &m.GenerationWord, &m.Rank, &m.Gender,
 		&m.FatherID, &m.MotherID, &m.MotherSpouseID, &m.ClanType, &m.RecordType, &m.FosterFatherID,
@@ -2728,7 +2754,7 @@ func fetchImportMemberRow(db *sql.DB, id int64) (*Member, error) {
 		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
 		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography,
 		&m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone,
-		&m.NoHeir, &m.LostContact, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito)
+		&m.NoHeir, &m.LostContact, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

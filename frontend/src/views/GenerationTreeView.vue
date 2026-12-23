@@ -40,7 +40,7 @@
       </el-dropdown>
       <el-button size="small" :loading="loading" @click="load">刷新</el-button>
 
-      <span class="hint">一行一辈 · 圈内：男排行 / 女「女」/ 配偶「配」 · 标记：失 > 夭 > 入 > 养 > 出 > 赘 > 祧 > 迁 > 止 · 女与配偶实心 · 名竖排 · 滚轮缩放 · 拖拽平移 · 点击看详情</span>
+      <span class="hint">一行一辈 · 圈内：男排行 / 女「女」/ 配偶「配」 · 标记：失 > 夭 > 入 > 养 > 出 > 赘 > 祧 > 迁 > 止 · 兼祧：入兼 / 收兼 · 女与配偶实心 · 名竖排 · 滚轮缩放 · 拖拽平移 · 点击看详情</span>
     </div>
 
     <div class="canvas-wrap" ref="wrap" v-loading="loading"
@@ -97,7 +97,7 @@
               <text v-if="n.mark" :x="n.cx" :y="n.center ? n.y - R + 11 : n.y" text-anchor="middle"
                     :dominant-baseline="n.center ? 'text-after-edge' : 'middle'"
                     font-family="Kaiti, STKaiti, KaiTi, Songti SC, SimSun, serif"
-                    :font-size="n.center ? 7.5 : 13"
+                    :font-size="n.mark.length > 1 ? 10 : (n.center ? 7.5 : 13)"
                     :fill="n.female ? '#fdf6e6' : '#8c2b1e'">{{ n.mark }}</text>
               <text v-for="(ch, ci) in n.chars" :key="'nc' + ci"
                     :x="n.cx" :y="n.y + R + 16 + ci * NAME_LH" text-anchor="middle"
@@ -127,7 +127,7 @@
       <div class="tip-card">
         <div class="row"><span class="label">世代</span><span>第 {{ tip.generation }} 世</span></div>
         <div class="row" v-if="tip.rank"><span class="label">排行</span><span>{{ tip.rank }}</span></div>
-        <div class="row"><span class="label">性别</span><span>{{ tip.gender === 1 ? '男' : '女' }}</span></div>
+        <div class="row"><span class="label">性别</span><span>{{ genderText(tip.gender) }}</span></div>
         <div class="row" v-if="tip.clan_type"><span class="label">宗法类型</span><span>{{ tip.clan_type }}</span></div>
         <div class="row" v-if="tip.mark"><span class="label">标注</span><span>{{ MARK_TEXT[tip.mark] }}</span></div>
         <div class="row" v-if="tip.spouseCount"><span class="label">配偶</span><span>{{ tip.spouseCount }} 位</span></div>
@@ -158,6 +158,9 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'v
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
+import { adoptInMark } from '../utils/adoptInfo'
+import { genderText } from '../utils/gender'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
 import FontPicker from '../components/FontPicker.vue'
@@ -187,10 +190,12 @@ const CN_DIGIT = '〇一二三四五六七八九'
 const MARK_TEXT = {
   失: '失（迁居失联）', 夭: '夭（幼年早逝，殁时未满 14 岁）', 入: '入（嗣子）', 养: '养（养子）', 出: '出（出继，有嗣父）',
   收: '收（收养，外姓进来）', 外: '外（出继外姓）',
+  '入兼': '入兼（入继·兼祧，一子继两房）', '收兼': '收兼（收养·兼祧，一子继两房）',
   赘: '赘（入赘）', 祧: '祧（兼祧）', 迁: '迁（迁居外地）', 止: '止（无嗣无子女）'
 }
 
 const members = ref([])
+const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const loading = ref(false)
 const exporting = ref(false)
 
@@ -261,9 +266,15 @@ function birthKey(m) {
   return parseInt(m2[1], 10) * 10000 + parseInt(m2[2] || '0', 10) * 100 + parseInt(m2[3] || '0', 10)
 }
 
-// 兄弟排序：排行 → 出生日期 → id
-function sortSiblings(arr) {
+// 兄弟排序：先按母亲分组（同父不同母的子女必须连续，连线才能分开且不交叉），
+// 组内：排行 → 出生日期 → id。规则见 utils/spouseGroups.js。
+function sortSiblings(arr, father) {
   arr.sort((a, b) => {
+    if (father) {
+      const ga = motherGroupIndex(a, father, { spouses: father.spouses || [], infer: inferMother.value })
+      const gb = motherGroupIndex(b, father, { spouses: father.spouses || [], infer: inferMother.value })
+      if (ga !== gb) return ga - gb
+    }
     const ra = rankNum(a.rank), rb = rankNum(b.rank)
     if (ra != null && rb != null && ra !== rb) return ra - rb
     if (ra != null && rb == null) return -1
@@ -294,7 +305,7 @@ function spouseNameOf(s) {
   if (s.surname) return s.surname + '氏'
   return full || '（配）'
 }
-function isFemaleGender(g) { return Number(g) !== 1 }
+function isFemaleGender(g) { return Number(g) === 2 }  // 1=男 2=女，其它按未填（不再把 0/未知当女）
 
 // 世代标签（竖排「一世」）高度：随行高自适应，不越出行范围
 function tagH(r) { return Math.max(62, Math.min((r.rowH || 160) - 24, 100)) }
@@ -430,7 +441,7 @@ const layout = computed(() => {
     const bioId = m.father_id || 0
     const adoptId = m.adopt_father_id || 0
     if (adoptId > 0 && adoptId !== bioId && ids.has(adoptId)) {
-      list.push({ ...m, father_id: adoptId, _inMark: bioId > 0 ? '入' : '收', _realId: m.id })
+      list.push({ ...m, father_id: adoptId, _inMark: adoptInMark(m, bioId > 0, { short: true }), _realId: m.id })
       if (bioId > 0 && ids.has(bioId)) {
         list.push({ ...m, id: -m.id, father_id: bioId, adopt_father_id: 0,
           _outMark: '出', _uid: m.id + '-out', _realId: m.id })
@@ -477,7 +488,7 @@ const layout = computed(() => {
       kids.get(pid).push(m)
     }
   })
-  kids.forEach(arr => sortSiblings(arr))
+  kids.forEach((arr, pid) => sortSiblings(arr, byId.get(pid)))
 
   // ② 有无子女（用于「止」判定：no_heir 且无子女）
   const hasChild = new Set()
@@ -491,7 +502,7 @@ const layout = computed(() => {
   //    止 = no_heir 且无子女；出嫁不做标记、传记标记不做
   const migratedIds = parseMigratedIds(migrations.value, byId)
   const markOf = new Map()
-  const stat = { 失: 0, 夭: 0, 入: 0, 养: 0, 出: 0, 外: 0, 收: 0, 赘: 0, 祧: 0, 迁: 0, 止: 0, bothChuRu: 0, 夭未解析: 0 }
+  const stat = { 失: 0, 夭: 0, 入: 0, 养: 0, 出: 0, 外: 0, 收: 0, '入兼': 0, '收兼': 0, 赘: 0, 祧: 0, 迁: 0, 止: 0, bothChuRu: 0, 夭未解析: 0 }
   list.forEach(m => {
     const ct = String(m.clan_type || '')
     const isLost = Number(m.lost_contact) === 1
@@ -552,10 +563,13 @@ const layout = computed(() => {
     const withKey = layer.map(m => {
       const hasParent = !!parentIn.get(m.id)
       const pid = hasParent ? (m.father_id || 0) : 0
+      const father = hasParent ? byId.get(pid) : null
       return {
         m,
         pid,
         pIdx: hasParent ? (prevIndex.has(pid) ? prevIndex.get(pid) : 9999) : -1,
+        // 母亲组：不同母亲的子女必须连续（组内才按排行/出生/id）
+        mg: father ? motherGroupIndex(m, father, { spouses: father.spouses || [], infer: inferMother.value }) : 0,
         rank: rankNum(m.rank),
         birth: birthKey(m),   // 没有排行时按出生日期（与 sortSiblings 一致），最后才用 id
         // 出继副本（我为了双挂造的 -id 节点）必须排在亲兄弟最后，否则它 id 为负会插到最前面
@@ -567,6 +581,7 @@ const layout = computed(() => {
       if (!b.pid && a.pid) return 1
       if (a.pIdx !== b.pIdx) return a.pIdx - b.pIdx   // 父在上层的先后 → 子女分组连续
       if (a.pid !== b.pid) return a.pid - b.pid
+      if (a.mg !== b.mg) return a.mg - b.mg           // 同父之下：先按母亲组（组必须连续）
       if (a.isCopy !== b.isCopy) return a.isCopy - b.isCopy   // 副本排在亲兄弟之后
       const ra = a.rank, rb = b.rank
       if (ra != null && rb != null && ra !== rb) return ra - rb
@@ -595,6 +610,8 @@ const layout = computed(() => {
     const rowNodes = sorted.map((m, idx) => {
       const sps = (m.spouses || []).map((s, i) => ({
         key: m.id + '_' + (s.id != null ? s.id : i),
+        id: s.id,
+        type: s.type,
         sid: s.id,                                // 配偶自身 id（点圈跳 /spouse/:id）
         rel: (i + 1) * (2 * R + SP_GAP),          // 相对本人圈心的偏移（layoutSubtree 里会按姓名宽度重算）
         relX: (i + 1) * (2 * R + SP_GAP),
@@ -781,35 +798,132 @@ const layout = computed(() => {
   const glyphInkBottomOf = n => n.y + R + 16 + (n.chars.length - 1) * NAME_LH + 5
   // 该行统一的姓名块下沿（按该行最长姓名预留）——横杠按它定 y，保证同层两段一致
   const blockBottomOf = n => n.y + R + 16 + n.rowNameLen * NAME_LH
+  // 配偶姓名实际字形下沿（配偶圈与本人同 y，姓名竖排在圈下方）
+  const spouseGlyphInkBottomOf = (p, s) => p.y + R + 16 + (s.chars.length - 1) * NAME_LH + 5 + 0.5
   nodes.forEach(p => {
     p.spouses.forEach((s, i) => {
       const from = i === 0 ? p.cx + R : p.spouses[i - 1].cx + R
       connections.push({ kind: 'marry', y: p.y, segs: [[from, p.y, s.cx - R, p.y]] })
     })
-    const ks = (kids.get(p.id) || []).map(k => placed.get(k.id)).filter(Boolean)
+    const rawKids = kids.get(p.id) || []
+    const ks = rawKids.map(k => placed.get(k.id)).filter(Boolean)
     if (!ks.length) return
     const dropY = glyphInkBottomOf(p) + 0.5           // 父侧竖线起点：本人姓名实际字形（墨迹）下沿 +0.5px
-    const childTopY = ks[0].y - R                     // 子圈顶（同层子圈同一 y）
-    // 横杠 = 统一姓名块下沿 + K；行高已保证它仍在子圈顶之上（≥ ABOVE_GAP）
-    // 横杠 = 姓名块下沿 + NAME_DROP；再夹一手，保证仍在子圈顶上方 ABOVE_GAP（收太紧的行自动兜底）
-    // 横杠 y：优先「姓名块下沿 + K」，但**必须**落在所有子圈顶之上（留 6px），
-    // 以前用 max(...) 会把它压到子圈里面 → 竖线和横杠对不上，看起来就是断线。
     const topOfKids = Math.min(...ks.map(k => k.y - R))
-    const barY = Math.min(
+
+    // ===== 现状（无母亲信息且未启用推断）：完全沿用原画法 =====
+    const oldBarYOf = () => Math.min(
       Math.max(blockBottomOf(p) + NAME_DROP, dropY + 8),
       topOfKids - 6
     )
-    const xs = ks.map(k => k.cx)
-    const bx1 = Math.min(...xs), bx2 = Math.max(...xs)
-    connections.push({ kind: 'drop', id: p.id, label: p.chars.join(''), chars: p.chars.length, rowNameLen: p.rowNameLen,
-                       x: p.cx, y1: dropY, y2: barY, segs: [[p.cx, dropY, p.cx, barY]] })
-    // 统一走「父姓名下沿 → 竖到 barY → 横到子 x → 竖到子圈顶」，**所有父子连线都画横段**：
-    // 单子女时横段长度可能为 0（退化成一点），线自然连续；不允许出现「父侧竖线到 barY 停、
-    // 子侧竖线从别处起」被省略成两段分离的情况（那正是此前的断线根因）。
-    connections.push({ kind: 'bar', rowTop: ks[0].rowTop, y: barY, x1: bx1, x2: bx2, dropY, childTopY,
-                       nameBottom: dropY - 6, rowNameLen: p.rowNameLen, parentLabel: p.chars.join(''),
-                       segs: [[bx1, barY, bx2, barY]] })
-    ks.forEach(k => connections.push({ kind: 'riser', x: k.cx, y1: barY, y2: k.y - R, segs: [[k.cx, barY, k.cx, k.y - R]] }))
+    const pushOldDirect = () => {
+      const childTopY = ks[0].y - R                     // 子圈顶（同层子圈同一 y）
+      const barY = oldBarYOf()
+      const xs = ks.map(k => k.cx)
+      const bx1 = Math.min(...xs), bx2 = Math.max(...xs)
+      connections.push({ kind: 'drop', id: p.id, label: p.chars.join(''), chars: p.chars.length, rowNameLen: p.rowNameLen,
+                         x: p.cx, y1: dropY, y2: barY, segs: [[p.cx, dropY, p.cx, barY]] })
+      // 统一走「父姓名下沿 → 竖到 barY → 横到子 x → 竖到子圈顶」，**所有父子连线都画横段**：
+      // 单子女时横段长度可能为 0（退化成一点），线自然连续；不允许出现「父侧竖线到 barY 停、
+      // 子侧竖线从别处起」被省略成两段分离的情况（那正是此前的断线根因）。
+      connections.push({ kind: 'bar', rowTop: ks[0].rowTop, y: barY, x1: bx1, x2: bx2, dropY, childTopY,
+                         nameBottom: dropY - 6, rowNameLen: p.rowNameLen, parentLabel: p.chars.join(''),
+                         segs: [[bx1, barY, bx2, barY]] })
+      ks.forEach(k => connections.push({ kind: 'riser', x: k.cx, y1: barY, y2: k.y - R, segs: [[k.cx, barY, k.cx, k.y - R]] }))
+    }
+    // 正配组（与无母直连组合并）的老画法：横杠范围补上父 cx，保证父竖线与横杠接得上
+    const pushOldBar = (list) => {
+      if (!list.length) return
+      const barY = oldBarYOf()
+      const xs = list.map(k => k.cx)
+      const bx1 = Math.min(...xs, p.cx), bx2 = Math.max(...xs, p.cx)
+      connections.push({ kind: 'drop', id: p.id, label: p.chars.join(''), chars: p.chars.length, rowNameLen: p.rowNameLen,
+                         x: p.cx, y1: dropY, y2: barY, segs: [[p.cx, dropY, p.cx, barY]] })
+      connections.push({ kind: 'bar', rowTop: list[0].rowTop, y: barY, x1: bx1, x2: bx2, dropY, childTopY: list[0].y - R,
+                         nameBottom: dropY - 6, rowNameLen: p.rowNameLen, parentLabel: p.chars.join(''),
+                         segs: [[bx1, barY, bx2, barY]] })
+      list.forEach(k => connections.push({ kind: 'riser', x: k.cx, y1: barY, y2: k.y - R, segs: [[k.cx, barY, k.cx, k.y - R]] }))
+    }
+
+    // 按母亲分组（正配/无母直连走老画法；继配/侧室在更高一层另画独立横线）
+    const rawGroups = groupChildrenByMother(rawKids, p.m, {
+      spouses: p.spouses, allSpouses: (p.m && p.m.spouses) || p.spouses || [], infer: inferMother.value
+    })
+    const groups = rawGroups.map(g => ({
+      si: g.si,
+      line: g.line,
+      sp: g.spouse,
+      layoutSp: g.si >= 0 ? p.spouses[g.si] : null,
+      kids: g.children.map(c => {
+        const kn = placed.get(c.id)
+        return kn ? { raw: c, kn } : null
+      }).filter(Boolean)
+    })).filter(g => g.kids.length)
+    if (groups.length === 1 && groups[0].si < 0) {
+      pushOldDirect()
+      return
+    }
+    const baseBarY = oldBarYOf()
+    const { base, extras } = splitMotherGroups(groups)
+    const baseKids = base.flatMap(g => g.kids).map(x => x.kn)
+    const baseX = baseKids.length ? p.cx : null
+    const extraInfos = extras.map(g => {
+      const ls = g.layoutSp
+      // 嗣父线（无配偶端口时）从父亲圈右侧另起竖线
+      const port = ls ? { x: ls.cx, y: spouseGlyphInkBottomOf(p, ls) } : { x: isFosterLineGroup(g) ? linePortX(g.kids.map(x => x.kn.cx), p.cx) : p.cx, y: dropY }
+      return { g, ls, port, kids: g.kids.map(x => x.kn), xs: g.kids.map(x => x.kn.cx) }
+    })
+    const topY = Math.max(dropY, ...extraInfos.map(i => i.port.y)) + 2
+    const childBarY = Math.min(baseBarY + 3, topOfKids - 2)
+    const layerPlan = extraInfos.length ? planExtraLayers(extraInfos.length, baseBarY, topY) : { ys: [] }
+    let plans = null
+    if (extraInfos.length) {
+      if (layerPlan && childBarY > baseBarY + 0.5) {
+        plans = []
+        let allOk = true
+        extraInfos.forEach((info, i) => {
+          const pl = extraMotherLinePlan({
+            portX: info.port.x, kidXs: info.xs,
+            baseX, yH: layerPlan.ys[i], baseY: baseBarY, childBarY
+          })
+          if (!pl.ok) allOk = false
+          plans.push(pl)
+        })
+        if (!allOk) plans = null
+        if (plans && !staggerSplitChildBars(plans, {
+          baseY: baseBarY, minChildEnd: topOfKids,
+          startOffset: 3, gap: 1.5, minMargin: 1.5
+        })) plans = null
+      }
+      if (!plans) {
+        console.warn('[世系圖] 多配偶连线空间不足，回退父亲单线', p.id, extraInfos.length)
+        pushOldDirect()
+        return
+      }
+    }
+    pushOldBar(baseKids)
+    if (extraInfos.length) {
+      extraInfos.forEach((info, i) => {
+        const pl = plans[i]
+        connections.push({
+          kind: 'sdrop', id: p.id, sid: info.ls && info.ls.sid,
+          label: p.chars.join(''), chars: p.chars.length, rowNameLen: p.rowNameLen,
+          x: info.port.x, y1: info.port.y, y2: pl.y, segs: [[info.port.x, info.port.y, info.port.x, pl.y]]
+        })
+        connections.push({ kind: 'h', segs: [[pl.x1, pl.y, pl.x2, pl.y]] })
+        if (pl.mode === 'bar') {
+          info.kids.forEach(k => connections.push({
+            kind: 'riser', x: k.cx, y1: pl.y, y2: k.y - R, segs: [[k.cx, pl.y, k.cx, k.y - R]]
+          }))
+        } else {
+          connections.push({ kind: 'h', segs: [[pl.dropX, pl.y, pl.dropX, pl.childBarY]] })
+          connections.push({ kind: 'h', segs: [[pl.barX1, pl.childBarY, pl.barX2, pl.childBarY]] })
+          info.kids.forEach(k => connections.push({
+            kind: 'riser', x: k.cx, y1: pl.childBarY, y2: k.y - R, segs: [[k.cx, pl.childBarY, k.cx, k.y - R]]
+          }))
+        }
+      })
+    }
   })
 
   const lastRow = rows[rows.length - 1]
@@ -903,12 +1017,14 @@ async function load() {
   loading.value = true
   try {
     // 房支参数由 api 拦截器按 branchCtx 自动附加（/members 前缀的 GET 接口）
-    const [mr, mg] = await Promise.all([
+    const [mr, mg, sr] = await Promise.all([
       api.get('/members/with-spouses'),
       api.get('/migrations').catch(() => ({ data: [] })),      // 迁徙记录（失败不影响主图）
+      api.get('/settings/family-surname').catch(() => ({ data: {} })),
     ])
     members.value = mr.data || []
     migrations.value = Array.isArray(mg.data) ? mg.data : []
+    inferMother.value = !!(sr.data && sr.data.mother_default)
   } catch (e) {
     ElMessage.error('加载成员失败：' + (e?.message || e))
   } finally {
@@ -966,8 +1082,19 @@ function fitToView() {
   pan.y = pad
 }
 
-function zoomIn() { zoom.value = Math.min(zoom.value * 1.2, 3) }
-function zoomOut() { zoom.value = Math.max(zoom.value / 1.2, 0.12) }
+// 缩放按钮：以可视区中心为焦点（与滚轮的「以鼠标为中心」同口径）
+function zoomAtViewCenter(factor) {
+  const vw = (wrap.value && wrap.value.clientWidth) || 1
+  const vh = (wrap.value && wrap.value.clientHeight) || 1
+  const cx = vw / 2, cy = vh / 2
+  const nz = Math.min(Math.max(zoom.value * factor, 0.12), 3)
+  const ratio = nz / zoom.value
+  pan.x = cx - (cx - pan.x) * ratio
+  pan.y = cy - (cy - pan.y) * ratio
+  zoom.value = nz
+}
+function zoomIn() { zoomAtViewCenter(1.2) }
+function zoomOut() { zoomAtViewCenter(1 / 1.2) }
 function resetView() { fitToView() }
 
 function onWheel(e) {
@@ -1210,6 +1337,8 @@ onMounted(async () => {
       n.spouses.forEach(sp => {
         touchTargets.add(endKey(sp.cx, n.y - R)); touchTargets.add(endKey(sp.cx, n.y + R))
         touchTargets.add(endKey(sp.cx - R, n.y)); touchTargets.add(endKey(sp.cx + R, n.y))
+        // 配偶名下的母子线起点（无母归正配 / 显式生母分组时从配偶姓名字形下沿起）
+        touchTargets.add(endKey(sp.cx, n.y + R + 16 + (sp.chars.length - 1) * NAME_LH + 5 + 0.5))
       })
     })
     const deg = new Map()

@@ -17,7 +17,7 @@
         </template>
       </el-table-column>
       <el-table-column label="性别" width="60">
-        <template #default="{ row }">{{ row.kind === 'spouse' ? '配偶' : (row.gender === 1 ? '男' : '女') }}</template>
+        <template #default="{ row }">{{ row.kind === 'spouse' ? '配偶' : genderText(row.gender) }}</template>
       </el-table-column>
       <el-table-column prop="generation" label="世系" width="70">
         <template #default="{ row }">{{ row.kind === 'spouse' ? '—' : '第' + row.generation + '世' }}</template>
@@ -37,6 +37,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import api from '../api'
+import { genderText } from '../utils/gender'
 
 const list = ref([])
 const loading = ref(true)

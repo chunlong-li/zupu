@@ -329,6 +329,7 @@ import { readDiejiPreviewScale, saveDiejiPreviewScale, hasUserZoomPref, DIEJI_SC
 import { uploadFontWithRecovery } from '../utils/fontUpload'
 import { formatLifeDates } from '../utils/dateFormat'
 import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags'
+import { fosterRows, fosterNames, isJiantiao } from '../utils/adoptInfo'
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
@@ -1205,15 +1206,22 @@ const people = computed(() => {
   genList.forEach(g => {
     genMap[g].forEach((node, idx) => {
       // 出繼/入繼/收養：本人是哪一家的嗣子/養子；以及本人名下的嗣子（別人過繼進來）
+      const fosters = fosterRows(node)
       const foster = (node.adoptions || []).find(a => a.kind === '嗣父' && a.father_id)
       const raise = (node.adoptions || []).find(a => a.kind === '养父' && a.father_id)
       let adoptText = ''
-      if (foster) adoptText = (node.father_id ? '出繼' : '入繼') + (foster.father_name || '') + '為嗣'
+      if (fosters.length >= 2) {
+        // 兼祧：列出全部嗣父，句末注「（兼祧）」；單嗣父仍走下面的原路（逐字不變）
+        const names = fosterNames(node).join('、')
+        if (node.father_id) adoptText = '出繼' + names + '為嗣（兼祧）'
+        else if (node.birth_father_text) adoptText = '自' + node.birth_father_text + '收養，為' + names + '嗣子（兼祧）'
+        else adoptText = '入繼' + names + '為嗣（兼祧）'
+      } else if (foster) adoptText = (node.father_id ? '出繼' : '入繼') + (foster.father_name || '') + '為嗣'
       else if (raise) adoptText = (raise.father_name || '') + '養子'
       else if (node.birth_father_text) adoptText = '自' + node.birth_father_text + '收養'
       const adoptSons = list.filter(m2 => (m2.adoptions || []).some(a => a.father_id === node.id))
       const adoptSonsText = adoptSons.length
-        ? '嗣子' + adoptSons.length + ' ' + adoptSons.map(m2 => fullName(m2)).join('、')
+        ? '嗣子' + adoptSons.length + ' ' + adoptSons.map(m2 => fullName(m2) + (isJiantiao(m2) ? '（兼祧）' : '')).join('、')
         : ''
       // 子女（子先女后，按排行），挂到第一个配偶
       const children = [...node.sons, ...node.daughters].map(c => fullName(c))
