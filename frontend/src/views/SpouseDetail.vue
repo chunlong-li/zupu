@@ -128,10 +128,24 @@
         </el-row>
         <el-form-item label="类型"><el-select v-model="editForm.type"><el-option label="正配" value="正配" /><el-option label="继配" value="继配" /><el-option label="侧室" value="侧室" /></el-select></el-form-item>
         <el-form-item label="家世"><el-input v-model="editForm.family" /></el-form-item>
-        <el-row :gutter="12">
-          <el-col :span="12"><el-form-item label="出生"><el-row :gutter="4"><el-col :span="8"><el-select v-model="editForm.birth_calendar" size="small"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select></el-col><el-col :span="16"><el-input v-model="editForm.birth_date" placeholder="1900-08-01" @blur="spouseConvertDate" /></el-col></el-row></el-form-item></el-col>
-          <el-col :span="12"><el-form-item label="卒年"><el-input v-model="editForm.death_gregorian" placeholder="留空=在世" /></el-form-item></el-col>
-        </el-row>
+        <el-form-item label="出生">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <el-select v-model="editForm.birth_calendar" style="width:88px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
+            <el-input v-model="editForm.birth_date" placeholder="1900-08-01" style="width:150px" @blur="spouseConvertDate" />
+            <el-select v-model="editForm.birth_hour" clearable placeholder="时辰（不详）" style="width:120px">
+              <el-option v-for="h in HOURS" :key="'pbh'+h" :label="h + '时'" :value="h" />
+            </el-select>
+          </div>
+        </el-form-item>
+        <el-form-item label="卒年">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <el-select v-model="editForm.death_calendar" style="width:88px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
+            <el-input v-model="editForm.death_date" placeholder="留空=在世" style="width:150px" @blur="spouseDeathConvertDate" />
+            <el-select v-model="editForm.death_hour" clearable placeholder="时辰（不详）" style="width:120px">
+              <el-option v-for="h in HOURS" :key="'pdh'+h" :label="h + '时'" :value="h" />
+            </el-select>
+          </div>
+        </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12"><el-form-item label="职业"><el-input v-model="editForm.occupation" placeholder="如：教师 / 医生" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="学历"><el-input v-model="editForm.education" placeholder="如：本科 / 举人" /></el-form-item></el-col>
@@ -275,9 +289,12 @@
 import { ref, reactive, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+
+// 十二时辰与日期快照（未改过的日期不二次换算）
+const HOURS = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥']
 import api from '../api'
 import { canEdit, canUseAI, canRollback, canViewDNA } from '../utils/auth'
-import { formatLifeDates, normalizeDeathFields } from '../utils/dateFormat'
+import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
 
@@ -478,24 +495,37 @@ function calcAges() {
   return `周岁 ${zhousui} · 虚岁 ${xusui}`
 }
 
+const initBirthDate = ref('')
+const initDeathDate = ref('')
+
 function openEdit() {
   // 先清空：新字段（字/号/籍贯等）没有值时不会残留上一个配偶的内容
   Object.keys(editForm).forEach(k => delete editForm[k])
   const copy = JSON.parse(JSON.stringify(spouse))
   copy.birth_calendar = copy.birth_calendar || 'solar'
-  copy.birth_date = copy.birth_date || copy.birth_gregorian || ''
+  copy.death_calendar = copy.death_calendar || 'solar'
+  copy.birth_hour = copy.birth_hour || ''
+  copy.death_hour = copy.death_hour || ''
+  const lunarB = copy.birth_calendar === 'lunar' ? lunarTextToInput(copy.birth_lunar) : ''
+  const lunarD = copy.death_calendar === 'lunar' ? lunarTextToInput(copy.death_lunar || copy.death_era) : ''
+  copy.birth_date = lunarB || copy.birth_date || copy.birth_gregorian || ''
+  copy.death_date = lunarD || copy.death_date || copy.death_gregorian || ''
   Object.assign(editForm, copy)
+  initBirthDate.value = editForm.birth_date
+  initDeathDate.value = editForm.death_date
   editVisible.value = true
 }
 
 async function saveSpouse() {
-  await spouseConvertDate()  // 确保转换已执行
+  await spouseConvertDate()        // 出生换算
+  await spouseDeathConvertDate()   // 卒年换算
   const payload = { ...editForm }
   payload.name = (payload.surname || '') + (payload.given_name || '')
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era
   normalizeDeathFields(payload)
-  // birth_gregorian 已由 spouseConvertDate 设置
+  // 日期由换算函数写入；日历口径入库，决定详情页/行傳显示农历还是公历
   delete payload.birth_date
+  delete payload.death_date
   let r
   try {
     r = await api.put(`/spouses/${spouseId}`, payload)
@@ -510,6 +540,7 @@ async function saveSpouse() {
 
 async function spouseConvertDate() {
   const d = (editForm.birth_date || '').trim()
+  if (d && d === initBirthDate.value) return
   if (!d) {
     editForm.birth_gregorian = ''
     editForm.birth_lunar = ''
@@ -682,6 +713,44 @@ async function deleteBioEntry(id) {
 }
 
 onMounted(load)
+
+// 卒年换算：公历/农历、只填年份、留空=在世、「已逝」标记
+async function spouseDeathConvertDate() {
+  const d = (editForm.death_date || '').trim()
+  if (d && d === initDeathDate.value) return
+  if (!d) {
+    editForm.death_gregorian = ''
+    editForm.death_lunar = ''
+    editForm.death_ganzhi = ''
+    editForm.death_era = ''
+    return
+  }
+  if (isDeathMark(d)) {
+    editForm.death_gregorian = d
+    editForm.death_lunar = ''
+    editForm.death_ganzhi = ''
+    editForm.death_era = ''
+    return
+  }
+  const mYear = d.match(/^(\d{4})$/)
+  if (mYear) {
+    editForm.death_gregorian = mYear[1]
+    editForm.death_lunar = ''
+    editForm.death_ganzhi = ''
+    editForm.death_era = ''
+    return
+  }
+  const m = d.match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!m) { editForm.death_gregorian = d; return }
+  if (editForm.death_calendar === 'lunar') {
+    const { data } = await api.get(`/lunar/to-solar?y=${m[1]}&m=${m[2]}&d=${m[3]}`)
+    editForm.death_gregorian = data.gregorian
+    editForm.death_lunar = data.lunar; editForm.death_ganzhi = data.ganzhi; editForm.death_era = data.era + data.eraYear
+  } else {
+    const { data } = await api.get(`/lunar/convert?y=${m[1]}&m=${m[2]}&d=${m[3]}`)
+    editForm.death_gregorian = d
+    editForm.death_lunar = data.lunar; editForm.death_ganzhi = data.ganzhi; editForm.death_era = data.era + data.eraYear
+  }
+}
 </script>
 
 <style scoped>

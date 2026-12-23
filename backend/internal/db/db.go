@@ -595,6 +595,13 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		`ALTER TABLE member_adoptions ADD COLUMN mother_id INT DEFAULT 0`,
 		// 出继/入继：生父在谱外时记文本（如「城东王氏 王某某」）
 		`ALTER TABLE members ADD COLUMN birth_father_text VARCHAR(128) DEFAULT ''`,
+		// 时辰（子丑寅…亥，空=不详）与卒日历标识（lunar/solar，决定详情页与行傳按哪种历显示）
+		`ALTER TABLE members ADD COLUMN birth_hour VARCHAR(8) DEFAULT ''`,
+		`ALTER TABLE members ADD COLUMN death_hour VARCHAR(8) DEFAULT ''`,
+		`ALTER TABLE members ADD COLUMN death_calendar VARCHAR(8) DEFAULT 'lunar'`,
+		`ALTER TABLE spouses ADD COLUMN birth_hour VARCHAR(8) DEFAULT ''`,
+		`ALTER TABLE spouses ADD COLUMN death_hour VARCHAR(8) DEFAULT ''`,
+		`ALTER TABLE spouses ADD COLUMN death_calendar VARCHAR(8) DEFAULT 'lunar'`,
 		`ALTER TABLE merit_steles ADD COLUMN border VARCHAR(16) DEFAULT 'none'`,
 		// 祠宇志 / 茔墓志：在既有 cemeteries（「祠堂与祖茔」共用表）上扩展，
 		// 不建平行主表；旧行 kind 留空（未分类，不猜），CultureView「祠墓」tab 仍照旧列出。
@@ -622,6 +629,17 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	}
 	for _, stmt := range alterStatements {
 		database.Exec(stmt) // 忽略错误（列已存在等情况）
+	}
+
+	// birth_calendar 一次性迁移（幂等，靠 settings 标记只跑一次）：
+	// 该列旧版只是录入时的临时开关（默认 solar、保存时被前端删掉），并未代表「显示口径」。
+	// 现在它决定详情页/行傳按农历还是公历显示，旧数据本来显示的是农历行文，故统一落成 lunar，
+	// 避免上线后全库突然从「共和三十三年冬月初九」变成公元日期。
+	var calMigrated string
+	if err := database.QueryRow(`SELECT COALESCE(value,'') FROM settings WHERE key='birth_calendar_migrated'`).Scan(&calMigrated); err != nil || calMigrated != "1" {
+		database.Exec(`UPDATE members SET birth_calendar='lunar' WHERE COALESCE(birth_calendar,'') IN ('','solar')`)
+		database.Exec(`UPDATE spouses SET birth_calendar='lunar' WHERE COALESCE(birth_calendar,'') IN ('','solar')`)
+		database.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('birth_calendar_migrated','1')`)
 	}
 
 	// 过继/收养关系（嗣父、养父，可多个）：一人可有多条（兼祧＝多个嗣父）
@@ -757,10 +775,75 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		WHERE COALESCE(biography,'') <> ''
 		  AND NOT EXISTS (SELECT 1 FROM spouse_bio_entries e WHERE e.spouse_id = spouses.id)`)
 
+	// 传记单列与「生平条目」对齐：正文权威存储是条目表，biography 只是遗留列
+	alignBiographyWithEntries(database)
+
 	// 历史数据补齐农历：只有公历（或只有年份）的先辈，按农历补生/殁的农历、干支、年号
 	backfillLunarInfo(database)
 
 	return nil
+}
+
+// alignBiographyWithEntries 把遗留的 biography 单列刷成「生平条目」的拼接结果。
+// 早期版本把 members.biography 当正文，后面的迁移又只在「该人还没有条目」时搬家，
+// 于是出现「条目已改/已删、卡片仍旧显示」的分叉。这里每次启动对齐一次（幂等、代价很小），
+// 让 GEDCOM 导出、AI 立传素材等直接读列的旧代码也拿到条目后的正文；
+// 接口层另有 bio_overlay.go 在出库时统一覆盖，保证不重启也立即生效。
+func alignBiographyWithEntries(database *sql.DB) {
+	type target struct {
+		entryTable  string
+		ownerCol    string
+		targetTable string
+	}
+	targets := []target{
+		{"member_bio_entries", "member_id", "members"},
+		{"spouse_bio_entries", "spouse_id", "spouses"},
+	}
+	for _, t := range targets {
+		rows, err := database.Query(`SELECT ` + t.ownerCol + `, COALESCE(content,'') FROM ` + t.entryTable +
+			` WHERE TRIM(COALESCE(content,'')) <> '' ORDER BY ` + t.ownerCol + `, sort_order, id`)
+		if err != nil {
+			continue
+		}
+		type rec struct {
+			id   int64
+			text string
+		}
+		recs := []rec{}
+		var last int64 = -1
+		buf := []string{}
+		for rows.Next() {
+			var id int64
+			var content string
+			if rows.Scan(&id, &content) != nil {
+				continue
+			}
+			if id != last {
+				if last >= 0 && len(buf) > 0 {
+					recs = append(recs, rec{last, strings.Join(buf, "\n")})
+				}
+				last = id
+				buf = buf[:0]
+			}
+			if s := strings.TrimSpace(content); s != "" {
+				buf = append(buf, s)
+			}
+		}
+		if last >= 0 && len(buf) > 0 {
+			recs = append(recs, rec{last, strings.Join(buf, "\n")})
+		}
+		rows.Close()
+
+		for _, r := range recs {
+			var cur string
+			if err := database.QueryRow(`SELECT COALESCE(biography,'') FROM `+t.targetTable+` WHERE id=?`, r.id).Scan(&cur); err != nil {
+				continue
+			}
+			if strings.TrimSpace(cur) != r.text {
+				database.Exec(`UPDATE `+t.targetTable+` SET biography=? WHERE id=?`, r.text, r.id)
+			}
+		}
+	}
 }
 
 // lunarFromGregorian 公历字符串（YYYY-MM-DD 或 YYYY）→ 农历/干支/年号；无法解析返回空

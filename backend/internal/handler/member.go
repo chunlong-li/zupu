@@ -44,11 +44,14 @@ type Member struct {
 	AdoptKind        string     `json:"adopt_kind"`                 // 承嗣关系：「嗣父」/「养父」
 	SonID            int64      `json:"son_id"`                     // 外纪：选儿子联动，非DB字段
 	AccountPassword  string     `json:"account_password,omitempty"` // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
-	BirthCalendar    string     `json:"birth_calendar"`             // "solar" or "lunar"
+	BirthCalendar    string     `json:"birth_calendar"` // "solar" or "lunar"：录入/显示口径
 	BirthGregorian   string     `json:"birth_gregorian"`
 	BirthLunar       string     `json:"birth_lunar"`
 	BirthGanzhi      string     `json:"birth_ganzhi"`
 	BirthEra         string     `json:"birth_era"`
+	BirthHour        string     `json:"birth_hour"` // 时辰：子/丑/…/亥（空=不详）
+	DeathHour        string     `json:"death_hour"`
+	DeathCalendar    string     `json:"death_calendar"` // "solar" or "lunar"
 	DeathGregorian   string     `json:"death_gregorian"`
 	DeathLunar       string     `json:"death_lunar"`
 	DeathGanzhi      string     `json:"death_ganzhi"`
@@ -88,7 +91,7 @@ func (h *MemberHandler) List(c *gin.Context) {
 	q := `SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito
 		FROM members`
 	args := []interface{}{}
 	if branchID > 0 {
@@ -120,13 +123,16 @@ func (h *MemberHandler) List(c *gin.Context) {
 		if err := rows.Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID, &m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao,
 			&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
 			&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
-			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
+			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra,
+			&m.BirthHour, &m.DeathHour, &m.DeathCalendar, &m.Lifespan,
 			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		members = append(members, m)
 	}
+	// 传记正文以「生平条目」为准，覆盖遗留的 members.biography 列（树图卡片/GEDCOM 用）
+	overlayMemberBio(h.DB, members)
 	// 批量附加过继关系（树图要用「承嗣父」做双向挂载）
 	if len(members) > 0 {
 		adoptByMember := map[int64][]Adoption{}
@@ -168,11 +174,12 @@ func (h *MemberHandler) Get(c *gin.Context) {
 	err := h.DB.QueryRow(`SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito
 		FROM members WHERE id = ?`, id).Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID, &m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao,
 		&m.GenerationWord, &m.Rank, &m.Gender, &m.FatherID, &m.MotherID, &m.MotherSpouseID,
 		&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
-		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
+		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra,
+		&m.BirthHour, &m.DeathHour, &m.DeathCalendar, &m.Lifespan,
 		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito)
 	if err == sql.ErrNoRows {
 		c.JSON(http.StatusNotFound, gin.H{"error": "成员不存在"})
@@ -185,6 +192,9 @@ func (h *MemberHandler) Get(c *gin.Context) {
 
 	// 生肖：按农历年算（有完整公历日期就精确到日，只有年份则按该年年中近似）
 	m.Zodiac = zodiacOf(m.BirthGregorian, m.BirthLunar)
+
+	// 传记正文以「生平条目」为准（members.biography 为遗留列）
+	overlayMemberBioOne(h.DB, &m)
 
 	// 解密敏感字段
 	m.DecryptSensitive(h.EncKey)
@@ -359,11 +369,13 @@ func (h *MemberHandler) applyCreate(m *Member, changedBy int, changedByName stri
 	res, err := h.DB.Exec(`INSERT INTO members (generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
+		birth_hour, death_hour, death_calendar,
 		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID, m.BirthFatherText,
 		m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra, m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra,
+		m.BirthHour, m.DeathHour, m.DeathCalendar,
 		m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.DNAHaploid, m.DNADiploid, m.DNAMito)
 	if err != nil {
 		return nil, err
@@ -459,11 +471,13 @@ func (h *MemberHandler) applyUpdate(id int64, m *Member, changedBy int, changedB
 	_, err := h.DB.Exec(`UPDATE members SET generation=?, branch=?, branch_id=?, surname=?, given_name=?, name=?, zi=?, hao=?, generation_word=?,
 		rank=?, gender=?, father_id=?, mother_id=?, mother_spouse_id=?, clan_type=?, record_type=?, foster_father_id=?, birth_father_text=?,
 		birth_calendar=?, birth_gregorian=?, birth_lunar=?, birth_ganzhi=?, birth_era=?, death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,
+		birth_hour=?, death_hour=?, death_calendar=?,
 		lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, portrait=?, married_out=?, former_name=?, phone=?, dna_haploid=?, dna_diploid=?, dna_mito=?,
 		updated_at=CURRENT_TIMESTAMP WHERE id=?`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID, m.BirthFatherText,
 		m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra, m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra,
+		m.BirthHour, m.DeathHour, m.DeathCalendar,
 		m.Lifespan, m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography, m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.DNAHaploid, m.DNADiploid, m.DNAMito, id)
 	if err != nil {
 		return err

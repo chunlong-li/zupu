@@ -24,9 +24,27 @@
         <el-row :gutter="12">
           <el-col :span="8"><el-form-item label="宗法"><el-select v-model="editForm.clan_type"><el-option v-for="t in clanTypes" :key="t" :label="t" :value="t" /></el-select></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="类型"><el-select v-model="editForm.record_type" @change="onRecordTypeChange"><el-option label="内纪" value="内纪" /><el-option label="外纪" value="外纪" /></el-select></el-form-item></el-col>
-          <el-col :span="12"><el-form-item label="出生"><el-row :gutter="4"><el-col :span="8"><el-select v-model="editForm.birth_calendar" size="small"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select></el-col><el-col :span="16"><el-input v-model="editForm.birth_date" placeholder="1900-08-01" @blur="convertDate" /></el-col></el-row></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="卒年"><el-input v-model="editForm.death_gregorian" placeholder="留空=在世" /></el-form-item></el-col>
         </el-row>
+        <el-form-item label="出生">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <el-select v-model="editForm.birth_calendar" style="width:92px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
+            <el-input v-model="editForm.birth_date" placeholder="1900-08-01" style="width:190px" @blur="convertDate" />
+            <el-select v-model="editForm.birth_hour" clearable placeholder="时辰（不详）" style="width:130px">
+              <el-option v-for="h in HOURS" :key="'bh'+h" :label="h + '时'" :value="h" />
+            </el-select>
+            <span style="color:#909399;font-size:12px">选农历按农历显示，选公历按公历显示</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="卒年">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <el-select v-model="editForm.death_calendar" style="width:92px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
+            <el-input v-model="editForm.death_date" placeholder="留空=在世" style="width:190px" @blur="deathConvertDate" />
+            <el-select v-model="editForm.death_hour" clearable placeholder="时辰（不详）" style="width:130px">
+              <el-option v-for="h in HOURS" :key="'dh'+h" :label="h + '时'" :value="h" />
+            </el-select>
+            <span style="color:#909399;font-size:12px">留空=在世；填「已逝」=卒年不详</span>
+          </div>
+        </el-form-item>
         <el-form-item label="父母">
           <div style="width:100%;display:flex;gap:8px;align-items:flex-start">
             <el-tooltip :visible="adoptTipVisible" placement="top" effect="light" trigger="manual">
@@ -114,10 +132,16 @@
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
-import { normalizeDeathFields } from '../utils/dateFormat'
+import { normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import { canViewDNA } from '../utils/auth'
 import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
 import HanziPicker from './HanziPicker.vue'
+
+// 十二时辰（存单字，显示补「时」）
+const HOURS = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥']
+// 打开弹窗时的日期快照：只用于「没改过就别重算」，防止把公历显示值当农历再换算一遍
+const initBirthDate = ref('')
+const initDeathDate = ref('')
 import AccountPwDialog from './AccountPwDialog.vue'
 
 // 成员编辑弹窗（全站唯一）：成员管理列表 与 成员资料页 都用这一个，
@@ -318,9 +342,18 @@ function openEdit() {
   originalFullName.value = `${(props.member || {}).surname || ''}${(props.member || {}).given_name || ''}`
   compoundAsked.value = ''
   if (!editForm.surname) editForm.surname = props.familySurname || ''
-  // 初始化出生日期字段（只用本成员自己的生年）
+  // 初始化出生/卒年日期字段（只用本成员自己的日期；日历口径决定显示与解释口径）
   editForm.birth_calendar = editForm.birth_calendar || 'solar'
-  editForm.birth_date = editForm.birth_gregorian || ''
+  editForm.death_calendar = editForm.death_calendar || 'solar'
+  editForm.birth_hour = editForm.birth_hour || ''
+  editForm.death_hour = editForm.death_hour || ''
+  // 显示口径为农历且有农历文字时，输入框回显农历日期（与下拉框口径一致）；解析不了就沿用原值
+  const lunarB = editForm.birth_calendar === 'lunar' ? lunarTextToInput(editForm.birth_lunar) : ''
+  const lunarD = editForm.death_calendar === 'lunar' ? lunarTextToInput(editForm.death_lunar || editForm.death_era) : ''
+  editForm.birth_date = lunarB || editForm.birth_gregorian || ''
+  editForm.death_date = lunarD || editForm.death_gregorian || ''
+  initBirthDate.value = editForm.birth_date
+  initDeathDate.value = editForm.death_date
   // 已故（卒年不详）：把「已故」回显到卒年框，避免显示成「留空=在世」
   {
     const w = String(editForm.death_era || '').trim()
@@ -365,7 +398,8 @@ function countDescendants(memberId) {
 }
 
 async function saveMember() {
-  await convertDate()  // 确保转换已执行
+  await convertDate()       // 确保出生换算已执行
+  await deathConvertDate()  // 卒年/卒期同样按所选历换算
   // 复姓检测：新增/编辑成员时，姓 1 字 + 名 2 字以上且「姓+名首字」在复姓表 → 弹一次提示。
   // 外姓入谱关闭时本族成员锁定本族姓，不弹（属主口径）；选「否/关闭」后同一次弹窗不再重复问。
   if (props.allowForeignSurname) {
@@ -395,9 +429,10 @@ async function saveMember() {
   if (!payload.branch_id) payload.branch = ''
   // 卒年规范化：留空=在世；"已逝"等标记转存 death_era
   normalizeDeathFields(payload)
-  // birth_gregorian 已由 convertDate 设置，不再从 birth_date 覆盖
+  // birth_gregorian/death_gregorian 已由换算函数设置，不再从 UI 日期覆盖；
+  // birth_calendar/death_calendar 要入库：它决定详情页与行傳按农历还是公历显示。
   delete payload.birth_date
-  delete payload.birth_calendar
+  delete payload.death_date
   // 编辑已有成员且房支变更：若有后代，确认是否一起归入新分支
   if (editForm.id && (payload.branch_id || 0) !== (originalBranchId.value || 0)) {
     const desc = countDescendants(editForm.id)
@@ -433,6 +468,9 @@ async function saveMember() {
 
 async function convertDate() {
   const d = (editForm.birth_date || '').trim()
+  // 没改过日期就不重算：老数据按农历显示时，框里放的是公历换算值，
+  // 一失焦就按农历再换一次会把日期算歪。
+  if (d && d === initBirthDate.value) return
   if (!d) {
     // 用户清空了出生日期 → 清空所有出生相关字段
     editForm.birth_gregorian = ''
@@ -466,6 +504,51 @@ async function convertDate() {
     editForm.birth_lunar = data.lunar
     editForm.birth_ganzhi = data.ganzhi
     editForm.birth_era = data.era + data.eraYear
+    ElMessage.success(`农历：${data.lunar}`)
+  }
+}
+
+// 卒年/卒期换算：与出生同一套规则（公历/农历、只填年份、留空=在世、「已逝」标记）
+async function deathConvertDate() {
+  const d = (editForm.death_date || '').trim()
+  if (d && d === initDeathDate.value) return
+  if (!d) {
+    editForm.death_gregorian = ''
+    editForm.death_lunar = ''
+    editForm.death_ganzhi = ''
+    editForm.death_era = ''
+    return
+  }
+  // 「已逝 / 已故 / 殁…」：只记标记，不换算
+  if (isDeathMark(d)) {
+    editForm.death_gregorian = d
+    editForm.death_lunar = ''
+    editForm.death_ganzhi = ''
+    editForm.death_era = ''
+    return
+  }
+  const mYear = d.match(/^(\d{4})$/)
+  if (mYear) {
+    editForm.death_gregorian = mYear[1]
+    editForm.death_lunar = ''
+    editForm.death_ganzhi = ''
+    editForm.death_era = ''
+    return
+  }
+  const m = d.match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!m) { editForm.death_gregorian = d; return }
+  if (editForm.death_calendar === 'lunar') {
+    const { data } = await api.get(`/lunar/to-solar?y=${m[1]}&m=${m[2]}&d=${m[3]}`)
+    editForm.death_gregorian = data.gregorian
+    editForm.death_lunar = data.lunar
+    editForm.death_ganzhi = data.ganzhi
+    editForm.death_era = data.era + data.eraYear
+    ElMessage.success(`公历：${data.gregorian}，${data.lunar}`)
+  } else {
+    const { data } = await api.get(`/lunar/convert?y=${m[1]}&m=${m[2]}&d=${m[3]}`)
+    editForm.death_gregorian = d
+    editForm.death_lunar = data.lunar
+    editForm.death_ganzhi = data.ganzhi
+    editForm.death_era = data.era + data.eraYear
     ElMessage.success(`农历：${data.lunar}`)
   }
 }
