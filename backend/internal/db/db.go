@@ -134,6 +134,10 @@ CREATE TABLE IF NOT EXISTS spouses (
     given_name VARCHAR(64) DEFAULT '',
     name VARCHAR(64) NOT NULL,
     type VARCHAR(16) DEFAULT '正配',
+    -- 婚姻状态（''=未填/按卒年自动推断；在婚/丧偶/离婚/改嫁/未详；在婚单独存值用于覆盖自动推断）
+    marital_status VARCHAR(16) DEFAULT '',
+    -- 婚次（第 N 任，1 起；老库由 migrateSpouseOrder 按既有显示顺序回填）
+    sort_order INT DEFAULT 0,
     family VARCHAR(128) DEFAULT '',
     birth_gregorian VARCHAR(16) DEFAULT '',
     birth_lunar VARCHAR(32) DEFAULT '',
@@ -626,6 +630,10 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		`ALTER TABLE spouses ADD COLUMN birth_hour VARCHAR(8) DEFAULT ''`,
 		`ALTER TABLE spouses ADD COLUMN death_hour VARCHAR(8) DEFAULT ''`,
 		`ALTER TABLE spouses ADD COLUMN death_calendar VARCHAR(8) DEFAULT 'lunar'`,
+		// 婚姻状态：''=未填（有卒年则自动推断丧偶），在婚/丧偶/离婚/改嫁/未详
+		`ALTER TABLE spouses ADD COLUMN marital_status VARCHAR(16) DEFAULT ''`,
+		// 婚次（第 N 任）；老数据回填见 migrateSpouseOrder
+		`ALTER TABLE spouses ADD COLUMN sort_order INT DEFAULT 0`,
 		`ALTER TABLE merit_steles ADD COLUMN border VARCHAR(16) DEFAULT 'none'`,
 		// 祠宇志 / 茔墓志：在既有 cemeteries（「祠堂与祖茔」共用表）上扩展，
 		// 不建平行主表；旧行 kind 留空（未分类，不猜），CultureView「祠墓」tab 仍照旧列出。
@@ -655,16 +663,18 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		database.Exec(stmt) // 忽略错误（列已存在等情况）
 	}
 
-	// birth_calendar 一次性迁移（幂等，靠 settings 标记只跑一次）：
-	// 该列旧版只是录入时的临时开关（默认 solar、保存时被前端删掉），并未代表「显示口径」。
-	// 现在它决定详情页/行傳按农历还是公历显示，旧数据本来显示的是农历行文，故统一落成 lunar，
-	// 避免上线后全库突然从「共和三十三年冬月初九」变成公元日期。
-	var calMigrated string
-	if err := database.QueryRow(`SELECT COALESCE(value,'') FROM settings WHERE key='birth_calendar_migrated'`).Scan(&calMigrated); err != nil || calMigrated != "1" {
-		database.Exec(`UPDATE members SET birth_calendar='lunar' WHERE COALESCE(birth_calendar,'') IN ('','solar')`)
-		database.Exec(`UPDATE spouses SET birth_calendar='lunar' WHERE COALESCE(birth_calendar,'') IN ('','solar')`)
-		database.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('birth_calendar_migrated','1')`)
-	}
+	// 配偶婚次回填（幂等）：老库 sort_order 全为 0 → 按既有显示顺序（正配→继配→侧室→id）
+	// 回填 1..N，保证升级后配偶显示顺序与改前完全一致；以后新增配偶取 max+1。
+	migrateSpouseOrder(database)
+
+	// 注意：曾经有过一次性迁移（settings.birth_calendar_migrated）把全库
+	// birth_calendar/death_calendar 的 ''/solar 统一改成 lunar；这会擅自改写属主的既有库，
+	// 且让所有日期显示口径突然变成农历。现已移除：升级不改任何既有日期值，
+	// 日期显示口径由 settings.date_display_mode（auto/solar/lunar，默认 auto）控制。
+	//
+	// 三态设置迁移（幂等）：老库只有旧键 date_display_lunar（0/1）；
+	// 1/true → date_display_mode=lunar，0/无 → auto，避免升级后行为突变。
+	migrateDateDisplayMode(database)
 
 	// 过继/收养关系（嗣父、养父，可多个）：一人可有多条（兼祧＝多个嗣父）
 	database.Exec(`CREATE TABLE IF NOT EXISTS member_adoptions (
@@ -808,6 +818,50 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	backfillLunarInfo(database)
 
 	return nil
+}
+
+// migrateSpouseOrder 配偶婚次（sort_order）幂等回填：
+// 只处理 sort_order<=0 的行（老库/CSV/GEDCOM 等没有婚次的记录），按既有显示顺序
+// （正配→继配→侧室→其它，再按 id）追加到该成员已有最大婚次之后。
+// 已有婚次的行不动；回填后显示顺序与改前一致（老数据回归）。
+func migrateSpouseOrder(database *sql.DB) {
+	maxByMember := map[int64]int{}
+	if rows, err := database.Query(`SELECT member_id, COALESCE(MAX(sort_order),0) FROM spouses GROUP BY member_id`); err == nil {
+		for rows.Next() {
+			var mid int64
+			var mx int
+			if rows.Scan(&mid, &mx) == nil {
+				maxByMember[mid] = mx
+			}
+		}
+		rows.Close()
+	}
+	type upd struct {
+		id    int64
+		order int
+	}
+	var ups []upd
+	rows, err := database.Query(`SELECT id, member_id FROM spouses
+		WHERE COALESCE(sort_order,0) <= 0
+		ORDER BY member_id,
+			CASE type WHEN '正配' THEN 1 WHEN '继配' THEN 2 WHEN '繼配' THEN 2
+			          WHEN '侧室' THEN 3 WHEN '側室' THEN 3 ELSE 4 END, id`)
+	if err != nil {
+		return
+	}
+	for rows.Next() {
+		var id, mid int64
+		if rows.Scan(&id, &mid) != nil {
+			continue
+		}
+		n := maxByMember[mid] + 1
+		maxByMember[mid] = n
+		ups = append(ups, upd{id, n})
+	}
+	rows.Close()
+	for _, u := range ups {
+		database.Exec(`UPDATE spouses SET sort_order=? WHERE id=?`, u.order, u.id)
+	}
 }
 
 // lunarFromGregorian 公历字符串（YYYY-MM-DD 或 YYYY）→ 农历/干支/年号；无法解析返回空

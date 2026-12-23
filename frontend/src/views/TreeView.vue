@@ -148,7 +148,7 @@
         <div class="row"><span class="label">宗法</span><span>{{ current.clan_type }}</span></div>
         <div class="row"><span class="label">生卒</span><span>{{ formatLifeDates(current) }}</span></div>
         <div class="row" v-if="calcAge(current)"><span class="label">年龄</span><span>{{ calcAge(current) }}</span></div>
-        <div class="row" v-if="current.spouses && current.spouses.length"><span class="label">配偶</span><span><span v-for="(s,i) in current.spouses" :key="s.id"><router-link :to="`/spouse/${s.id}`" class="sp-link">{{ s.name }}</router-link>({{ s.type }})<span v-if="i < current.spouses.length - 1">、</span></span></span></div>
+        <div class="row" v-if="current.spouses && current.spouses.length"><span class="label">配偶</span><span><span v-for="(s,i) in current.spouses" :key="s.id"><router-link :to="`/spouse/${s.id}`" class="sp-link">{{ s.name }}</router-link>（{{ s.type }}{{ spouseMaritalMark(s) ? '·' + spouseStatusLabel(s) : '' }}）<span v-if="i < current.spouses.length - 1">、</span></span></span></div>
         <div class="row" v-if="current.biography"><span class="label">生平</span><span class="bio-text">{{ current.biography }}</span></div>
       </div>
       <template #footer>
@@ -225,7 +225,8 @@ import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
-import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
+import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, sortSpousesByOrder } from '../utils/spouseGroups'
+import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
@@ -396,12 +397,10 @@ const NAME_W = 24     // 头像侧边竖排文字列宽（一列一字）
 const LINE_H = 16     // 竖排名字每字行高
 const SUB_LINE_H = 13 // 竖排字辈/类型每字行高
 
-// 配偶列表：正配→继配→侧室 依次排列
+// 配偶列表：按婚次（第 1 任、第 2 任…）排列；没有婚次的老数据仍按 正配→继配→侧室 兜底
 function spouseList(m) {
-  const order = { '正配': 1, '继配': 2, '侧室': 3 }
-  return (m.spouses || [])
-    .filter(s => s.type === '正配' || s.type === '继配' || s.type === '侧室')
-    .sort((a, b) => (order[a.type] || 9) - (order[b.type] || 9))
+  return sortSpousesByOrder((m.spouses || [])
+    .filter(s => s.type === '正配' || s.type === '继配' || s.type === '侧室'))
 }
 
 // 字符串拆成字符数组（处理代理对，保证竖排每字一列）
@@ -572,7 +571,8 @@ const nodes = computed(() => {
     const spNodes = spList.map((s, si) => {
       const spName = s.name || (s.surname || '') + (s.given_name || '')
       const nameChars = toChars(spName)
-      const typeChars = toChars(s.type)
+      const mark = spouseMaritalMark(s)
+      const typeChars = toChars(s.type + (mark ? '（' + mark + '）' : ''))
       // 竖排文字块：首字 baseline 补偿 12px，使姓氏文字顶部与头像顶部对齐
       const startY = y + 12
       return {
@@ -580,6 +580,10 @@ const nodes = computed(() => {
         spouseId: s.id,
         name: spName,
         type: s.type,
+        typeText: s.type + (spouseMaritalMark(s) ? '（' + spouseMaritalMark(s) + '）' : ''),
+        maritalStatus: s.marital_status || '',
+        maritalLabel: spouseStatusLabel(s),
+        spouseOrder: spouseOrderNo(s, si),
         portrait: s.portrait || '',
         birth_gregorian: s.birth_gregorian || '',
         death_gregorian: s.death_gregorian || '',

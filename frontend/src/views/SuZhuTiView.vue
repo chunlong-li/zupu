@@ -572,7 +572,9 @@ import { readSuzhuZoomPct, saveSuzhuZoomPct } from '../utils/viewZoomPrefs'
 import { ArrowUp } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { lostContactText } from '../utils/memberFlags'
+import { displayBirthRaw, displayDeathRaw } from '../utils/dateFormat'
 import { relHeadPartsOfText } from '../utils/lineageRel'
+import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import ShrinePage from '../components/book/ShrinePage.vue'
 import GravePage from '../components/book/GravePage.vue'
@@ -1168,7 +1170,8 @@ function spouseBookText(m) {
   if (!sps.length) return m.spouse
   return sps.map((s) => {
     const n = s.personal_name || s.name || ''
-    return n ? (s.rel || '配') + n : ''
+    const mark = spouseMaritalMark(s)
+    return n ? (s.rel || '配') + n + (mark ? '（' + mark + '）' : '') : ''
   }).join('')
 }
 function fields(m) {
@@ -1420,8 +1423,8 @@ function bioZiHao(b) {
 function bioInfoLine(b) {
   const a = []
   if (b.gender) a.push(b.gender)
-  const bt = b.birth_gregorian || b.birth_lunar || b.birth_era
-  const dt = b.death_gregorian || b.death_lunar || b.death_era
+  const bt = displayBirthRaw(b)
+  const dt = displayDeathRaw(b)
   if (bt || dt) a.push((bt ? '生 ' + bt : '生年未詳') + '　' + (dt ? '殁 ' + dt : '卒年未詳'))
   if (b.native_place) a.push('籍貫 ' + b.native_place)
   if (b.current_place) a.push('現居 ' + b.current_place)
@@ -1624,7 +1627,8 @@ const bioCols = computed(() => {
                  foot: sourceFoot(sourceMap.value, m.id, '據：') })
       ;(m.spouses || []).forEach((s, i) => {
         const spName = spouseShowName.value ? (s.personal_name || s.name) : s.name
-        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: s.rel || '配', name: spName, text: spouseText(s), foot: '', spouse: true })
+        const spMark = spouseMaritalMark(s)
+        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: (s.rel || '配') + (spMark ? '（' + spMark + '）' : ''), name: spName, text: spouseText(s), foot: '', spouse: true, maritalLabel: spouseStatusLabel(s), orderNo: spouseOrderNo(s, i) })
       })
       const ct = childText(m)
       if (ct) out.push({ key: 'c' + m.id, id: 0, gen: 0, rel: '', name: '', text: ct, foot: '' })

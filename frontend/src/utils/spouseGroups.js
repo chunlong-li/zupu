@@ -84,6 +84,22 @@ export function sortSpousesByType(list = []) {
     (Number(a && a.id) || 0) - (Number(b && b.id) || 0))
 }
 
+// 婚次排序（第 1 任、第 2 任…）：优先 sort_order；没有婚次的排最后，再按名分/id 兜底。
+// 与后端 spouseOrderClause 同口径；老库 sort_order 由迁移按既有显示顺序回填，故老数据顺序不变。
+export function sortSpousesByOrder(list = []) {
+  return [...list].sort((a, b) => {
+    const oa = Number(a && a.sort_order) || 0
+    const ob = Number(b && b.sort_order) || 0
+    if (oa !== ob) {
+      if (!oa) return 1
+      if (!ob) return -1
+      return oa - ob
+    }
+    return (SPOUSE_TYPE_ORDER[a && a.type] || 9) - (SPOUSE_TYPE_ORDER[b && b.type] || 9) ||
+      (Number(a && a.id) || 0) - (Number(b && b.id) || 0)
+  })
+}
+
 export function primarySpouse(list = []) {
   if (!list.length) return null
   return list.find((s) => s && s.type === '正配') || list[0]

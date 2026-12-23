@@ -101,13 +101,13 @@ func TestDeathMarkBookText(t *testing.T) {
 		got  string
 		want string
 	}{
-		{"失考-行传", formatBirthDeathCN("1950", "", "", "", "", "", "", "", "", "失考", "", ""), "生一九五〇。卒失考"},
-		{"失考-简式", formatBirthDeathShort("", "一九五〇", "", "失考"), "生一九五〇年。卒失考"},
-		{"已故-行传", formatBirthDeathCN("1950", "", "", "", "", "", "", "", "", "已故", "", ""), "生一九五〇。卒失考"},
-		{"标记-已在公历列", formatBirthDeathCN("1950", "", "", "", "", "", "不详", "", "", "", "", ""), "生一九五〇。卒失考"},
-		{"标记-DeathStr留空", deathOnlyCN("", "", "", "失考", ""), ""},
-		{"正常卒年不变", formatBirthDeathCN("1950", "", "", "", "", "", "1985", "", "", "", "", ""), "生一九五〇。卒一九八五"},
-		{"正常简式不变", formatBirthDeathShort("", "一九五〇", "1985", ""), "生一九五〇年。卒一九八五"},
+		{"失考-行传", formatBirthDeathCN("1950", "", "", "", "", "", "", "", "", "失考", "", "", "auto"), "生一九五〇。卒失考"},
+		{"失考-简式", formatBirthDeathShort("", "一九五〇", "", "失考", "", "", "auto"), "生一九五〇年。卒失考"},
+		{"已故-行传", formatBirthDeathCN("1950", "", "", "", "", "", "", "", "", "已故", "", "", "auto"), "生一九五〇。卒失考"},
+		{"标记-已在公历列", formatBirthDeathCN("1950", "", "", "", "", "", "不详", "", "", "", "", "", "auto"), "生一九五〇。卒失考"},
+		{"标记-DeathStr留空", deathOnlyCN("", "", "", "失考", "", "", "auto"), ""},
+		{"正常卒年不变", formatBirthDeathCN("1950", "", "", "", "", "", "1985", "", "", "", "", "", "auto"), "生一九五〇。卒一九八五"},
+		{"正常简式不变", formatBirthDeathShort("", "一九五〇", "1985", "", "", "", "auto"), "生一九五〇年。卒一九八五"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {
@@ -143,5 +143,48 @@ func TestImportDeathMarkAliases(t *testing.T) {
 		if isImportDeathMark(s) {
 			t.Errorf("isImportDeathMark(%q) = true, want false", s)
 		}
+	}
+}
+
+// 日期显示口径三态：auto=按各自记录历法（solar 显示公元）；lunar=统一农历；solar=统一公历。
+func TestDateDisplayModeBookText(t *testing.T) {
+	const (
+		gBirth = "1981-11-14"
+		lBirth = "一九八一年十月十八"
+		zBirth = "辛酉"
+		eBirth = "共和七十"
+		hour   = "午"
+	)
+	// 默认关：该人记录为公历 → 谱书写公元日期
+	if got := formatBirthDeathCN(gBirth, lBirth, zBirth, eBirth, hour, "solar", "", "", "", "", "", "", "auto"); got != "生公元1981年11月14日午时" {
+		t.Errorf("solar/关：got %q", got)
+	}
+	// 打开农历显示：忽略个人记录历法，统一写农历
+	if got := formatBirthDeathCN(gBirth, lBirth, zBirth, eBirth, hour, "solar", "", "", "", "", "", "", "lunar"); got != "生共和七十年辛酉十月十八日午时" {
+		t.Errorf("solar/开：got %q", got)
+	}
+	// 图上简式同上：关按公历、开按农历
+	if got := formatBirthDeathShort(gBirth, eBirth, "", "", "solar", "", "auto"); got != "生公元1981年" {
+		t.Errorf("简式/solar/关：got %q", got)
+	}
+	if got := formatBirthDeathShort(gBirth, eBirth, "", "", "solar", "", "lunar"); got != "生共和七十年" {
+		t.Errorf("简式/solar/开：got %q", got)
+	}
+	// 记录为空（旧数据默认）时，auto=沿用旧谱农历口径
+	if got := formatBirthDeathCN(gBirth, lBirth, zBirth, eBirth, hour, "", "", "", "", "", "", "", "auto"); got != "生共和七十年辛酉十月十八日午时" {
+		t.Errorf("空历法/auto：got %q", got)
+	}
+	if got := birthOnlyCN(gBirth, lBirth, zBirth, eBirth, hour, "solar", "auto"); got != "生公元1981年11月14日午时" {
+		t.Errorf("birthOnlyCN/solar/auto：got %q", got)
+	}
+	if got := birthOnlyCN(gBirth, lBirth, zBirth, eBirth, hour, "solar", "lunar"); got != "生共和七十年辛酉十月十八日午时" {
+		t.Errorf("birthOnlyCN/solar/lunar：got %q", got)
+	}
+	// 强制公历：即使该人记录为农历（或空），也按公历/公元显示
+	if got := formatBirthDeathCN(gBirth, lBirth, zBirth, eBirth, hour, "lunar", "", "", "", "", "", "", "solar"); got != "生公元1981年11月14日午时" {
+		t.Errorf("lunar 记录/solar 口径：got %q", got)
+	}
+	if got := formatBirthDeathShort(gBirth, eBirth, "", "", "lunar", "", "solar"); got != "生公元1981年" {
+		t.Errorf("简式/lunar 记录/solar 口径：got %q", got)
 	}
 }

@@ -12,6 +12,9 @@
                 <el-avatar v-if="spouse.portrait" :src="thumbUrl(spouse.portrait, 120)" :size="48" shape="square" class="avatar" />
                 <span class="serif">{{ spouse.name || (spouse.surname || '') + (spouse.given_name || '') }}</span>
                 <el-tag size="small" :type="spouse.type === '正配' ? 'danger' : spouse.type === '继配' ? 'warning' : 'info'">{{ spouse.type }}</el-tag>
+                <el-tag v-if="spouse.sort_order" size="small" type="info" effect="plain">第{{ spouseOrderNo(spouse) }}任</el-tag>
+                <el-tag v-if="spouseStatusAuto(spouse)" size="small" type="info" effect="plain">丧偶（自动）</el-tag>
+                <el-tag v-else-if="spouseStatusLabel(spouse) !== '在婚'" size="small" type="warning" effect="plain">{{ spouseStatusLabel(spouse) }}</el-tag>
               </div>
               <el-button v-if="canEdit()" type="primary" size="small" @click="openEdit">编辑</el-button>
               <el-button size="small" text @click="openVersions">修改历史</el-button>
@@ -21,6 +24,8 @@
           <div class="info-grid">
             <div class="info-item"><span class="label">所属</span><span class="clickable" @click="goMember">{{ memberName }}</span></div>
             <div class="info-item"><span class="label">类型</span><span>{{ spouse.type }}</span></div>
+            <div class="info-item"><span class="label">婚次</span><span>{{ spouse.sort_order ? '第' + spouse.sort_order + '任' : '—' }}</span></div>
+            <div class="info-item"><span class="label">婚姻状态</span><span>{{ spouseStatusLabel(spouse) }}</span></div>
             <div class="info-item"><span class="label">家世</span><span>{{ spouse.family || '—' }}</span></div>
             <div class="info-item"><span class="label">字</span><span>{{ spouse.zi || '—' }}</span></div>
             <div class="info-item"><span class="label">号</span><span>{{ spouse.hao || '—' }}</span></div>
@@ -127,21 +132,68 @@
           <el-col :span="12"><el-form-item label="名"><div class="hz-inline"><el-input v-model="editForm.given_name" placeholder="配偶名" /><el-button size="small" text type="primary" @click="openHanzi('given_name')">生僻字</el-button></div></el-form-item></el-col>
         </el-row>
         <el-form-item label="类型"><el-select v-model="editForm.type"><el-option label="正配" value="正配" /><el-option label="继配" value="继配" /><el-option label="侧室" value="侧室" /></el-select></el-form-item>
+        <el-form-item label="婚姻状态">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <el-select v-model="editForm.marital_status" style="width:170px"
+                       :placeholder="editForm.death_date ? '丧偶（自动）' : '在婚（默认）'">
+              <el-option v-for="o in MARITAL_OPTIONS" :key="'ms-' + o.value" :label="o.label" :value="o.value" />
+              <el-option v-if="editForm.marital_status !== ''" label="未填（按卒年自动）" value="" />
+            </el-select>
+            <span style="color:#909399;font-size:12px">留空 = 在婚；卒年有值时自动推断丧偶，手动设了以手动为准</span>
+          </div>
+        </el-form-item>
         <el-form-item label="家世"><el-input v-model="editForm.family" /></el-form-item>
-        <el-form-item label="出生">
+        <el-form-item>
+          <template #label>
+            <span class="form-label-tip">出生
+              <el-tooltip placement="top" effect="light" :trigger="['hover','click']" :show-after="150">
+                <template #content>
+                  <div style="max-width:340px;line-height:1.75">
+                    <div><b>出生</b></div>
+                    <div>· 只知年份：填 <b>1951</b></div>
+                    <div>· 知道月日：填 <b>1951-03-15</b></div>
+                    <div>· 农历生日：左侧选「农历」再填，保存时自动换算公历</div>
+                    <div>· 完全不知：<b>留空</b>（显示「生年未詳」）</div>
+                    <div style="margin-top:4px;color:#909399">日期只填数字，不要写「约」「？」；年份用四位。</div>
+                  </div>
+                </template>
+                <span class="form-q" tabindex="0" role="button" aria-label="出生填写说明">?</span>
+              </el-tooltip>
+            </span>
+          </template>
+
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-select v-model="editForm.birth_calendar" style="width:88px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
-            <el-input v-model="editForm.birth_date" placeholder="如 1951 或 1951-03-15" style="width:150px" @blur="spouseConvertDate" />
+            <el-input v-model="editForm.birth_date" placeholder="如 1951" title="出生：只填年份 1951，或填 1951-03-15；农历用左侧下拉；完全不知留空" style="width:150px" @blur="spouseConvertDate" />
             <el-select v-model="editForm.birth_hour" clearable placeholder="时辰（不详）" style="width:120px">
               <el-option v-for="h in HOURS" :key="'pbh'+h" :label="h + '时'" :value="h" />
             </el-select>
             <span style="color:#909399;font-size:12px">只知年份可只填 1951；农历请先选左侧「农历」</span>
           </div>
         </el-form-item>
-        <el-form-item label="卒年">
+        <el-form-item>
+          <template #label>
+            <span class="form-label-tip">卒年
+              <el-tooltip placement="top" effect="light" :trigger="['hover','click']" :show-after="150">
+                <template #content>
+                  <div style="max-width:360px;line-height:1.75">
+                    <div><b>卒年</b></div>
+                    <div>· 只知年份：填 <b>1985</b></div>
+                    <div>· 知道月日：填 <b>1985-07-02</b></div>
+                    <div>· 尚在人世：<b>留空</b>（列表显示「在世」）</div>
+                    <div>· 已故但卒年不详/失考：填 <b>失考</b>（也可填「已故」「已逝」「殁」等）</div>
+                    <div style="margin-top:4px">填「失考」后：列表显示「失考」，资料页显示「卒年失考」，谱书显示「卒失考」。</div>
+                    <div style="margin-top:4px;color:#909399">日期只填数字，不要写「约」「？」；年份用四位；农历请先在左侧选「农历」。</div>
+                  </div>
+                </template>
+                <span class="form-q" tabindex="0" role="button" aria-label="卒年填写说明">?</span>
+              </el-tooltip>
+            </span>
+          </template>
+
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-select v-model="editForm.death_calendar" style="width:88px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
-            <el-input v-model="editForm.death_date" placeholder="留空=在世；卒年不详可填「失考」" style="width:150px" @blur="spouseDeathConvertDate" />
+            <el-input v-model="editForm.death_date" placeholder="如 1985" title="卒年：填 1985 或 1985-07-02；在世留空；已故但卒年不详可填「失考」" style="width:150px" @blur="spouseDeathConvertDate" />
             <el-select v-model="editForm.death_hour" clearable placeholder="时辰（不详）" style="width:120px">
               <el-option v-for="h in HOURS" :key="'pdh'+h" :label="h + '时'" :value="h" />
             </el-select>
@@ -297,6 +349,7 @@ import api from '../api'
 import { canEdit, canUseAI, canRollback, canViewDNA } from '../utils/auth'
 import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import { genderText } from '../utils/gender'
+import { MARITAL_OPTIONS, spouseStatusLabel, spouseStatusAuto, spouseOrderNo } from '../utils/spouseStatus'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
 
@@ -508,6 +561,8 @@ function openEdit() {
   copy.death_calendar = copy.death_calendar || 'solar'
   copy.birth_hour = copy.birth_hour || ''
   copy.death_hour = copy.death_hour || ''
+  copy.marital_status = copy.marital_status || ''
+  copy.sort_order = copy.sort_order || 0
   // 去世标记（已故/失考/不详…）回显到卒年框，保存时再转回 death_era，避免“留空=在世”误判
   if (isDeathMark(copy.death_era) && !copy.death_gregorian) copy.death_gregorian = String(copy.death_era).trim()
   const lunarB = copy.birth_calendar === 'lunar' ? lunarTextToInput(copy.birth_lunar) : ''

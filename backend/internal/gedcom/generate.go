@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	appdb "familytree/internal/db"
 )
 
 // Row 一条成员导出数据
@@ -14,6 +16,7 @@ type Row struct {
 	surname, givenName, name, zi, hao, clanType string
 	branch, rank                                string
 	birthG, birthL, deathG, deathL              string
+	birthCal, deathCal                          string
 	nativePlace, title, occupation, education   string
 	bio, burial                                 string
 }
@@ -48,6 +51,7 @@ func Generate(db *sql.DB) (string, error) {
 func GenerateWithAccounts(db *sql.DB, withAccounts bool) (string, error) {
 	rows, err := db.Query(`SELECT id, generation, surname, given_name, name, zi, hao, gender, father_id, mother_id, mother_spouse_id,
 		clan_type, branch, rank, birth_gregorian, birth_lunar, death_gregorian, death_lunar,
+		COALESCE(birth_calendar,''), COALESCE(death_calendar,''),
 		native_place, title, occupation, education, biography, burial_place
 		FROM members ORDER BY generation, id`)
 	if err != nil {
@@ -59,18 +63,24 @@ func GenerateWithAccounts(db *sql.DB, withAccounts bool) (string, error) {
 	var famSurname, famName string
 	db.QueryRow(`SELECT value FROM settings WHERE key = 'family_surname'`).Scan(&famSurname)
 	db.QueryRow(`SELECT value FROM settings WHERE key = 'family_name'`).Scan(&famName)
+	// 日期显示口径三态（只影响导出时 DATE 的显示口径，不改库）：
+	// auto 按各人记录历法 / solar 一律公历 / lunar 一律农历
+	displayMode := appdb.DateDisplayMode(db)
 	if famName == "" {
 		famName = famSurname
 	}
 
 	// 读取所有配偶，建 member_id → []Spouse 映射
-	spRows, _ := db.Query(`SELECT id, member_id, name, type, COALESCE(birth_gregorian,''), COALESCE(death_gregorian,''), COALESCE(occupation,''), COALESCE(education,'') FROM spouses ORDER BY member_id, id`)
+	spRows, _ := db.Query(`SELECT id, member_id, name, type, COALESCE(birth_gregorian,''), COALESCE(death_gregorian,''), COALESCE(occupation,''), COALESCE(education,''), COALESCE(birth_lunar,''), COALESCE(death_lunar,''), COALESCE(birth_calendar,''), COALESCE(death_calendar,'') FROM spouses ORDER BY member_id, id`)
 	defer spRows.Close()
 	spMap := map[int64][]Spouse{}
 	spouseNameByID := map[int64]string{}
 	for spRows.Next() {
 		var s Spouse
-		spRows.Scan(&s.ID, &s.MemberID, &s.Name, &s.Type, &s.Birth, &s.Death, &s.Occupation, &s.Education)
+		var birthL, deathL, birthCal, deathCal string
+		spRows.Scan(&s.ID, &s.MemberID, &s.Name, &s.Type, &s.Birth, &s.Death, &s.Occupation, &s.Education, &birthL, &deathL, &birthCal, &deathCal)
+		s.Birth = dateForDisplay(s.Birth, birthL, birthCal, displayMode)
+		s.Death = dateForDisplay(s.Death, deathL, deathCal, displayMode)
 		spMap[s.MemberID] = append(spMap[s.MemberID], s)
 		spouseNameByID[s.ID] = s.Name
 	}
@@ -95,6 +105,7 @@ func GenerateWithAccounts(db *sql.DB, withAccounts bool) (string, error) {
 		var m Row
 		rows.Scan(&m.id, &m.gen, &m.surname, &m.givenName, &m.name, &m.zi, &m.hao, &m.gender, &m.fatherID, &m.motherID, &m.motherSpouseID,
 			&m.clanType, &m.branch, &m.rank, &m.birthG, &m.birthL, &m.deathG, &m.deathL,
+			&m.birthCal, &m.deathCal,
 			&m.nativePlace, &m.title, &m.occupation, &m.education, &m.bio, &m.burial)
 		members = append(members, m)
 	}
@@ -158,15 +169,11 @@ func GenerateWithAccounts(db *sql.DB, withAccounts bool) (string, error) {
 		}
 		buf.WriteString(fmt.Sprintf("1 SEX %s\n", sex))
 
-		if m.birthG != "" {
-			buf.WriteString(fmt.Sprintf("1 BIRT\n2 DATE %s\n", m.birthG))
-		} else if m.birthL != "" {
-			buf.WriteString(fmt.Sprintf("1 BIRT\n2 DATE %s\n", m.birthL))
+		if d := dateForDisplay(m.birthG, m.birthL, m.birthCal, displayMode); d != "" {
+			buf.WriteString(fmt.Sprintf("1 BIRT\n2 DATE %s\n", d))
 		}
-		if m.deathG != "" {
-			buf.WriteString(fmt.Sprintf("1 DEAT\n2 DATE %s\n", m.deathG))
-		} else if m.deathL != "" {
-			buf.WriteString(fmt.Sprintf("1 DEAT\n2 DATE %s\n", m.deathL))
+		if d := dateForDisplay(m.deathG, m.deathL, m.deathCal, displayMode); d != "" {
+			buf.WriteString(fmt.Sprintf("1 DEAT\n2 DATE %s\n", d))
 		}
 
 		if m.zi != "" {
@@ -291,4 +298,29 @@ func hasChildren(id int64, members []Row) bool {
 		}
 	}
 	return false
+}
+
+// dateForDisplay 按显示口径与个人记录历法选择 GEDCOM 的 DATE 文本：
+// solar → 优先公历；lunar → 优先农历；auto → 按该人这侧记录历法（solar 优先公历，空/其它按农历）。
+// 某一侧没有数据时回退另一侧。
+func dateForDisplay(gregorian, lunar, calendar, mode string) string {
+	preferSolar := false
+	switch appdb.NormalizeDateDisplayMode(mode) {
+	case appdb.DateDisplaySolar:
+		preferSolar = true
+	case appdb.DateDisplayLunar:
+		preferSolar = false
+	default: // auto
+		preferSolar = strings.TrimSpace(calendar) == "solar"
+	}
+	if preferSolar {
+		if gregorian != "" {
+			return gregorian
+		}
+		return lunar
+	}
+	if lunar != "" {
+		return lunar
+	}
+	return gregorian
 }

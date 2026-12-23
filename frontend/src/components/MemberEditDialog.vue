@@ -25,20 +25,57 @@
           <el-col :span="8"><el-form-item label="宗法"><el-select v-model="editForm.clan_type" @change="onClanTypeChange"><el-option v-for="t in clanTypes" :key="t" :label="t" :value="t" /></el-select></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="类型"><el-select v-model="editForm.record_type" @change="onRecordTypeChange"><el-option label="内纪" value="内纪" /><el-option label="外纪" value="外纪" /></el-select></el-form-item></el-col>
         </el-row>
-        <el-form-item label="出生">
+        <el-form-item>
+          <template #label>
+            <span class="form-label-tip">出生
+              <el-tooltip placement="top" effect="light" :trigger="['hover','click']" :show-after="150">
+                <template #content>
+                  <div style="max-width:340px;line-height:1.75">
+                    <div><b>出生</b></div>
+                    <div>· 只知年份：填 <b>1951</b></div>
+                    <div>· 知道月日：填 <b>1951-03-15</b></div>
+                    <div>· 农历生日：左侧选「农历」再填，保存时自动换算公历</div>
+                    <div>· 完全不知：<b>留空</b>（显示「生年未詳」）</div>
+                    <div style="margin-top:4px;color:#909399">日期只填数字，不要写「约」「？」；年份用四位。</div>
+                  </div>
+                </template>
+                <span class="form-q" tabindex="0" role="button" aria-label="出生填写说明">?</span>
+              </el-tooltip>
+            </span>
+          </template>
+
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-select v-model="editForm.birth_calendar" style="width:92px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
-            <el-input v-model="editForm.birth_date" placeholder="1900-08-01" style="width:190px" @blur="convertDate" />
+            <el-input v-model="editForm.birth_date" placeholder="如 1951" title="出生：只填年份 1951，或填 1951-03-15；农历用左侧下拉；完全不知留空" style="width:190px" @blur="convertDate" />
             <el-select v-model="editForm.birth_hour" clearable placeholder="时辰（不详）" style="width:130px">
               <el-option v-for="h in HOURS" :key="'bh'+h" :label="h + '时'" :value="h" />
             </el-select>
             <span style="color:#909399;font-size:12px">选农历按农历显示，选公历按公历显示</span>
           </div>
         </el-form-item>
-        <el-form-item label="卒年">
+        <el-form-item>
+          <template #label>
+            <span class="form-label-tip">卒年
+              <el-tooltip placement="top" effect="light" :trigger="['hover','click']" :show-after="150">
+                <template #content>
+                  <div style="max-width:360px;line-height:1.75">
+                    <div><b>卒年</b></div>
+                    <div>· 只知年份：填 <b>1985</b></div>
+                    <div>· 知道月日：填 <b>1985-07-02</b></div>
+                    <div>· 尚在人世：<b>留空</b>（列表显示「在世」）</div>
+                    <div>· 已故但卒年不详/失考：填 <b>失考</b>（也可填「已故」「已逝」「殁」等）</div>
+                    <div style="margin-top:4px">填「失考」后：列表显示「失考」，资料页显示「卒年失考」，谱书显示「卒失考」。</div>
+                    <div style="margin-top:4px;color:#909399">日期只填数字，不要写「约」「？」；年份用四位；农历请先在左侧选「农历」。</div>
+                  </div>
+                </template>
+                <span class="form-q" tabindex="0" role="button" aria-label="卒年填写说明">?</span>
+              </el-tooltip>
+            </span>
+          </template>
+
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-select v-model="editForm.death_calendar" style="width:92px"><el-option label="公历" value="solar" /><el-option label="农历" value="lunar" /></el-select>
-            <el-input v-model="editForm.death_date" placeholder="留空=在世" style="width:190px" @blur="deathConvertDate" />
+            <el-input v-model="editForm.death_date" placeholder="如 1985" title="卒年：填 1985 或 1985-07-02；在世留空；已故但卒年不详可填「失考」" style="width:190px" @blur="deathConvertDate" />
             <el-select v-model="editForm.death_hour" clearable placeholder="时辰（不详）" style="width:130px">
               <el-option v-for="h in HOURS" :key="'dh'+h" :label="h + '时'" :value="h" />
             </el-select>

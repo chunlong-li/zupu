@@ -1,0 +1,55 @@
+package db
+
+import (
+	"database/sql"
+	"testing"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+// 婚次回填：只处理 sort_order<=0 的行，按既有显示顺序（正配→继配→侧室→id）从 1 起追加；
+// 已有婚次的行不动；幂等（再跑一遍不变）。
+func TestMigrateSpouseOrder(t *testing.T) {
+	database, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.Exec(`CREATE TABLE spouses (
+		id INTEGER PRIMARY KEY, member_id INTEGER, type TEXT, sort_order INTEGER DEFAULT 0)`); err != nil {
+		t.Fatal(err)
+	}
+	ins := func(id, mid int, typ string, order int) {
+		if _, err := database.Exec(`INSERT INTO spouses (id, member_id, type, sort_order) VALUES (?,?,?,?)`, id, mid, typ, order); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 成员1：老数据（全 0），录入顺序 继配在前、正配在后 → 回填后应按 正配→继配 排 1、2
+	ins(1, 1, "继配", 0)
+	ins(2, 1, "正配", 0)
+	ins(3, 1, "侧室", 0)
+	// 成员2：已有婚次 1，再来一条没婚次的 → 追加为 2
+	ins(4, 2, "正配", 1)
+	ins(5, 2, "继配", 0)
+
+	migrateSpouseOrder(database)
+	check := map[int]int{1: 2, 2: 1, 3: 3, 4: 1, 5: 2}
+	for id, want := range check {
+		var got int
+		if err := database.QueryRow(`SELECT sort_order FROM spouses WHERE id=?`, id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("spouse %d sort_order = %d, want %d", id, got, want)
+		}
+	}
+	// 幂等
+	migrateSpouseOrder(database)
+	for id, want := range check {
+		var got int
+		database.QueryRow(`SELECT sort_order FROM spouses WHERE id=?`, id).Scan(&got)
+		if got != want {
+			t.Errorf("幂等后 spouse %d sort_order = %d, want %d", id, got, want)
+		}
+	}
+}

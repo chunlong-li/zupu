@@ -221,18 +221,22 @@ func (h *UpcomingHandler) GetUpcoming(c *gin.Context) {
 	spouses, err := h.DB.Query(`SELECT id, member_id,
 		COALESCE(NULLIF(name,''), surname || given_name) AS name,
 		COALESCE(birth_gregorian,''), COALESCE(birth_lunar,''),
-		COALESCE(death_gregorian,''), COALESCE(death_lunar,'')
+		COALESCE(death_gregorian,''), COALESCE(death_lunar,''), COALESCE(marital_status,'')
 		FROM spouses
 		WHERE (COALESCE(birth_gregorian,'') != '' OR COALESCE(birth_lunar,'') != ''
 		       OR COALESCE(death_gregorian,'') != '' OR COALESCE(death_lunar,'') != '')`+spWhere, bargs...)
 	if err == nil {
 		for spouses.Next() {
 			var id, memberID int64
-			var name, bg, bl, dg, dl string
-			if spouses.Scan(&id, &memberID, &name, &bg, &bl, &dg, &dl) != nil {
+			var name, bg, bl, dg, dl, mstatus string
+			if spouses.Scan(&id, &memberID, &name, &bg, &bl, &dg, &dl, &mstatus) != nil {
 				continue
 			}
 			if dg == "" && dl == "" {
+				// 配偶生日（在世）：已离婚/改嫁的不再当作本房配偶出现在生日提醒里
+				if mstatus == SpouseMaritalDivorced || mstatus == SpouseMaritalRemarried {
+					continue
+				}
 				if t, years, lunar, ok := birthdayOf(bg, bl, today); ok {
 					add(t, "birthday", name, ageText(years), lunar, 0, id, years, false)
 				}

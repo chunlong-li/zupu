@@ -327,10 +327,12 @@ import { ElMessage } from 'element-plus'
 import api from '../api'
 import { readDiejiPreviewScale, saveDiejiPreviewScale, hasUserZoomPref, DIEJI_SCALE_KEY } from '../utils/viewZoomPrefs'
 import { uploadFontWithRecovery } from '../utils/fontUpload'
-import { formatLifeDates } from '../utils/dateFormat'
+import { formatLifeDates, displayBirthRaw, displayDeathRaw } from '../utils/dateFormat'
+import { dateDisplayMode } from '../utils/dateDisplay'
 import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { fosterRows, fosterNames, isJiantiao } from '../utils/adoptInfo'
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
+import { spouseMaritalMark } from '../utils/spouseStatus'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
 import { branchCtx } from '../utils/branchContext'
@@ -916,8 +918,13 @@ const bioPages = computed(() => {
 function bioMeta(b) {
   const parts = []
   if (b.gender) parts.push(b.gender)
-  const bt = [b.birth_era, b.birth_lunar, b.birth_gregorian].filter(Boolean).join(' ')
-  const dt = [b.death_era, b.death_lunar, b.death_gregorian].filter(Boolean).join(' ')
+  // auto：传记没有个人历法字段，沿用原有「年号+农历+公历」合并显示；solar/lunar 按统一口径取单值
+  const bt = dateDisplayMode.value === 'auto'
+    ? [b.birth_era, b.birth_lunar, b.birth_gregorian].filter(Boolean).join(' ')
+    : displayBirthRaw(b)
+  const dt = dateDisplayMode.value === 'auto'
+    ? [b.death_era, b.death_lunar, b.death_gregorian].filter(Boolean).join(' ')
+    : displayDeathRaw(b)
   if (bt) parts.push('生 ' + bt)
   if (dt) parts.push('卒 ' + dt)
   if (!dt && bt) parts.push('在世')
@@ -1225,7 +1232,7 @@ const people = computed(() => {
         : ''
       // 子女（子先女后，按排行），挂到第一个配偶
       const children = [...node.sons, ...node.daughters].map(c => fullName(c))
-      const spouses = (node.spouses || []).map(s => ({ name: fullName(s), children: [] }))
+      const spouses = (node.spouses || []).map(s => ({ name: fullName(s), mark: spouseMaritalMark(s), children: [] }))
       if (children.length) {
         if (spouses.length) spouses[0].children = children
         else spouses.push({ name: '', children })
@@ -1354,7 +1361,7 @@ function detailText(p) {
   if (p.sisters) parts.push(p.sisters + '。')
   if (p.spouses) {
     for (const s of p.spouses) {
-      let t = `配偶${s.name}`
+      let t = `配偶${s.name}${s.mark ? '（' + s.mark + '）' : ''}`
       if (s.children && s.children.length) t += ' 子女' + s.children.join('、')
       parts.push(t)
     }

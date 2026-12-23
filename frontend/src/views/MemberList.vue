@@ -139,7 +139,8 @@ import { aiValidateSave, confirmSaveProblems, buildMemberText, localMemberProble
 import { canEdit, canViewDNA, canRollback } from '../utils/auth'
 import { saveBlob, filenameFromDisposition } from '../utils/download'
 import MemberImportWizard from '../components/MemberImportWizard.vue'
-import { normalizeDeathFields, isDeathMark } from '../utils/dateFormat'
+import { normalizeDeathFields, isDeathMark, formatBirth, formatDeath, preferSolarCalendar } from '../utils/dateFormat'
+import { dateDisplayMode } from '../utils/dateDisplay'
 import HanziPicker from '../components/HanziPicker.vue'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
 import { genderText } from '../utils/gender'
@@ -169,11 +170,33 @@ function rowClassName({ rowIndex }) { return rowIndex % 2 ? 'm-row m-row--stripe
 // 卒年显示：有具体日期显示日期；年号是去世标记（已故/已逝/失考/不详…）原样显示；
 // 两者都没有才是「在世」——否则填了「失考」的人会被当成活人显示。
 function deathLabel(r) {
+  const mode = dateDisplayMode.value
   // 去世标记优先：库里可能同时留着旧日期（历史数据），有标记就按标记算
-  const era = String(r.death_era || '').trim()
-  if (isDeathMark(era)) return era
-  if (r.death_gregorian) return r.death_gregorian
-  return '在世'
+  if (mode === 'auto') {
+    const era = String(r.death_era || '').trim()
+    if (isDeathMark(era)) return era
+    // auto 且该侧记录为公历：保持原来的公历日期列（与个人记录历法一致）
+    if (preferSolarCalendar(r.death_calendar)) return r.death_gregorian || '在世'
+    const t = formatDeath(r)
+    return t ? t.replace(/^卒於/, '') : '在世'
+  }
+  const t = formatDeath(r)
+  return t ? t.replace(/^卒於/, '') : '在世'
+}
+
+// 生年列：auto 按该人记录历法（公历记录保持原来的公历年；农历/空按农历）；
+// solar/lunar 分别全站统一公历/农历口径（与详情/谱书一致）。
+function birthLabel(r) {
+  if (dateDisplayMode.value === 'auto' && preferSolarCalendar(r.birth_calendar)) return r.birth_gregorian
+  const t = formatBirth(r)
+  return t === '生年未詳' ? '' : t.replace(/^生於/, '')
+}
+
+function dateColTitle(base) {
+  const mode = dateDisplayMode.value
+  if (mode === 'lunar') return base + '(农历)'
+  if (mode === 'solar') return base + '(公历)'
+  return base
 }
 
 function cellSpan(text, cls) { return h('span', { class: cls || 'c-ellipsis' }, text == null || text === '' ? '—' : String(text)) }
@@ -201,8 +224,8 @@ const memberColumns = computed(() => {
         if (rowData.mother_id) parts.push(h('span', { class: 'parent-link', onClick: () => goMember(rowData.mother_id) }, '母:' + getMemberName(rowData.mother_id)))
         return parts.length ? h('span', { class: 'c-parents' }, parts) : cellSpan('—')
       } },
-    { key: 'birth_gregorian', title: '生年', width: 116, cellRenderer: ({ rowData }) => cellSpan(rowData.birth_gregorian) },
-    { key: 'death_gregorian', title: '卒年', width: 116, cellRenderer: ({ rowData }) => cellSpan(deathLabel(rowData)) },
+    { key: 'birth_gregorian', title: dateColTitle('生年'), width: dateDisplayMode.value === 'auto' ? 116 : 150, cellRenderer: ({ rowData }) => cellSpan(birthLabel(rowData)) },
+    { key: 'death_gregorian', title: dateColTitle('卒年'), width: dateDisplayMode.value === 'auto' ? 116 : 150, cellRenderer: ({ rowData }) => cellSpan(deathLabel(rowData)) },
     { key: 'native_place', title: '籍贯', width: 130, cellRenderer: ({ rowData }) => cellSpan(rowData.native_place) },
     { key: 'current_place', title: '现居地', width: 130, cellRenderer: ({ rowData }) => cellSpan(rowData.current_place) },
   ]

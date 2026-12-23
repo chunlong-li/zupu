@@ -123,7 +123,7 @@ func (h *CalendarHandler) Birthdays(c *gin.Context) {
 	srows, err := h.DB.Query(`SELECT id, member_id,
 		COALESCE(NULLIF(name,''), surname || given_name) AS name,
 		COALESCE(birth_gregorian,''), COALESCE(birth_lunar,'')
-		FROM spouses WHERE birth_lunar != '' AND COALESCE(death_gregorian,'') = ''`+spW, bargs...)
+		FROM spouses WHERE birth_lunar != '' AND COALESCE(death_gregorian,'') = '' AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')`+spW, bargs...)
 	if err == nil {
 		for srows.Next() {
 			var m CalendarMember

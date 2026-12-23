@@ -71,6 +71,7 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'v
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark } from '../utils/adoptInfo'
+import { spouseMaritalMark } from '../utils/spouseStatus'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import { ArrowDown } from '@element-plus/icons-vue'
 
@@ -388,7 +389,7 @@ const layout = computed(() => {
       spouses: (n.spouses || []).map(sp => ({
         id: sp.id,
         chars: Array.from(sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'),
-        typeChars: Array.from(sp.type || '配')
+        typeChars: Array.from((sp.type || '配') + (spouseMaritalMark(sp) ? '（' + spouseMaritalMark(sp) + '）' : ''))
       })),
       markCols: (() => {
         // 每个短语一列；单列超过 6 字再折列（失考两句各占一列）

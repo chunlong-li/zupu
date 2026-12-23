@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	dbpkg "familytree/internal/db"
 	"familytree/internal/discovery"
 
 	"github.com/gin-gonic/gin"
@@ -165,6 +166,18 @@ func AllowForeignSurname(db *sql.DB) bool {
 	return v == "1" || v == "true"
 }
 
+// DateDisplayMode 日期显示口径（settings.date_display_mode，默认 auto）：
+//
+//	auto  = 按各人记录自己的历法（birth_calendar/death_calendar='solar' 显示公历，空/其它按农历）；
+//	solar = 全站成员/配偶一律按公历/公元显示；
+//	lunar = 全站成员/配偶一律按农历行文显示。
+//
+// 迁移兼容：新键缺失时回退旧键 date_display_lunar（1/true → lunar，0/无 → auto）。
+// 只影响显示与谱书行文，不修改数据库里的任何日期值。
+func DateDisplayMode(db *sql.DB) string {
+	return dbpkg.DateDisplayMode(db)
+}
+
 // FixedInitialPasswordMinLen 固定初始密码的最短长度（按字符计，至少 6 位）。
 const FixedInitialPasswordMinLen = 6
 
@@ -217,6 +230,7 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	var chuizhuShowDaughters string
 	var spouseShowName string
 	var motherDefault string
+	var dateDisplayMode string
 	var xiuci, titleWithXiuci string
 	var innerCoverTitle string
 	// 牌記（版權頁）四行自定義文案：堂號／修次／紀年／藏板。
@@ -241,6 +255,8 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'spouse_show_name'), '0')`).Scan(&spouseShowName)
 	// 子女未填生母时是否按「单配偶自动 / 多配偶归正配」推断分组：默认关（不猜母亲，保持旧外观）
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'mother_default'), '0')`).Scan(&motherDefault)
+	// 日期显示口径：三态（auto 按各自记录 / solar 全部公历 / lunar 全部农历），默认 auto
+	dateDisplayMode = DateDisplayMode(h.DB)
 	// 修次（創修/初修/二修/三修/四修/五修/重修/續修/自定义）：默认「重修」，保持改动前外观
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'xiuci'), '重修')`).Scan(&xiuci)
 	// 题名是否含修次（默认关）：勾上后谱名如「李氏創修族譜」
@@ -266,7 +282,10 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		"chuizhu_show_daughters": chuizhuShowDaughters != "0",
 		"spouse_show_name":       spouseShowName == "1" || spouseShowName == "true",
 		"mother_default":         motherDefault == "1" || motherDefault == "true",
-		"allow_foreign_surname":  AllowForeignSurname(h.DB),
+		"date_display_mode":      dateDisplayMode,
+		// 兼容旧前端/旧脚本：布尔值表示是否「全部按农历」
+		"date_display_lunar":    dateDisplayMode == dbpkg.DateDisplayLunar,
+		"allow_foreign_surname": AllowForeignSurname(h.DB),
 		// 固定初始密码开关 + 是否已设置（不回显明文，安全优先；改密/清空走 PUT）
 		"use_fixed_initial_password": UseFixedInitialPassword(h.DB),
 		"fixed_initial_password_set": utf8.RuneCountInString(fixedInitialPasswordStored(h.DB)) >= FixedInitialPasswordMinLen,
@@ -304,13 +323,15 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		ChuizhuShowDaughters *bool   `json:"chuizhu_show_daughters"`
 		SpouseShowName       *bool   `json:"spouse_show_name"`
 		MotherDefault        *bool   `json:"mother_default"`
+		DateDisplayMode      *string `json:"date_display_mode"`
+		DateDisplayLunar     *bool   `json:"date_display_lunar"` // 兼容旧客户端（true→lunar，false→auto）
 		AllowForeignSurname  *bool   `json:"allow_foreign_surname"`
 		// 固定初始密码：开关 + 固定密码（password 输入；空串=清除；至少 6 位）
 		UseFixedInitialPassword *bool   `json:"use_fixed_initial_password"`
 		FixedInitialPassword    *string `json:"fixed_initial_password"`
-		Xiuci                string  `json:"xiuci"`
-		TitleWithXiuci       *bool   `json:"title_with_xiuci"`
-		InnerCoverTitle      *string `json:"inner_cover_title"`
+		Xiuci                   string  `json:"xiuci"`
+		TitleWithXiuci          *bool   `json:"title_with_xiuci"`
+		InnerCoverTitle         *string `json:"inner_cover_title"`
 		// 牌記四行自定義文案（指針：未提交 = 保持原值，提交空串 = 清空並回落預設）
 		ColophonTanghao *string `json:"colophon_tanghao"`
 		ColophonXiuci   *string `json:"colophon_xiuci"`
@@ -397,6 +418,31 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('mother_default', ?)`, v)
 	}
+	// 日期显示口径三态（不传则保持原值）：只写显示口径设置，不动 members/spouses 的日期值。
+	// 旧键 date_display_lunar 同步写成 0/1（lunar=1，其余=0），兼容旧前端/回滚。
+	if body.DateDisplayMode != nil {
+		mode := dbpkg.NormalizeDateDisplayMode(*body.DateDisplayMode)
+		if mode == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "date_display_mode 只能是 auto / solar / lunar"})
+			return
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('date_display_mode', ?)`, mode)
+		legacy := "0"
+		if mode == dbpkg.DateDisplayLunar {
+			legacy = "1"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('date_display_lunar', ?)`, legacy)
+	} else if body.DateDisplayLunar != nil {
+		// 兼容旧客户端（布尔开关）：开 → lunar，关 → auto
+		mode := dbpkg.DateDisplayAuto
+		legacy := "0"
+		if *body.DateDisplayLunar {
+			mode = dbpkg.DateDisplayLunar
+			legacy = "1"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('date_display_mode', ?)`, mode)
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('date_display_lunar', ?)`, legacy)
+	}
 	// 外姓入谱开关（不传则保持原值）；0/1 存库，与其它开关一致
 	if body.AllowForeignSurname != nil {
 		v := "0"
@@ -444,6 +490,8 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 		"shizu_name": deref(body.ShizuName), "shizu_bio": deref(body.ShizuBio),
 		"shiqianzu_name": deref(body.ShiqianzuName), "shiqianzu_place": deref(body.ShiqianzuPlace),
 		"totem_image": deref(body.TotemImage), "totem_style": deref(body.TotemStyle),
+		"date_display_mode":          DateDisplayMode(h.DB),
+		"date_display_lunar":         DateDisplayMode(h.DB) == dbpkg.DateDisplayLunar,
 		"use_fixed_initial_password": UseFixedInitialPassword(h.DB),
 		"fixed_initial_password_set": utf8.RuneCountInString(fixedInitialPasswordStored(h.DB)) >= FixedInitialPasswordMinLen,
 	})

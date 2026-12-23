@@ -394,8 +394,7 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 	spouses := map[int64][]string{}
 	spouseTypes := map[int64][]string{}
 	spouseByID := map[int64]string{}
-	if srs, err := h.DB.Query(`SELECT id, member_id, COALESCE(name,''), COALESCE(type,'') FROM spouses ORDER BY
-		CASE type WHEN '正配' THEN 1 WHEN '继配' THEN 2 WHEN '侧室' THEN 3 ELSE 4 END, id`); err == nil {
+	if srs, err := h.DB.Query(`SELECT id, member_id, COALESCE(name,''), COALESCE(type,'') FROM spouses` + spouseOrderClause); err == nil {
 		for srs.Next() {
 			var sid, mid int64
 			var name, typ string
@@ -2579,6 +2578,9 @@ func (h *MemberIOHandler) updateMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 
 func (h *MemberIOHandler) insertSpousesTx(tx *sql.Tx, memberID int64, r *importRow) (int, error) {
 	n := 0
+	// 婚次：导入的配偶按 CSV 里的先后顺序接在已有婚次之后（第 N 任）
+	var maxOrder int
+	_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order),0) FROM spouses WHERE member_id=?`, memberID).Scan(&maxOrder)
 	for i, name := range r.SpouseNames {
 		var exists int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM spouses WHERE member_id=? AND name=?`, memberID, name).Scan(&exists); err != nil {
@@ -2602,8 +2604,9 @@ func (h *MemberIOHandler) insertSpousesTx(tx *sql.Tx, memberID int64, r *importR
 		if typ == "" {
 			typ = "正配"
 		}
-		if _, err := tx.Exec(`INSERT INTO spouses (member_id, surname, given_name, name, type) VALUES (?,?,?,?,?)`,
-			memberID, surname, given, name, typ); err != nil {
+		maxOrder++
+		if _, err := tx.Exec(`INSERT INTO spouses (member_id, surname, given_name, name, type, sort_order) VALUES (?,?,?,?,?,?)`,
+			memberID, surname, given, name, typ, maxOrder); err != nil {
 			return n, err
 		}
 		n++

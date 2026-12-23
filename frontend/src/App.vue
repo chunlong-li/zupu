@@ -152,6 +152,7 @@ import { displayRole } from './utils/auth'
 import UsageGuideContent from './components/UsageGuideContent.vue'
 import SponsorFab from './components/SponsorFab.vue'
 import { branchCtx, branchTree, loadBranches, setCurrent, setIncludeChildren, resetBranchContext } from './utils/branchContext'
+import { setDateDisplayMode } from './utils/dateDisplay'
 
 const router = useRouter()
 const route = useRoute()
@@ -390,6 +391,8 @@ async function loadSettings() {
     const { data } = await api.get('/settings/family-surname')
     familyName.value = data.family_name || data.family_surname || ''
     document.title = familyName.value || '族谱系统'
+    // 日期显示口径三态（只影响显示口径，不改数据库）：路由切换时同步一次
+    setDateDisplayMode(data.date_display_mode || (data.date_display_lunar ? 'lunar' : 'auto'))
   } catch (e) { /* ignore */ }
   try {
     const { data } = await api.get('/settings/version')

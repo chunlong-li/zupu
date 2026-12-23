@@ -425,8 +425,7 @@ func (h *AIHandler) personName(id int64) string {
 
 // spouseNamesOf 取某成员的配偶姓名列表（正配在前）
 func (h *AIHandler) spouseNamesOf(memberID int64) []string {
-	rows, err := h.DB.Query(`SELECT COALESCE(name,'') FROM spouses WHERE member_id = ?
-		ORDER BY CASE type WHEN '正配' THEN 1 WHEN '继配' THEN 2 WHEN '侧室' THEN 3 ELSE 4 END, id`, memberID)
+	rows, err := h.DB.Query(`SELECT COALESCE(name,'') FROM spouses WHERE member_id = ?`+spouseOrderClause, memberID)
 	if err != nil {
 		return nil
 	}

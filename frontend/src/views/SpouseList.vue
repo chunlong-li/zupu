@@ -15,6 +15,13 @@
           <el-tag size="small" :type="s.row.type === '正配' ? 'danger' : s.row.type === '继配' ? 'warning' : 'info'">{{ s.row.type }}</el-tag>
         </template>
       </el-table-column>
+      <el-table-column label="婚姻状态" width="110">
+        <template #default="s">
+          <el-tag v-if="spouseStatusLabel(s.row) !== '在婚'" size="small" type="warning" effect="plain">{{ spouseStatusLabel(s.row) }}</el-tag>
+          <el-tag v-else-if="s.row.marital_status" size="small" type="success" effect="plain">在婚</el-tag>
+          <span v-else style="color:#909399">在婚</span>
+        </template>
+      </el-table-column>
       <el-table-column label="所属成员" width="140">
         <template #default="s">
           <router-link :to="`/member/${s.row.member_id}`" class="member-link">{{ getMemberName(s.row.member_id) }}</router-link>
@@ -42,6 +49,7 @@
 import { ref, onMounted } from 'vue'
 import api from '../api'
 import { formatLifeDates } from '../utils/dateFormat'
+import { spouseStatusLabel } from '../utils/spouseStatus'
 
 const loading = ref(false)
 const spouses = ref([])

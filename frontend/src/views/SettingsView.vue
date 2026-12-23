@@ -101,6 +101,14 @@
           <el-switch v-model="form.mother_default" />
           <span class="form-hint">子女没填「生母」时，世系图/谱书是否自动归组：父亲只有一位配偶→自动归她；有多位配偶→默认归正配。默认关（不猜母亲，保持旧外观）；打开后老数据也能按原配/继配分开连线。只影响连线分组，不改数据。</span>
         </el-form-item>
+        <el-form-item label="日期显示">
+          <el-select v-model="form.date_display_mode" style="width: 220px">
+            <el-option label="按各自选择（默认）" value="auto" />
+            <el-option label="全部显示阳历（公历）" value="solar" />
+            <el-option label="全部显示农历" value="lunar" />
+          </el-select>
+          <span class="form-hint">「按各自选择」按每位成员记录里的历法显示（公历记录显示阳历，农历或未标历法按旧谱农历）；也可强制全站统一按阳历（公元）或农历显示。只影响成员列表、详情、谱书、世系图与 GEDCOM 导出的显示口径（Excel/CSV 导出的显式公历/年号列保持不变），<b>不会改动数据库里的任何日期值</b>；保存后刷新页面生效。</span>
+        </el-form-item>
       </el-form>
     </el-card>
 
@@ -366,6 +374,7 @@ const form = reactive({
   dieji_show_sisters: true,
   chuizhu_show_daughters: true,
   mother_default: false,         // 无母归正配（默认关，保持旧外观）
+  date_display_mode: 'auto',     // 日期显示口径：auto=按各自记录历法 / solar=全部阳历 / lunar=全部农历（只改显示不改库）
   xiuci: '重修',                 // 修次：創修/初修/二修/三修/四修/五修/重修/續修（或自定义）
   title_with_xiuci: false,       // 题名含修次（默认不勾）→「李氏創修族譜」
   allow_foreign_surname: false,  // 外姓入谱（外姓同宗）：默认关；开=成员可用非本族姓氏且可改
@@ -659,6 +668,7 @@ onMounted(async () => {
     form.title_with_xiuci = !!data.title_with_xiuci
     form.chuizhu_show_daughters = data.chuizhu_show_daughters !== false
     form.mother_default = !!data.mother_default
+    form.date_display_mode = data.date_display_mode || (data.date_display_lunar ? 'lunar' : 'auto')
     form.allow_foreign_surname = !!data.allow_foreign_surname
     form.use_fixed_initial_password = !!data.use_fixed_initial_password
     form.fixed_initial_password_set = !!data.fixed_initial_password_set
@@ -731,6 +741,7 @@ async function saveSettings() {
     dieji_show_sisters: form.dieji_show_sisters,
     chuizhu_show_daughters: form.chuizhu_show_daughters,
     mother_default: form.mother_default,
+    date_display_mode: form.date_display_mode,
     allow_foreign_surname: form.allow_foreign_surname,
     use_fixed_initial_password: form.use_fixed_initial_password,
     xiuci: form.xiuci,

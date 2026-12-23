@@ -101,8 +101,9 @@
                   {{ sp.name }}
                 </text>
                 <text :x="n.x - (si + 0.5) * NODE_W" :y="n.y + 44" text-anchor="middle"
-                  font-family="Songti SC, SimSun, serif" fill="#c4a080" font-size="11">
-                  {{ sp.type }}
+                  font-family="Songti SC, SimSun, serif" fill="#c4a080" :font-size="sp.typeSize"
+                  :textLength="sp.typeLen || undefined" :lengthAdjust="sp.typeLen ? 'spacingAndGlyphs' : undefined">
+                  {{ sp.typeText || sp.type }}
                 </text>
                 <!-- 有传记：金色卷轴标记（旋转90°，上半露于方框上沿；点击弹出传记） -->
                 <template v-if="sp.has_bio">
@@ -142,7 +143,7 @@
         <div class="row" v-if="current.zi || current.hao"><span class="label">字/号</span><span>{{ current.zi || '—' }} / {{ current.hao || '—' }}</span></div>
         <div class="row" v-if="current.spouses && current.spouses.length">
           <span class="label">配偶</span>
-          <span><span v-for="(s, i) in current.spouses" :key="s.id">{{ s.name || (s.surname + '氏') }}（{{ s.type }}）<span v-if="i < current.spouses.length - 1">、</span></span></span>
+          <span><span v-for="(s, i) in current.spouses" :key="s.id">{{ s.name || (s.surname + '氏') }}（{{ s.type }}{{ spouseMaritalMark(s) ? '·' + spouseStatusLabel(s) : '' }}）<span v-if="i < current.spouses.length - 1">、</span></span></span>
         </div>
         <div class="row" v-if="current.biography"><span class="label">生平</span><span class="bio-text">{{ current.biography }}</span></div>
       </div>
@@ -185,7 +186,8 @@ import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { memberKnown, lostContactText, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { adoptInMark } from '../utils/adoptInfo'
-import { groupChildrenByMother, motherGroupIndex, lineGroupRank, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive, sortSpousesByType } from '../utils/spouseGroups'
+import { groupChildrenByMother, motherGroupIndex, lineGroupRank, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive, sortSpousesByOrder } from '../utils/spouseGroups'
+import { spouseMaritalMark, spouseStatusLabel } from '../utils/spouseStatus'
 
 const router = useRouter()
 
@@ -337,8 +339,9 @@ function sortSiblings(arr, father) {
 
 // 配偶列表：正配/继配，按「正配 → 继配 → …」排序（主图往左依次排开，不限 2 位）
 function spouseList(m) {
+  // 按婚次（第 1 任、第 2 任…）排序，每任单独一条卡；主图仍只画 正配/继配（老口径不变）
   const list = (m.spouses || []).filter(s => s.type === '正配' || s.type === '繼配' || s.type === '继配')
-  return sortSpousesByType(list)
+  return sortSpousesByOrder(list)
 }
 
 const visibleMembers = computed(() => {
@@ -522,13 +525,20 @@ const tree = computed(() => {
       spouseNodes: (node._spList || []).map(s => {
         const spName = s.name || (s.surname ? s.surname + '氏' : s.type)
         const fit = fitCardText(spName, 14)
+        const mark = spouseMaritalMark(s)
+        const typeText = (s.type || '配') + (mark ? '（' + mark + '）' : '')
+        const typeFit = fitCardText(typeText, 11)
         return {
           id: s.id,
           name: spName,
           type: s.type,
+          typeText,
+          maritalLabel: spouseStatusLabel(s),
           has_bio: !!s.has_bio,
           nameSize: fit.fontSize,
-          nameLen: fit.textLength || null
+          nameLen: fit.textLength || null,
+          typeSize: typeFit.fontSize,
+          typeLen: typeFit.textLength || null
         }
       })
     })

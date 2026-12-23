@@ -5,6 +5,7 @@ import 'element-plus/dist/index.css'
 import App from './App.vue'
 import router from './router'
 import api from './api'
+import { loadDateDisplaySetting } from './utils/dateDisplay'
 import './style.css'
 
 const app = createApp(App)
@@ -27,4 +28,5 @@ async function bootLocalGuest() {
   } catch (e) { /* 非本机：忽略，路由守卫会引导到登录页 */ }
 }
 
-bootLocalGuest().finally(() => app.mount('#app'))
+// 「农历显示」开关是全局显示口径：首屏渲染前先读一次，避免列表/详情先按默认口径闪一下
+bootLocalGuest().then(loadDateDisplaySetting).finally(() => app.mount('#app'))

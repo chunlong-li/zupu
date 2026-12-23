@@ -149,9 +149,8 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 	// 查询配偶
 	spouseRows, _ := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, birth_hour,
-		death_gregorian, death_lunar, death_ganzhi, death_era, death_hour, death_calendar, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,'')
-		FROM spouses WHERE member_id = ? ORDER BY
-		CASE type WHEN '正配' THEN 1 WHEN '继配' THEN 2 WHEN '侧室' THEN 3 ELSE 4 END, id`, id)
+		death_gregorian, death_lunar, death_ganzhi, death_era, death_hour, death_calendar, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
+		FROM spouses WHERE member_id = ?`+spouseOrderClause, id)
 	defer spouseRows.Close()
 
 	spouses := []Spouse{}
@@ -160,7 +159,9 @@ func (h *MemberHandler) GetWithSpouses(c *gin.Context) {
 		spouseRows.Scan(&s.ID, &s.MemberID, &s.Surname, &s.GivenName, &s.Name, &s.Type, &s.Family,
 			&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra, &s.BirthHour,
 			&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra, &s.DeathHour, &s.DeathCalendar,
-			&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito)
+			&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
+			&s.MaritalStatus, &s.SortOrder)
+		s.fillMaritalDerived()
 		spouses = append(spouses, s)
 	}
 
@@ -191,23 +192,28 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		return " WHERE " + extra + " AND " + bcond
 	}
 
-	var total, alive, male, female, spouseCount, spouseAlive int
+	var total, alive, male, female, spouseCount, spouseAlive, spouseDead int
 	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+w, bargs...).Scan(&total)
 	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and("(COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = '')"), bargs...).Scan(&alive)
 	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and("gender = 1"), bargs...).Scan(&male)
 	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and("gender = 2"), bargs...).Scan(&female)
 
 	// 配偶：随其所属成员一并过滤
-	spW, spAliveW := "", ""
+	// 「配偶在世」排除已离婚 / 已改嫁（人家已不是这一房的在婚配偶）；
+	// 丧偶按卒年计（与改前一致），未填状态的老数据仍按有无卒年判断。
+	spW, spAliveW, spDeadW := "", "", ""
 	if bcond != "" {
 		sub := "member_id IN (SELECT id FROM members WHERE " + bcond + ")"
 		spW = " WHERE " + sub
-		spAliveW = " WHERE " + sub + " AND (COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = '')"
+		spAliveW = " WHERE " + sub + " AND (COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = '') AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')"
+		spDeadW = " WHERE " + sub + " AND (COALESCE(death_gregorian,'') <> '' OR COALESCE(death_era,'') <> '')"
 	} else {
-		spAliveW = " WHERE COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = ''"
+		spAliveW = " WHERE COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = '' AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')"
+		spDeadW = " WHERE COALESCE(death_gregorian,'') <> '' OR COALESCE(death_era,'') <> ''"
 	}
 	h.DB.QueryRow(`SELECT COUNT(*) FROM spouses`+spW, bargs...).Scan(&spouseCount)
 	h.DB.QueryRow(`SELECT COUNT(*) FROM spouses`+spAliveW, bargs...).Scan(&spouseAlive)
+	h.DB.QueryRow(`SELECT COUNT(*) FROM spouses`+spDeadW, bargs...).Scan(&spouseDead)
 
 	// 各世代人数
 	genRows, _ := h.DB.Query(`SELECT generation, COUNT(*) as cnt FROM members`+w+` GROUP BY generation ORDER BY generation`, bargs...)
@@ -255,7 +261,8 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		sq := `SELECT COALESCE(occupation,'') o FROM spouses`
 		conds := []string{}
 		if livingOnly {
-			conds = append(conds, "(death_gregorian = '' OR death_gregorian IS NULL)")
+			// 在世统计里的「配偶」：已离婚 / 已改嫁的不再算本房在世配偶（与 spouse_alive 同口径）
+			conds = append(conds, "(death_gregorian = '' OR death_gregorian IS NULL) AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')")
 		}
 		if bcond != "" {
 			conds = append(conds, "member_id IN (SELECT id FROM members"+w+")")
@@ -352,7 +359,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		rows.Close()
 	}
 	{
-		sq := `SELECT COALESCE(birth_gregorian,'') b FROM spouses WHERE (death_gregorian = '' OR death_gregorian IS NULL)`
+		sq := `SELECT COALESCE(birth_gregorian,'') b FROM spouses WHERE (death_gregorian = '' OR death_gregorian IS NULL) AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')`
 		if bcond != "" {
 			sq += " AND member_id IN (SELECT id FROM members" + w + ")"
 		}
@@ -392,12 +399,12 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"total":                  total + spouseCount,
 		"alive":                  alive + spouseAlive,
-		"deceased":               (total - alive) + (spouseCount - spouseAlive),
+		"deceased":               (total - alive) + spouseDead,
 		"male":                   male,
 		"female":                 female,
 		"spouses":                spouseCount,
 		"spouse_alive":           spouseAlive,
-		"spouse_deceased":        spouseCount - spouseAlive,
+		"spouse_deceased":        spouseDead,
 		"generations":            genStats,
 		"avg_lifespan":           avgLifespan,
 		"unique_surnames":        uniqueSurnames,
@@ -421,9 +428,8 @@ func (h *MemberHandler) GetSpousesAsMothers(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	rows, err := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
-		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,'')
-		FROM spouses WHERE member_id = ? ORDER BY
-		CASE type WHEN '正配' THEN 1 WHEN '继配' THEN 2 WHEN '侧室' THEN 3 ELSE 4 END, id`, id)
+		death_gregorian, death_lunar, death_ganzhi, death_era, COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
+		FROM spouses WHERE member_id = ?`+spouseOrderClause, id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -436,7 +442,9 @@ func (h *MemberHandler) GetSpousesAsMothers(c *gin.Context) {
 		rows.Scan(&s.ID, &s.MemberID, &s.Surname, &s.GivenName, &s.Name, &s.Type, &s.Family,
 			&s.BirthCalendar, &s.BirthGregorian, &s.BirthLunar, &s.BirthGanzhi, &s.BirthEra,
 			&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
-			&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito)
+			&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
+			&s.MaritalStatus, &s.SortOrder)
+		s.fillMaritalDerived()
 		list = append(list, s)
 	}
 	decryptSpousesInPlace(list, h.EncKey)

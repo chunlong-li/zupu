@@ -59,6 +59,7 @@ import { ref, computed, onMounted } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark } from '../utils/adoptInfo'
+import { spouseMaritalMark } from '../utils/spouseStatus'
 import BookPageChrome from './BookPageChrome.vue'
 
 defineProps({ tanghao: { type: String, default: '族譜' } })
@@ -248,7 +249,7 @@ const pages = computed(() => {
           chars: Array.from(nm(m)), rankChars: rankChars(m), markCols: markCols(m, kidsOf(id).length > 0),
           spouses: (m.spouses || []).map(sp => ({
             chars: Array.from(sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'),
-            typeChars: Array.from(sp.type || '配')
+            typeChars: Array.from((sp.type || '配') + (spouseMaritalMark(sp) ? '（' + spouseMaritalMark(sp) + '）' : ''))
           }))
         }
       })

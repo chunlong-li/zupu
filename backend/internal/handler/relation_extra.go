@@ -97,7 +97,7 @@ func buildKinIndex(db *sql.DB) *kinIndex {
 	}
 
 	// 配偶：spouses 表无性别列，按配偶（member）的相反性别推断；世代/内外纪随配偶
-	srows, err := db.Query(`SELECT id, member_id, surname, given_name, name, type, birth_gregorian FROM spouses`)
+	srows, err := db.Query(`SELECT id, member_id, surname, given_name, name, type, birth_gregorian FROM spouses ORDER BY member_id, ` + spouseOrderColumns)
 	if err == nil {
 		for srows.Next() {
 			s := &kinNode{}

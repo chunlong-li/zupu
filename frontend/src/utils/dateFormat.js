@@ -9,6 +9,29 @@
  * 5. 统一用繁体汉字
  */
 
+import { dateDisplayMode } from './dateDisplay'
+
+// 该侧日期是否按公历行文：
+//   solar → 一律公历；lunar → 一律农历；auto → 按该人记录自己的历法（空当农历）。
+export function preferSolarCalendar(cal) {
+  const mode = dateDisplayMode.value
+  if (mode === 'solar') return true
+  if (mode === 'lunar') return false
+  return cal === 'solar'
+}
+
+function preferSolar(cal) {
+  return preferSolarCalendar(cal)
+}
+
+// 按显示口径取某侧「原样日期文本」（不拼「生於/卒於」）：
+// solar 口径 → 公历优先；lunar 口径 → 农历优先；auto → 按该人这侧记录历法（空当农历）。
+function rawDateByMode(o, gKey, lKey, eKey, calKey) {
+  const preferG = preferSolarCalendar(o[calKey])
+  if (preferG) return o[gKey] || o[lKey] || o[eKey] || ''
+  return o[lKey] || o[eKey] || o[gKey] || ''
+}
+
 function isEmpty(val) {
   return !val || !val.trim() || val.trim() === '不详' || val.trim() === '不詳'
 }
@@ -77,7 +100,7 @@ function solarText(g) {
 function formatBirthDate(p) {
   const hour = hourSuffix(p.birth_hour)
   // 显示口径＝公历：有公历日期就写公元…（农历字段仍在库里，只是不显示）
-  if (p.birth_calendar === 'solar') {
+  if (preferSolar(p.birth_calendar)) {
     const s = solarText(p.birth_gregorian)
     if (s) return `生於${s}${hour}`
   }
@@ -110,7 +133,7 @@ function formatDeathDate(p) {
   if (isDeathMark(p.death_era)) return deathMarkLabel(p.death_era)
   if (isDeathMark(p.death_gregorian)) return deathMarkLabel(p.death_gregorian)
   const hour = hourSuffix(p.death_hour)
-  if (p.death_calendar === 'solar') {
+  if (preferSolar(p.death_calendar)) {
     const s = solarText(p.death_gregorian)
     if (s) return `卒於${s}${hour}`
   }
@@ -232,4 +255,18 @@ export function formatBirth(p) {
  */
 export function formatDeath(p) {
   return formatDeathDate(p) || ''
+}
+
+/**
+ * 传记/资料行里的「生」「卒」原样日期文本（不拼「生於/卒於」）。
+ * 按当前显示口径（auto 看该人这侧 calendar / solar 公历优先 / lunar 农历优先）取值。
+ */
+export function displayBirthRaw(p) {
+  const o = p || {}
+  return rawDateByMode(o, 'birth_gregorian', 'birth_lunar', 'birth_era', 'birth_calendar')
+}
+
+export function displayDeathRaw(p) {
+  const o = p || {}
+  return rawDateByMode(o, 'death_gregorian', 'death_lunar', 'death_era', 'death_calendar')
 }

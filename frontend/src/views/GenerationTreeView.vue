@@ -113,6 +113,9 @@
               <text :x="s.cx" :y="n.y" text-anchor="middle" dominant-baseline="middle"
                     font-family="Kaiti, STKaiti, KaiTi, Songti SC, SimSun, serif"
                     font-size="13" fill="#fdf6e6">配</text>
+              <text v-if="s.mark" :x="s.cx" :y="n.y + 11" text-anchor="middle" dominant-baseline="middle"
+                    font-family="Kaiti, STKaiti, KaiTi, Songti SC, SimSun, serif"
+                    font-size="8" fill="#fdf6e6">{{ s.mark }}</text>
               <text v-for="(ch, ci) in s.chars" :key="'sc' + ci"
                     :x="s.cx" :y="n.y + R + 16 + ci * NAME_LH" text-anchor="middle"
                     font-family="Kaiti, STKaiti, KaiTi, Songti SC, SimSun, serif"
@@ -159,6 +162,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
+import { spouseMaritalMark } from '../utils/spouseStatus'
 import { adoptInMark } from '../utils/adoptInfo'
 import { genderText } from '../utils/gender'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF } from '../utils/treeExport'
@@ -616,6 +620,7 @@ const layout = computed(() => {
         rel: (i + 1) * (2 * R + SP_GAP),          // 相对本人圈心的偏移（layoutSubtree 里会按姓名宽度重算）
         relX: (i + 1) * (2 * R + SP_GAP),
         chars: Array.from(spouseNameOf(s)).slice(0, 7),
+        mark: spouseMaritalMark(s),
         center: '配'                              // 配偶圈内中央字（实心圆反白）
       }))
       const width = 2 * R + sps.length * (2 * R + SP_GAP)

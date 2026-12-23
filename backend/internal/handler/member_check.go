@@ -71,10 +71,14 @@ type checkMember struct {
 }
 
 type checkSpouse struct {
-	ID       int64
-	MemberID int64
-	Name     string
-	Type     string
+	ID             int64
+	MemberID       int64
+	Name           string
+	Type           string
+	MaritalStatus  string
+	DeathGregorian string
+	DeathLunar     string
+	DeathEra       string
 }
 
 // Check 数据体检
@@ -312,7 +316,16 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 				zhengpei = append(zhengpei, s)
 			}
 		}
-		if len(zhengpei) > 1 {
+		// 升级（2026-12-23）：只要该成员有「丧偶 / 离婚 / 改嫁」记录（含由卒年自动推断的丧偶），
+		// 多个「正配」就不再算异常（前一段婚姻已合法结束，续弦/再婚可仍按正配登记）。
+		hasClosed := false
+		for _, s := range list {
+			if spouseStatusClosed(s.MaritalStatus, s.DeathGregorian, s.DeathLunar, s.DeathEra) {
+				hasClosed = true
+				break
+			}
+		}
+		if len(zhengpei) > 1 && !hasClosed {
 			names := make([]string, 0, len(zhengpei))
 			for _, s := range zhengpei {
 				names = append(names, emptyAs(s.Name, "（无姓名）"))
@@ -401,7 +414,7 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 		makeCategory("birth_death", "生卒矛盾", "去世日期早于出生日期", birthDeath),
 		makeCategory("duplicate", "重复人物", "同名同父、或同名同生日，疑似重复录入", dup),
 		makeCategory("missing_required", "缺失必填", "既无父母、又无生年的孤立点", missing),
-		makeCategory("spouse_abnormal", "配偶关系异常", "配偶重复登记、多个「正配」未标续弦/离异、配偶缺姓名", spouseAbnormal),
+		makeCategory("spouse_abnormal", "配偶关系异常", "配偶重复登记、多个「正配」未标续弦/离异/丧偶、配偶缺姓名", spouseAbnormal),
 		makeCategory("generation_gap", "世代断档", "某房支世代不连续，或父子世代差不是 1", genGap),
 	}
 	summary := map[string]int{}
@@ -464,7 +477,7 @@ func loadCheckMembers(db *sql.DB) ([]checkMember, error) {
 }
 
 func loadCheckSpouses(db *sql.DB) ([]checkSpouse, error) {
-	rows, err := db.Query(`SELECT id, member_id, COALESCE(name,''), COALESCE(type,'') FROM spouses ORDER BY member_id, id`)
+	rows, err := db.Query(`SELECT id, member_id, COALESCE(name,''), COALESCE(type,''), COALESCE(marital_status,''), COALESCE(death_gregorian,''), COALESCE(death_lunar,''), COALESCE(death_era,'') FROM spouses ORDER BY member_id, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +485,7 @@ func loadCheckSpouses(db *sql.DB) ([]checkSpouse, error) {
 	out := []checkSpouse{}
 	for rows.Next() {
 		var s checkSpouse
-		if err := rows.Scan(&s.ID, &s.MemberID, &s.Name, &s.Type); err != nil {
+		if err := rows.Scan(&s.ID, &s.MemberID, &s.Name, &s.Type, &s.MaritalStatus, &s.DeathGregorian, &s.DeathLunar, &s.DeathEra); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

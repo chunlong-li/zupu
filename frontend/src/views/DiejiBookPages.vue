@@ -75,6 +75,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark } from '../utils/adoptInfo'
+import { spouseMaritalMark } from '../utils/spouseStatus'
 import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import BookPageChrome from './BookPageChrome.vue'
 
@@ -218,7 +219,8 @@ const pages = computed(() => {
         const cols = []
         for (let i = 0; i < nCols; i++) cols.push(chs.slice(i * per, (i + 1) * per))
         const dx = off + SPW
-        out.push({ id: sp.id, type: sp.type || '', dx, cols, right: dx + (nCols - 1) * SP_COL_STEP + 13, typeChars: Array.from(sp.type || '配') })
+        const mark = spouseMaritalMark(sp)
+        out.push({ id: sp.id, type: sp.type || '', dx, cols, right: dx + (nCols - 1) * SP_COL_STEP + 13, typeChars: Array.from((sp.type || '配') + (mark ? '（' + mark + '）' : '')) })
         off += SPW + (nCols - 1) * SP_COL_STEP
       })
       return out

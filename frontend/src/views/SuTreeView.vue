@@ -92,12 +92,14 @@
                 <rect :x="n.x + NODE_W + si * NODE_W" :y="n.y" :width="NODE_W" :height="NODE_H" rx="4"
                   fill="#f5efe0" stroke="#c4a080" stroke-width="1.2" />
                 <text :x="n.x + NODE_W + si * NODE_W + NODE_W / 2" :y="n.y + 26" text-anchor="middle"
-                  font-family="Songti SC, SimSun, serif" fill="#8c5a3c" font-size="15">
+                  font-family="Songti SC, SimSun, serif" fill="#8c5a3c" :font-size="sp.nameSize"
+                  :textLength="sp.nameLen || undefined" :lengthAdjust="sp.nameLen ? 'spacingAndGlyphs' : undefined">
                   {{ sp.name }}
                 </text>
                 <text :x="n.x + NODE_W + si * NODE_W + NODE_W / 2" :y="n.y + 44" text-anchor="middle"
-                  font-family="Songti SC, SimSun, serif" fill="#c4a080" font-size="11">
-                  {{ sp.type }}
+                  font-family="Songti SC, SimSun, serif" fill="#c4a080" :font-size="sp.typeSize"
+                  :textLength="sp.typeLen || undefined" :lengthAdjust="sp.typeLen ? 'spacingAndGlyphs' : undefined">
+                  {{ sp.typeText || sp.type }}
                 </text>
                 <!-- 有传记：金色卷轴标记（旋转90°，上半露于方框上沿；点击弹出传记） -->
                 <template v-if="sp.has_bio">
@@ -141,7 +143,7 @@
         <div class="row"><span class="label">宗法</span><span>{{ current.clan_type || '本生' }}</span></div>
         <div class="row" v-if="current.spouses && current.spouses.length">
           <span class="label">配偶</span>
-          <span><span v-for="(s, i) in current.spouses" :key="s.id">{{ s.name }}（{{ s.type }}）<span v-if="i < current.spouses.length - 1">、</span></span></span>
+          <span><span v-for="(s, i) in current.spouses" :key="s.id">{{ s.name }}（{{ s.type }}{{ spouseMaritalMark(s) ? '·' + spouseStatusLabel(s) : '' }}）<span v-if="i < current.spouses.length - 1">、</span></span></span>
         </div>
         <div class="row"><span class="label">生卒</span><span>{{ formatLifeDates(current) }}</span></div>
         <div class="row" v-if="calcAge(current)"><span class="label">年龄</span><span>{{ calcAge(current) }}</span></div>
@@ -201,7 +203,8 @@ import { ArrowDown } from '@element-plus/icons-vue'
 import { formatLifeDates } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { adoptInMark } from '../utils/adoptInfo'
-import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive } from '../utils/spouseGroups'
+import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive, sortSpousesByOrder } from '../utils/spouseGroups'
+import { spouseMaritalMark, spouseStatusLabel } from '../utils/spouseStatus'
 
 const router = useRouter()
 
@@ -235,6 +238,20 @@ const current = reactive({})
 const waijiBoundaryY = ref(0)
 
 // 布局常量
+// 卡片文字自适应（与垂丝图同口径）：名字/状态过长先缩字号，仍超宽用 textLength 压进框内
+function fitCardText(text, base = 15, maxW = NODE_W - 8) {
+  const s = String(text == null ? '' : text)
+  let em = 0
+  for (const ch of s) {
+    em += /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/.test(ch) ? 1 : 0.58
+  }
+  if (!em) return { fontSize: base, textLength: 0 }
+  const w = em * base
+  if (w <= maxW) return { fontSize: base, textLength: 0 }
+  const minFs = base * 0.72
+  const fs = Math.max(minFs, base * maxW / w)
+  return { fontSize: Math.round(fs * 10) / 10, textLength: em * fs > maxW + 0.01 ? maxW : 0 }
+}
 const NODE_W = 90      // 单个节点框宽
 const NODE_H = 58      // 单个节点框高
 const V_GAP = 90       // 世代间垂直间距（含节点高）
@@ -419,12 +436,25 @@ const tree = computed(() => {
       subAnnot: false, // 失考/無嗣标注：框下方连線 + 灰框
       displayName: node.name || (node.surname || '') + (node.given_name || ''),
       subLabel: node.zi ? `字 ${node.zi}` : (node.generation_word ? `字辈 ${node.generation_word}` : `第${node.generation}世`),
-      spouseNodes: spouseList(node).map((s, si) => ({
-        id: s.id,
-        name: s.name || (s.surname ? s.surname + '氏' : s.type),
-        type: s.type,
-        has_bio: !!s.has_bio
-      }))
+      spouseNodes: spouseList(node).map((s, si) => {
+        const spName = s.name || (s.surname ? s.surname + '氏' : s.type)
+        const mark = spouseMaritalMark(s)
+        const typeText = (s.type || '配') + (mark ? '（' + mark + '）' : '')
+        const nameFit = fitCardText(spName, 15)
+        const typeFit = fitCardText(typeText, 11)
+        return {
+          id: s.id,
+          name: spName,
+          type: s.type,
+          typeText,
+          maritalLabel: spouseStatusLabel(s),
+          nameSize: nameFit.fontSize,
+          nameLen: nameFit.textLength || null,
+          typeSize: typeFit.fontSize,
+          typeLen: typeFit.textLength || null,
+          has_bio: !!s.has_bio
+        }
+      })
     })
   })
 
@@ -652,9 +682,10 @@ const annotNodes = computed(() => layoutNodes.value.filter(n => n.subAnnot))
 const connections = computed(() => tree.value.connections)
 
 function spouseList(m) {
-  const sps = (m.spouses || []).filter(s => s.type === '正配' || s.type === '继配')
-  // 苏式吊图主图显示正配/继配各一个；其余（侧室等）仅在详情弹窗展示
-  return sps.slice(0, 2)
+  // 配偶按婚次（第 1 任、第 2 任…）排序，每任单独一张卡、不合并；
+  // 主图保留 正配/继配（侧室仍在详情弹窗展示，与改前口径一致）。
+  const sps = (m.spouses || []).filter(s => s.type === '正配' || s.type === '继配' || s.type === '繼配')
+  return sortSpousesByOrder(sps)
 }
 
 async function load() {

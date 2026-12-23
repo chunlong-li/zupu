@@ -14,41 +14,47 @@ import (
 
 // Spouse 配偶结构体
 type Spouse struct {
-	ID             int64  `json:"id"`
-	MemberID       int64  `json:"member_id"`
-	Surname        string `json:"surname"`
-	GivenName      string `json:"given_name"`
-	Name           string `json:"name"`
-	Type           string `json:"type"` // 正配/继配/侧室
-	Family         string `json:"family"`
-	BirthCalendar  string `json:"birth_calendar"` // "solar" or "lunar"：录入/显示口径
-	BirthHour      string `json:"birth_hour"`     // 时辰：子/丑/…/亥（空=不详）
-	DeathHour      string `json:"death_hour"`
-	DeathCalendar  string `json:"death_calendar"`
-	BirthGregorian string `json:"birth_gregorian"`
-	BirthLunar     string `json:"birth_lunar"`
-	BirthGanzhi    string `json:"birth_ganzhi"`
-	BirthEra       string `json:"birth_era"`
-	DeathGregorian string `json:"death_gregorian"`
-	DeathLunar     string `json:"death_lunar"`
-	DeathGanzhi    string `json:"death_ganzhi"`
-	DeathEra       string `json:"death_era"`
-	Zi             string `json:"zi"`
-	Hao            string `json:"hao"`
-	NativePlace    string `json:"native_place"`
-	CurrentPlace   string `json:"current_place"`
-	BurialPlace    string `json:"burial_place"`
-	Zodiac         string `json:"zodiac"` // 生肖（按生年，农历精确）
-	Occupation     string `json:"occupation"`
-	Education      string `json:"education"`
-	Biography      string `json:"biography"`
-	Remark         string `json:"remark"`
-	Portrait       string `json:"portrait"`
-	Phone          string `json:"phone"`
-	DNAHaploid     string `json:"dna_haploid"`
-	DNADiploid     string `json:"dna_diploid"`
-	DNAMito        string `json:"dna_mito"`
-	HasBio         bool   `json:"has_bio"` // 是否有名人传记
+	ID        int64  `json:"id"`
+	MemberID  int64  `json:"member_id"`
+	Surname   string `json:"surname"`
+	GivenName string `json:"given_name"`
+	Name      string `json:"name"`
+	Type      string `json:"type"` // 正配/继配/侧室
+	// 婚姻状态：""=未填（有卒年自动推断丧偶）/在婚/丧偶/离婚/改嫁/未详
+	MaritalStatus    string `json:"marital_status"`
+	MaritalEffective string `json:"marital_effective"` // 有效状态（未填+有卒年→丧偶）
+	MaritalMark      string `json:"marital_mark"`      // 显示括注：卒/离/改适/未详
+	MaritalAuto      bool   `json:"marital_auto"`      // 是否自动推断（未填+有卒年）
+	SortOrder        int    `json:"sort_order"`        // 婚次（第 N 任，1 起）
+	Family           string `json:"family"`
+	BirthCalendar    string `json:"birth_calendar"` // "solar" or "lunar"：录入/显示口径
+	BirthHour        string `json:"birth_hour"`     // 时辰：子/丑/…/亥（空=不详）
+	DeathHour        string `json:"death_hour"`
+	DeathCalendar    string `json:"death_calendar"`
+	BirthGregorian   string `json:"birth_gregorian"`
+	BirthLunar       string `json:"birth_lunar"`
+	BirthGanzhi      string `json:"birth_ganzhi"`
+	BirthEra         string `json:"birth_era"`
+	DeathGregorian   string `json:"death_gregorian"`
+	DeathLunar       string `json:"death_lunar"`
+	DeathGanzhi      string `json:"death_ganzhi"`
+	DeathEra         string `json:"death_era"`
+	Zi               string `json:"zi"`
+	Hao              string `json:"hao"`
+	NativePlace      string `json:"native_place"`
+	CurrentPlace     string `json:"current_place"`
+	BurialPlace      string `json:"burial_place"`
+	Zodiac           string `json:"zodiac"` // 生肖（按生年，农历精确）
+	Occupation       string `json:"occupation"`
+	Education        string `json:"education"`
+	Biography        string `json:"biography"`
+	Remark           string `json:"remark"`
+	Portrait         string `json:"portrait"`
+	Phone            string `json:"phone"`
+	DNAHaploid       string `json:"dna_haploid"`
+	DNADiploid       string `json:"dna_diploid"`
+	DNAMito          string `json:"dna_mito"`
+	HasBio           bool   `json:"has_bio"` // 是否有名人传记
 }
 
 // SpouseHandler 配偶处理器
@@ -69,10 +75,12 @@ func scanSpouses(rows *sql.Rows, encKey, role string) ([]Spouse, error) {
 			&s.BirthHour, &s.DeathHour, &s.DeathCalendar,
 			&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait,
 			&s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
-			&s.Zi, &s.Hao, &s.NativePlace, &s.CurrentPlace, &s.BurialPlace); err != nil {
+			&s.Zi, &s.Hao, &s.NativePlace, &s.CurrentPlace, &s.BurialPlace,
+			&s.MaritalStatus, &s.SortOrder); err != nil {
 			return nil, err
 		}
 		s.Zodiac = zodiacOf(s.BirthGregorian, s.BirthLunar)
+		s.fillMaritalDerived()
 		_ = s.DecryptSensitive(encKey)
 		sanitizeSpouseByRole(&s, role)
 		list = append(list, s)
@@ -87,9 +95,8 @@ func (h *SpouseHandler) ListByMember(c *gin.Context) {
 	rows, err := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,'')
-		FROM spouses WHERE member_id = ? ORDER BY
-		CASE type WHEN '正配' THEN 1 WHEN '继配' THEN 2 WHEN '侧室' THEN 3 ELSE 4 END, id`, memberID)
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
+		FROM spouses WHERE member_id = ?`+spouseOrderClause, memberID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -108,7 +115,7 @@ func (h *SpouseHandler) GetAll(c *gin.Context) {
 	rows, err := h.DB.Query(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,'')
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
 		FROM spouses ORDER BY id`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -129,7 +136,7 @@ func (h *SpouseHandler) Get(c *gin.Context) {
 	row := h.DB.QueryRow(`SELECT id, member_id, surname, given_name, name, type, family,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,'')
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(zi,''), COALESCE(hao,''), COALESCE(native_place,''), COALESCE(current_place,''), COALESCE(burial_place,''), COALESCE(marital_status,''), COALESCE(sort_order,0)
 		FROM spouses WHERE id = ?`, id)
 	var s Spouse
 	if err := row.Scan(&s.ID, &s.MemberID, &s.Surname, &s.GivenName, &s.Name, &s.Type, &s.Family,
@@ -137,11 +144,13 @@ func (h *SpouseHandler) Get(c *gin.Context) {
 		&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
 		&s.BirthHour, &s.DeathHour, &s.DeathCalendar,
 		&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
-		&s.Zi, &s.Hao, &s.NativePlace, &s.CurrentPlace, &s.BurialPlace); err != nil {
+		&s.Zi, &s.Hao, &s.NativePlace, &s.CurrentPlace, &s.BurialPlace,
+		&s.MaritalStatus, &s.SortOrder); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "未找到该配偶"})
 		return
 	}
 	s.Zodiac = zodiacOf(s.BirthGregorian, s.BirthLunar)
+	s.fillMaritalDerived()
 	_ = s.DecryptSensitive(h.EncKey)
 	sanitizeSpouseByRole(&s, c.GetString("role"))
 	c.JSON(http.StatusOK, s)
@@ -178,6 +187,14 @@ func (h *SpouseHandler) Create(c *gin.Context) {
 func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName string) (*Spouse, error) {
 	// 自动设置全名 = 姓氏 + 名字
 	s.Name = s.Surname + s.GivenName
+	// 婚姻状态归一（未填留空；在婚/丧偶/离婚/改嫁/未详）
+	s.MaritalStatus = normalizeMaritalStatus(s.MaritalStatus)
+	// 婚次：未指定则排在该成员现有最大婚次之后（第 N 任）
+	if s.SortOrder <= 0 {
+		var mx int
+		_ = h.DB.QueryRow(`SELECT COALESCE(MAX(sort_order),0) FROM spouses WHERE member_id = ?`, s.MemberID).Scan(&mx)
+		s.SortOrder = mx + 1
+	}
 	// 自动填充农历和年号信息
 	s.fillLunarInfo()
 	// 加密敏感字段（入库）
@@ -188,17 +205,18 @@ func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName stri
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era, birth_hour, death_hour, death_calendar,
 		occupation, education, biography, remark, portrait, phone, dna_haploid, dna_diploid, dna_mito,
-		zi, hao, native_place, current_place, burial_place)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		zi, hao, native_place, current_place, burial_place, marital_status, sort_order)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.MemberID, s.Surname, s.GivenName, s.Name, s.Type, s.Family,
 		s.BirthCalendar, s.BirthGregorian, s.BirthLunar, s.BirthGanzhi, s.BirthEra,
 		s.DeathGregorian, s.DeathLunar, s.DeathGanzhi, s.DeathEra,
 		s.BirthHour, s.DeathHour, s.DeathCalendar, s.Occupation, s.Education, s.Biography, s.Remark, s.Portrait, s.Phone, s.DNAHaploid, s.DNADiploid, s.DNAMito,
-		s.Zi, s.Hao, s.NativePlace, s.CurrentPlace, s.BurialPlace)
+		s.Zi, s.Hao, s.NativePlace, s.CurrentPlace, s.BurialPlace, s.MaritalStatus, s.SortOrder)
 	if err != nil {
 		return nil, err
 	}
 	s.ID, _ = res.LastInsertId()
+	s.fillMaritalDerived()
 	// 记录版本：新增即 v1 快照
 	_ = recordVersion(h.DB, "spouse", s.ID, s, changedBy, changedByName, "新增")
 	return s, nil
@@ -239,6 +257,7 @@ func (h *SpouseHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	s.fillDerivedForResponse()
 	c.JSON(http.StatusOK, s)
 }
 
@@ -250,6 +269,14 @@ func (h *SpouseHandler) applyUpdate(id int64, s *Spouse, changedBy int, changedB
 	}
 	// 自动设置全名 = 姓氏 + 名字
 	s.Name = s.Surname + s.GivenName
+	// 婚姻状态归一（未填留空；在婚/丧偶/离婚/改嫁/未详）
+	s.MaritalStatus = normalizeMaritalStatus(s.MaritalStatus)
+	// 婚次：前端未传（<=0）时保留库中原值，避免编辑其他字段把婚次清零
+	if s.SortOrder <= 0 {
+		if old, err := fetchSpouseRow(h.DB, id); err == nil && old.SortOrder > 0 {
+			s.SortOrder = old.SortOrder
+		}
+	}
 	// 自动填充农历和年号信息
 	s.fillLunarInfo()
 	// 加密敏感字段（入库）
@@ -261,19 +288,22 @@ func (h *SpouseHandler) applyUpdate(id int64, s *Spouse, changedBy int, changedB
 		death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,
 		birth_hour=?, death_hour=?, death_calendar=?,
 		occupation=?, education=?, biography=?, remark=?, portrait=?, phone=?, dna_haploid=?, dna_diploid=?, dna_mito=?,
-		zi=?, hao=?, native_place=?, current_place=?, burial_place=?
+		zi=?, hao=?, native_place=?, current_place=?, burial_place=?, marital_status=?, sort_order=?
 		WHERE id=?`,
 		s.Surname, s.GivenName, s.Name, s.Type, s.Family,
 		s.BirthCalendar, s.BirthGregorian, s.BirthLunar, s.BirthGanzhi, s.BirthEra,
 		s.DeathGregorian, s.DeathLunar, s.DeathGanzhi, s.DeathEra,
 		s.BirthHour, s.DeathHour, s.DeathCalendar, s.Occupation, s.Education, s.Biography, s.Remark, s.Portrait, s.Phone, s.DNAHaploid, s.DNADiploid, s.DNAMito,
-		s.Zi, s.Hao, s.NativePlace, s.CurrentPlace, s.BurialPlace, id)
+		s.Zi, s.Hao, s.NativePlace, s.CurrentPlace, s.BurialPlace, s.MaritalStatus, s.SortOrder, id)
 	if err != nil {
 		return err
 	}
 	s.ID = id
 	return nil
 }
+
+// fillDerived 供 Update 返回前补齐派生字段（与 GET 同口径）
+func (s *Spouse) fillDerivedForResponse() { s.fillMaritalDerived() }
 
 // Delete 删除配偶
 // DELETE /api/spouses/:id
