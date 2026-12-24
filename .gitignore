@@ -35,7 +35,6 @@ docs/TO-openclaw-*.md
 .gocache/
 .gotmp/
 *.pid
-frontend/public/zupu-test/
 *.bak.png
 
 # 飞牛开发者证书（私钥绝不入库）
