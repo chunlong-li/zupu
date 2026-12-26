@@ -59,8 +59,10 @@ import { ref, computed, onMounted } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
+import { isRuzhui, ruzhuiMark } from '../utils/ruzhui'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
+import { compareSiblings } from '../utils/rank'
 import BookPageChrome from './BookPageChrome.vue'
 
 defineProps({ tanghao: { type: String, default: '族譜' } })
@@ -111,6 +113,7 @@ function markCols(m, hasKids) {
   if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
   else if (m.adopt_father_id) mark = adoptInMark(m, lineageParentId(m) > 0)
   else if (hasZu(m)) mark = zuMark(m)
+  else if (isRuzhui(m)) mark = ruzhuiMark(m)
   else if (m.no_heir && !hasKids) mark = '无嗣'
   const cols = []
   String(mark).split('，').filter(Boolean).forEach((ph) => {
@@ -138,8 +141,7 @@ const pages = computed(() => {
       if (!childrenOf.has(f)) childrenOf.set(f, [])
       childrenOf.get(f).push(m)
     })
-    const rk = (s) => { const t = String(s || '').match(/\d+/); return t ? parseInt(t[0], 10) : 9999 }
-    childrenOf.forEach(a => a.sort((x, y) => rk(x.rank) - rk(y.rank) || x.id - y.id))
+    childrenOf.forEach(a => a.sort(compareSiblings))
     const kidsOf = id => childrenOf.get(id) || []
     const subtree = (id) => {           // 任意深度的后代
       const out = [], st = [id]

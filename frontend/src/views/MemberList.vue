@@ -147,6 +147,7 @@ import { genderText } from '../utils/gender'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
 import { branchCtx, branchParams, setCurrent, loadBranches, buildFlatOptions } from '../utils/branchContext'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
+import { isRuzhui, ruzhuiSuspectIds } from '../utils/ruzhui'
 
 const router = useRouter()
 const members = ref([])
@@ -165,6 +166,8 @@ const shownMembers = computed(() => {
     m.name, m.zi, m.hao, m.generation_word, m.native_place, m.current_place, m.former_name
   ].some(v => String(v || '').includes(q)))
 })
+// 疑似入赘（赘婿）未标入赘：男 + 无生父 + 子女母亲为本谱女性 + clan_type 未标入赘（见 utils/ruzhui.js）
+const ruzhuiSuspectSet = computed(() => ruzhuiSuspectIds(members.value))
 // ===== 虚拟表格的列定义 =====
 // 只渲染可视区 + 上下预加载的行（TableV2 内部按需挂载/卸载），500 人也不会一次渲染整张表。
 function rowClassName({ rowIndex }) { return rowIndex % 2 ? 'm-row m-row--stripe' : 'm-row' }
@@ -208,8 +211,15 @@ const memberColumns = computed(() => {
         ? h(resolveComponent('el-avatar'), { src: rowData.portrait, size: 36, shape: 'square' })
         : h(resolveComponent('el-avatar'), { size: 36, shape: 'square', style: 'background:#d9cbb6;color:#8c5a3c;font-size:14px' },
             () => String(rowData.name || rowData.surname || '').charAt(0))) },
-    { key: 'name', title: '姓名', width: 110, cellRenderer: ({ rowData }) => h('span', { class: 'c-name', onClick: () => goMember(rowData.id) },
-      rowData.name || ((rowData.surname || '') + (rowData.given_name || ''))) },
+    { key: 'name', title: '姓名', width: 110, cellRenderer: ({ rowData }) => h('span', { class: 'c-name-wrap' }, [
+      h('span', { class: 'c-name', onClick: () => goMember(rowData.id) },
+        rowData.name || ((rowData.surname || '') + (rowData.given_name || ''))),
+      ...(isRuzhui(rowData)
+        ? [h('span', { class: 'c-ruzhui', title: '入赘/赘婿（宗法=入赘）' }, '赘婿')]
+        : (ruzhuiSuspectSet.value.has(Number(rowData.id))
+          ? [h('span', { class: 'c-ruzhui c-ruzhui-suspect', title: '疑似入赘（赘婿）：无生父、子女母亲为本谱女性，宗法未标「入赘」；点编辑可一键标记' }, '疑赘婿')]
+          : []))
+    ]) },
     { key: 'generation', title: '世代', width: 92, cellRenderer: ({ rowData }) => cellSpan(genLabel2(rowData)) },
     { key: 'generation_word', title: '字辈', width: 76, cellRenderer: ({ rowData }) => cellSpan(rowData.generation_word) },
     { key: 'zi', title: '字', width: 84, cellRenderer: ({ rowData }) => cellSpan(rowData.zi) },
@@ -809,6 +819,8 @@ onMounted(() => {
 .table-wrap :deep(.c-ellipsis) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table-wrap :deep(.c-name) { cursor: pointer; color: var(--el-color-primary); }
 .table-wrap :deep(.c-name:hover) { text-decoration: underline; }
+.table-wrap :deep(.c-ruzhui) { display: inline-block; margin-left: 4px; padding: 0 4px; border-radius: 3px; font-size: 11px; line-height: 16px; color: #fff; background: #b88230; vertical-align: middle; }
+.table-wrap :deep(.c-ruzhui-suspect) { color: #b88230; background: #fdf6ec; border: 1px solid #f3d19e; }
 .table-wrap :deep(.c-parents) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table-wrap :deep(.c-ops) { display: flex; gap: 4px; justify-content: center; }
 .table-wrap :deep(.c-avatar) { display: flex; justify-content: center; }

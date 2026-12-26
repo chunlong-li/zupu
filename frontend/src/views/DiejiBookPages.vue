@@ -75,8 +75,10 @@ import { ref, computed, onMounted, watch } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
+import { isRuzhui, ruzhuiMark } from '../utils/ruzhui'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
+import { compareSiblings } from '../utils/rank'
 import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import BookPageChrome from './BookPageChrome.vue'
 
@@ -162,6 +164,7 @@ function markCols(m, hasKids) {
   if (m.lost_contact) mark = lostContactText(memberKnown(m), !hasKids, false)
   else if (m.adopt_father_id) mark = adoptInMark(m, lineageParentId(m) > 0)
   else if (hasZu(m)) mark = zuMark(m)
+  else if (isRuzhui(m)) mark = ruzhuiMark(m)
   else if (m.no_heir && !hasKids) mark = '无嗣'
   const cols = []
   String(mark).split('，').filter(Boolean).forEach((ph) => {
@@ -189,18 +192,16 @@ const pages = computed(() => {
       if (!childrenOf.has(f)) childrenOf.set(f, [])
       childrenOf.get(f).push(m)
     })
-    const rk = (s) => { const t = String(s || '').match(/\d+/); return t ? parseInt(t[0], 10) : 9999 }
     // 子女顺序按「母亲组」排：无母亲信息（或未启用推断时）0 → 配偶1 → 配偶2 …
     // （连线要从各自配偶名下引出，组必须连续，否则不同组的横线必然交叉）
-    // 组内仍按排行、再按 id；同一父亲没有母亲信息时（老数据绝大多数）顺序与改动前完全一致。
-    // 规则与各世系视图共用 utils/spouseGroups.js。
+    // 组内按统一口径 utils/rank.js（排行 → 出生 → id）；规则与各世系视图共用 utils/spouseGroups.js。
     const motherGroupIndex = (m) => {
       const f = byId.get(lineageParentId(m))
       if (!f) return 0
       return motherGroupIndexOf(m, f, { infer: inferMother.value })
     }
     childrenOf.forEach(a => a.sort((x, y) =>
-      motherGroupIndex(x) - motherGroupIndex(y) || rk(x.rank) - rk(y.rank) || x.id - y.id))
+      motherGroupIndex(x) - motherGroupIndex(y) || compareSiblings(x, y)))
     const kidsOf = id => childrenOf.get(id) || []
     const subtree = (id) => {           // 任意深度的后代
       const out = [], st = [id]

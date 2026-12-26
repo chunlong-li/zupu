@@ -268,6 +268,7 @@ export function subsetTtf(buf, chars) {
   const lastAW = numHMetrics > 0 ? dv.getUint16(tables.hmtx.offset + (numHMetrics - 1) * 4) : 0
   const hmtxTable = new Uint8Array(n * 4)
   const hdv2 = new DataView(hmtxTable.buffer)
+  const advByGid = new Map()
   keep.forEach((g, i) => {
     let aw, lsb
     if (g < numHMetrics) { aw = dv.getUint16(tables.hmtx.offset + g * 4); lsb = dv.getInt16(tables.hmtx.offset + g * 4 + 2) }
@@ -276,6 +277,7 @@ export function subsetTtf(buf, chars) {
       const idx = g - numHMetrics
       lsb = tables.hmtx.offset + numHMetrics * 4 + idx * 2 + 1 < dv.byteLength ? dv.getInt16(tables.hmtx.offset + numHMetrics * 4 + idx * 2) : 0
     }
+    advByGid.set(g, aw)
     hdv2.setUint16(i * 4, aw); hdv2.setInt16(i * 4 + 2, lsb)
   })
 
@@ -336,7 +338,27 @@ export function subsetTtf(buf, chars) {
   const headStart = hv.getUint32(12 + headIdx * 16 + 8)
   new DataView(file.buffer).setUint32(headStart + 8, adj)
   void checkSums
-  return { data: file, numGlyphs: n, keptChars: entries.length, missing }
+  // 额外给 PDF 导出用：字符→新字形号、字符原字宽（字体单位）、度量单位。
+  // 不影响现有 SVG 子集调用方（只读取 data/numGlyphs/keptChars/missing）。
+  const charMap = {}
+  const widthByCode = {}
+  for (const e of charGids) {
+    const ng = newIndex.get(e.gid)
+    if (ng == null) continue
+    charMap[e.code] = ng
+    const aw = advByGid.get(e.gid)
+    if (aw != null) widthByCode[e.code] = aw
+  }
+  const unitsPerEm = dv.getUint16(tables.head.offset + 18) || 1000
+  const ascent = dv.getInt16(tables.hhea.offset + 4) || 0
+  const descent = dv.getInt16(tables.hhea.offset + 6) || 0
+  const bbox = {
+    xMin: dv.getInt16(tables.head.offset + 36),
+    yMin: dv.getInt16(tables.head.offset + 38),
+    xMax: dv.getInt16(tables.head.offset + 40),
+    yMax: dv.getInt16(tables.head.offset + 42)
+  }
+  return { data: file, numGlyphs: n, keptChars: entries.length, missing, charMap, widthByCode, unitsPerEm, ascent, descent, bbox }
 }
 
 export function bytesToBase64(data) {

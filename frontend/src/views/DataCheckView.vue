@@ -4,7 +4,7 @@
       <div>
         <h2 class="page-title">数据体检报告</h2>
         <div class="page-sub">
-          对全库族谱数据做一致性检查：父子年龄、生卒日期、重复人物、孤立点、配偶关系、世代连续性。
+          对全库族谱数据做一致性检查：父子年龄、生卒日期、重复人物、孤立点、配偶关系、世代连续性、疑似入赘未标。
           点击任意问题可直接跳到该成员修正。
         </div>
       </div>
@@ -34,12 +34,12 @@
           v-for="cat in categories"
           :key="cat.key"
           class="check-card"
-          :class="{ active: activeKey === cat.key, zero: cat.count === 0 }"
+          :class="{ active: activeKey === cat.key, zero: cat.count === 0, warn: cat.severity === 'warning' && cat.count > 0 }"
           @click="toggle(cat.key)"
         >
           <div class="card-top">
             <span class="card-icon">{{ iconOf(cat.key) }}</span>
-            <span class="card-count" :class="{ danger: cat.count > 0 }">{{ cat.count }}</span>
+            <span class="card-count" :class="{ danger: cat.count > 0 && cat.severity !== 'warning', warn: cat.count > 0 && cat.severity === 'warning' }">{{ cat.count }}</span>
           </div>
           <div class="card-label">{{ cat.label }}</div>
           <div class="card-desc">{{ cat.description }}</div>
@@ -60,8 +60,8 @@
         <div class="cat-head">
           <span class="cat-icon">{{ iconOf(cat.key) }}</span>
           <span class="cat-title">{{ cat.label }}</span>
-          <el-tag :type="cat.count > 0 ? 'danger' : 'success'" size="small" effect="plain">
-            {{ cat.count > 0 ? `${cat.count} 条` : '通过' }}
+          <el-tag :type="cat.count > 0 ? (cat.severity === 'warning' ? 'warning' : 'danger') : 'success'" size="small" effect="plain">
+            {{ cat.count > 0 ? `${cat.count} 条${cat.severity === 'warning' ? '（提示）' : ''}` : '通过' }}
           </el-tag>
           <span class="cat-desc">{{ cat.description }}</span>
         </div>
@@ -138,7 +138,8 @@ const categoryLabels = {
   duplicate: '重复人物',
   missing_required: '缺失必填',
   spouse_abnormal: '配偶关系异常',
-  generation_gap: '世代断档'
+  generation_gap: '世代断档',
+  ruzhui_suspect: '疑似入赘（赘婿）未标入赘'
 }
 
 // 用汉字做图标：不依赖 emoji 字体（部分服务器/无头浏览器无 emoji 字体时会显示方块）
@@ -149,7 +150,8 @@ function iconOf(key) {
     duplicate: '重',
     missing_required: '缺',
     spouse_abnormal: '配',
-    generation_gap: '世'
+    generation_gap: '世',
+    ruzhui_suspect: '赘'
   }[key] || '查'
 }
 
@@ -219,7 +221,7 @@ onMounted(load)
 .overview-side b { color: #3a3226; font-size: 15px; }
 .overview-tip { color: #999; font-size: 12px; }
 
-.cards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .check-card {
   text-align: left; cursor: pointer; font: inherit; color: inherit;
   background: #fff; border: 1px solid #e8dfd2; border-radius: 10px;
@@ -232,6 +234,9 @@ onMounted(load)
 .card-icon { font-size: 13px; width: 24px; height: 24px; line-height: 24px; text-align: center; border-radius: 50%; background: #f1e8db; color: #8c5a3c; font-weight: 700; }
 .card-count { font-size: 22px; font-weight: 700; color: #9e9e9e; }
 .card-count.danger { color: #c62828; }
+.card-count.warn { color: #b26a00; }
+.check-card.warn { border-color: #f3d19e; background: #fffdf7; }
+.check-card.warn .card-bar i { background: linear-gradient(90deg, #f0d9ad, #e6a23c); }
 .card-label { font-size: 14px; font-weight: 600; color: #3a3226; margin-top: 4px; }
 .card-desc { font-size: 11px; color: #8a7b68; line-height: 1.5; margin-top: 3px; min-height: 33px; }
 .card-bar { height: 4px; background: #f1ece4; border-radius: 2px; margin-top: 6px; overflow: hidden; }

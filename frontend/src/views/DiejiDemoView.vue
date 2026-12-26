@@ -31,6 +31,8 @@
       <el-button v-if="currentFontCustom" class="no-print" size="small" type="danger" plain @click="deleteCurrentFont">删除</el-button>
       <input ref="fontInput" type="file" accept=".ttf,.otf,.woff,.woff2"
              class="font-file-input" @change="onFontFile" />
+      <span class="mult-label no-print">无母归正配</span>
+      <el-switch v-model="inferMother" class="no-print" size="small" @change="onMotherDefaultChange" />
       <span class="mult-label no-print">装订</span>
       <el-switch v-model="bind" class="no-print" size="small" />
       <el-button type="primary" @click="exportPDF">🖨️ 打印 / 导出 PDF</el-button>
@@ -333,7 +335,11 @@ import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags
 import { fosterRows, fosterNames, isJiantiao, zuRows, zuNames } from '../utils/adoptInfo'
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { motherSpouseOf } from '../utils/spouseGroups'
 import { lineageParentId } from '../utils/lineage'
+import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife } from '../utils/ruzhui'
+import { pickMainRootIds } from '../utils/mainRoot'
+import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
 import { branchCtx } from '../utils/branchContext'
@@ -439,6 +445,7 @@ const coverTitleStyle = computed(() => {
 const junwang = ref('')
 const zuji = ref('')
 const diejiShowSisters = ref(true)   // 牒记式本支条目显示姐妹/女儿（家族设置，默认开）
+const inferMother = ref(false)       // 无母归正配（家族设置 mother_default，默认关，保持旧外观）
 const bind = ref(false)               // 装订：true=打印时左侧预留装订线/活页孔栏
 
 // ===== 五世一提 · 书页版（垂珠体，A3 横版）：全屏弹窗里挂独立分页视图 =====
@@ -1101,13 +1108,6 @@ function cn(n) {
   return String(n)
 }
 
-// 排行序（数字，用于长幼排序）
-function rankOrder(r) {
-  if (!r) return null
-  const m = String(r).match(/(\d+)/)
-  return m ? parseInt(m[1], 10) : null
-}
-
 function fullName(m) {
   return m.name || (m.surname || '') + (m.given_name || '')
 }
@@ -1172,15 +1172,9 @@ const people = computed(() => {
     }
   })
 
-  // 兄弟排序：排行数字优先，其次 id
+  // 兄弟排序：统一口径 utils/rank.js（排行 → 出生 → id）
   function sortSib(arr) {
-    arr.sort((a, b) => {
-      const ra = rankOrder(a.rank), rb = rankOrder(b.rank)
-      if (ra != null && rb != null) return ra - rb
-      if (ra != null) return -1
-      if (rb != null) return 1
-      return a.id - b.id
-    })
+    arr.sort(compareSiblings)
   }
   Object.values(idMap).forEach(n => { sortSib(n.sons); sortSib(n.daughters) })
 
@@ -1188,7 +1182,13 @@ const people = computed(() => {
   const roots = list
     .filter(m => !(lineageParentId(m) && idMap[lineageParentId(m)]))
     .map(m => idMap[m.id])
-  roots.sort((a, b) => a.generation - b.generation || a.id - b.id)
+  // 同世代里真根排在入赘者前面（入赘不算根，世代条不落在入赘者头上；老数据无入赘→排序不变）
+  roots.sort((a, b) => a.generation - b.generation ||
+    ((isRuzhui(a) ? 1 : 0) - (isRuzhui(b) ? 1 : 0)) || a.id - b.id)
+
+  // 真主根（每个纪别只一个）：只给主根标「始祖 / 外纪始祖」，其余同纪开基根标「开基祖」；
+  // 入赘者不算根（见 utils/mainRoot.js + utils/ruzhui.js）。
+  const mainRootIds = pickMainRootIds(list)
 
   // 全谱 DFS 先根序：父先于子，长房先于幼房，男先女后
   const order = []
@@ -1227,7 +1227,13 @@ const people = computed(() => {
         else adoptText = '入繼' + names + '為嗣（兼祧）'
       } else if (foster) adoptText = (node.father_id ? '出繼' : '入繼') + (foster.father_name || '') + '為嗣'
       else if (raise) adoptText = (raise.father_name || '') + '養子'
-      else if (node.birth_father_text) adoptText = '自' + node.birth_father_text + '收養'
+      else if (node.birth_father_text) {
+        // 生父在谱外：有本族生母（如本族女儿所生、女婿不在谱）时不是「收养」，只注明谱外生父；
+        // 无生母的老口径（自谱外收养进来）保持「自X收養」逐字不变。
+        adoptText = (node.mother_id && !node.father_id)
+          ? '父' + node.birth_father_text + '（譜外）'
+          : '自' + node.birth_father_text + '收養'
+      }
       // 嗣祖（孫輩過繼給祖輩）：與後端 adoptionText 同口徑，多個祖輩用「、」；生父在譜外沿用「收養」口徑
       const zus = zuRows(node)
       if (zus.length) {
@@ -1248,12 +1254,31 @@ const people = computed(() => {
           ? '嗣孫' + adoptZuSons.length + ' ' + adoptZuSons.map(m2 => fullName(m2)).join('、')
           : ''
       ].filter(Boolean).join(' ')
-      // 子女（子先女后，按排行），挂到第一个配偶
-      const children = [...node.sons, ...node.daughters].map(c => fullName(c))
-      const spouses = (node.spouses || []).map(s => ({ name: fullName(s), mark: spouseMaritalMark(s), children: [] }))
-      if (children.length) {
-        if (spouses.length) spouses[0].children = children
-        else spouses.push({ name: '', children })
+      // 子女（子先女后，按排行）：按生母分到各自配偶（正配/继配/侧室）名下，不再全塞给第一位。
+      // 归属规则与垂珠体/世系图共用 utils/spouseGroups.js 的 motherSpouseOf：
+      //   · 子女填了 mother_spouse_id 且命中本人配偶 → 归该配偶（无论 mother_default 开关）；
+      //   · 没填 / 找不到：mother_default 开 → 单配偶归她、多配偶归正配；关 → 归 null。
+      // 牒记式是文字列，没有「父亲直连组」这一列；null 时沿用改前外观（挂第一位配偶），
+      // 所以「无母亲信息的老库 + mother_default=0」逐字不变。
+      const kids = [...node.sons, ...node.daughters]
+      const spouses = (node.spouses || []).map(s => ({ id: s.id, name: fullName(s), mark: spouseMaritalMark(s), children: [] }))
+      // 入赘者没有配偶条目、但子女的生母是本谱女性 → 把推断出的妻补进配偶列，子女归到她名下
+      if (!spouses.length && kids.length && isRuzhui(node)) {
+        const w = ruzhuiWife(node, list)
+        if (w) spouses.push({ id: -1, name: fullName(w), mark: '', children: [] })
+      }
+      if (kids.length) {
+        if (!spouses.length) {
+          spouses.push({ name: '', children: kids.map(c => fullName(c)) })
+        } else {
+          const spById = new Map(spouses.map(s => [Number(s.id), s]))
+          const rawSpouses = node.spouses || []
+          for (const c of kids) {
+            const m = motherSpouseOf(c, node, { spouses: rawSpouses, allSpouses: rawSpouses, infer: inferMother.value })
+            const target = (m && spById.get(Number(m.id))) || spouses[0]
+            target.children.push(fullName(c))
+          }
+        }
       }
 
       // 姐妹/女儿（本支条目显示，默认开）：同父的女性节点，跨外纪也算；按【出生年份】区分姐/妹
@@ -1288,6 +1313,8 @@ const people = computed(() => {
         adoptSonsText,
         kaijiNote: '',   // 本支开基祖小字（后处理填）
         sisters: sistersText,
+        // 入赘/赘婿：资料格里注明「入赘某氏（妻某某）」，与关系格分工（关系格只写短标签）
+        ruzhui: isRuzhui(node) ? ruzhuiText(node, list) : '',
         rel: (() => {
           const myType = node.record_type === '外纪' ? '外纪' : '内纪'
           // 上辈在同一支（同 record_type）才标父子关系；跨边界或无父者为该支开基祖
@@ -1302,8 +1329,12 @@ const people = computed(() => {
               return relHeadOf(nm, rankIdx, node.gender) || (nm + (node.gender === 2 ? '之女' : '之子'))
             }
           }
-          // 本支开基：外纪开基祖标“外纪始祖”，内纪（本宗）开基祖标“始祖”
-          return myType === '外纪' ? '外纪始祖' : '始祖'
+          // 入赘者永不作「始祖」：无同支上辈时关系格写「入赘 / 入赘某氏」
+          if (isRuzhui(node)) return ruzhuiShortLabel(node, list)
+          // 真主根：外纪主根标「外纪始祖」，内纪主根标「始祖」；
+          // 同纪其余断代根标「开基祖」（多根不再人人叫始祖）
+          if (mainRootIds.has(Number(node.id))) return myType === '外纪' ? '外纪始祖' : '始祖'
+          return '开基祖'
         })(),
         name: fullName(node),
         elder: idx === 0,
@@ -1378,6 +1409,7 @@ function detailText(p) {
   const parts = []
   if (p.kaijiNote) parts.push(p.kaijiNote + '。')
   if (p.sisters) parts.push(p.sisters + '。')
+  if (p.ruzhui) parts.push(p.ruzhui)
   if (p.spouses) {
     for (const s of p.spouses) {
       let t = `配偶${s.name}${s.mark ? '（' + s.mark + '）' : ''}`
@@ -1499,6 +1531,18 @@ const sheets = computed(() => {
 const prePageCount = computed(() =>
   bioPages.value.length + galleryPageCount.value + prefacePages.value.length +
   (nonEmptyGenerationWords.value || []).length)
+// 祠宇志文字长度（与垂珠体 / 支谱同口径）。原先本文件漏了这个函数，
+// shrinePageList 计算时抛 ReferenceError → 祠宇志整节不渲染、目录也缺行；补回后恢复。
+const shrineTextLen = (s) => {
+  if (!s) return 0
+  const parts = [
+    ...(s.history || []).map(h => (h.year || '') + (h.event || '') + (h.note || '')),
+    s.architecture || '', s.spirit_layout || '', s.ritual || '', s.remark || '',
+    ...(s.properties || []).map(p => (p.name || '') + (p.area || '') + (p.note || '')),
+    ...(s.couplets || []).map(c => c.content || ''),
+  ]
+  return parts.join('').length
+}
 // 每个祠宇的页序由内容决定：文本一次能放下就 1 页（短文本再把首张实景图接排在下半页）；
 // 文本 > 760 字才拆 2 页。实景图每页 2 张（两张各占约 46% 版心高，填满），平面图每张独占 1 页满版心。
 const shrinePageList = computed(() => {
@@ -1741,6 +1785,18 @@ async function saveXiuci() {
   }
 }
 
+// ===== 无母归正配（全局设置 mother_default，与垂珠体工具栏同一个键）=====
+// 切换 → 存服务器并立即重排本页（people 依赖 inferMother）；其它世系视图刷新后同样生效。
+async function onMotherDefaultChange(v) {
+  const on = !!v
+  try {
+    await api.put('/settings/family-surname', { mother_default: on })
+    ElMessage.success(on ? '已开启：无母亲信息时按单配偶/正配归组' : '已关闭：无母亲信息时保持旧外观')
+  } catch (e) {
+    ElMessage.error('无母归正配设定保存失败：' + (e?.response?.data?.error || e?.message || e))
+  }
+}
+
 
 
 // ===== 回到頂部（右下角懸浮按鈕）=====
@@ -1797,6 +1853,7 @@ async function load() {
     zuji.value = fs.zuji || ''
     xiuci.value = fs.xiuci || '重修'                          // 修次（服务器设置，默认「重修」）
     diejiShowSisters.value = fs.dieji_show_sisters !== false  // 默认开
+    inferMother.value = !!fs.mother_default                   // 无母归正配（服务器设置，默认关）
   } catch (e) { /* ignore */ }
   // 谱头文化：谱序/凡例/祖训/族规 + 字辈派语
   try {

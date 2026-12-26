@@ -22,9 +22,24 @@
           <el-col :span="8"><el-form-item label="房支"><el-select v-model="editForm.branch_id" clearable filterable placeholder="选择房支" style="width:100%"><el-option v-for="b in branches" :key="b.id" :label="b.name" :value="b.id" /></el-select></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="8"><el-form-item label="宗法"><el-select v-model="editForm.clan_type" @change="onClanTypeChange"><el-option v-for="t in clanTypes" :key="t" :label="t" :value="t" /></el-select></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="宗法">
+            <div style="display:flex;align-items:center;gap:6px;width:100%">
+              <el-select v-model="editForm.clan_type" @change="onClanTypeChange" style="flex:1"><el-option v-for="t in clanTypes" :key="t" :label="t" :value="t" /></el-select>
+              <el-tag v-if="isRuzhui(editForm)" type="warning" effect="dark" size="small">入赘/赘婿</el-tag>
+            </div>
+          </el-form-item></el-col>
           <el-col :span="8"><el-form-item label="类型"><el-select v-model="editForm.record_type" @change="onRecordTypeChange"><el-option label="内纪" value="内纪" /><el-option label="外纪" value="外纪" /></el-select></el-form-item></el-col>
         </el-row>
+        <el-alert v-if="isRuzhui(editForm)" type="warning" :closable="false" show-icon :title="ruzhuiEditHint" style="margin-bottom:12px" />
+        <!-- 自动识别：疑似入赘（赘婿）未标入赘 → 黄色提示 + 一键标记；不点也可忽略 -->
+        <el-alert v-if="ruzhuiSuspectHint" type="warning" :closable="false" show-icon style="margin-bottom:12px">
+          <template #title>{{ ruzhuiSuspectHint }}</template>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px">
+            <el-button size="small" type="warning" plain @click="markAsRuzhui">标记为入赘</el-button>
+            <el-button size="small" text @click="ignoreRuzhuiSuspect">忽略</el-button>
+            <span style="color:#909399;font-size:12px">标记后点「保存」生效；忽略则不改宗法</span>
+          </div>
+        </el-alert>
         <el-form-item>
           <template #label>
             <span class="form-label-tip">出生
@@ -98,7 +113,7 @@
                   <el-option v-if="fatherExtraOption" :key="'fe'+fatherExtraOption.id" :label="fatherExtraOption.label" :value="fatherExtraOption.id" />
                 </el-select>
                 <!-- 生母（本族成员，mother_id）：女性成员生女儿 / 无生父时用 -->
-                <el-select v-if="editForm.record_type !== '外纪' && (editForm.mother_id || !editForm.father_id)" v-model="editForm.mother_id" filterable clearable placeholder="生母（本族）" style="width:160px">
+                <el-select v-if="editForm.record_type !== '外纪' && (editForm.mother_id || !editForm.father_id)" v-model="editForm.mother_id" filterable clearable placeholder="生母（本族）" style="width:160px" @change="onMotherChange">
                   <el-option v-for="m in motherCandidates" :key="'m'+m.id" :label="`${m.name || (m.surname||'')+(m.given_name||'')}（母亲）`" :value="m.id" />
                   <el-option v-if="motherExtraOption" :key="'me'+motherExtraOption.id" :label="motherExtraOption.label" :value="motherExtraOption.id" />
                 </el-select>
@@ -137,18 +152,34 @@
                 <el-button size="small" @click="addAdoption">+ 添加父母</el-button>
               </div>
               <div v-if="generationMissing" style="color:#e6a23c;font-size:12px;margin-top:2px">
-                未填世代：生父 / 嗣父 / 嗣祖候选暂列全部男性成员；填写世代后嗣父只列上一世代（第 N-1 世），嗣祖只列上两代及以上（≤ 第 N-2 世）
+                未填世代：生父 / 嗣父 / 嗣祖候选暂列全部男性成员；填写世代后嗣父只列上一世代（第 N-1 世），嗣祖只列上两代及以上（≤ 第 N-2 世）。生父候选已列出全部男性（上一世代排在前面），选完自动推算世代，冲突时保存前会弹确认整支顺移
               </div>
             </div>
           </div>
         </el-form-item>
-        <!-- 兼祧父亲的子女归属：生父线 / 嗣父线（世系图按归属分两条线） -->
+        <!-- 新增成员：同时添加子女（保存当前成员时一起建；子女世代 = 当前成员 + 1） -->
+        <el-form-item v-if="!editForm.id" label="添加子女">
+          <div style="width:100%">
+            <div style="color:#909399;font-size:12px;margin-bottom:6px;line-height:1.7">
+              保存当前成员时一起添加下面的子女：<b>生父/生母 = 当前成员</b>，<b>世代 = 当前世代 + 1</b>（第 {{ newChildGenText }} 世），姓随当前成员。
+            </div>
+            <div v-for="(c, i) in (editForm.newChildren || [])" :key="'nc' + i" style="display:flex;gap:8px;margin-bottom:6px;align-items:center;flex-wrap:wrap">
+              <el-input v-model="c.given_name" placeholder="子女名" style="width:130px" />
+              <el-select v-model="c.gender" style="width:82px"><el-option label="男" :value="1" /><el-option label="女" :value="2" /></el-select>
+              <el-input v-model="c.rank" placeholder="排行（可空）" style="width:110px" />
+              <el-input v-model="c.birth" placeholder="出生年（可空）" style="width:110px" />
+              <span style="color:#909399;font-size:12px">姓 {{ editForm.surname || '—' }} · 第 {{ newChildGenText }} 世</span>
+              <el-button text type="danger" size="small" @click="editForm.newChildren.splice(i, 1)">删除</el-button>
+            </div>
+            <el-button size="small" @click="addNewChild">+ 添加子女</el-button>
+          </div>
+        </el-form-item>
+        <!-- 兼祧父亲的子女归属：按房列出（本房 + 每位嗣父房），保存写 lineage_adoption_id -->
         <el-form-item v-if="fatherIsJiantiao" label="归属">
-          <el-radio-group v-model="editForm.lineage_side">
-            <el-radio-button value="生父">生父线</el-radio-button>
-            <el-radio-button value="嗣父">嗣父线</el-radio-button>
+          <el-radio-group v-model="editForm.lineage_adoption_id">
+            <el-radio-button v-for="r in roomOptions" :key="'room' + r.value" :value="r.value">{{ r.label }}</el-radio-button>
           </el-radio-group>
-          <span style="margin-left:10px;color:#909399;font-size:12px">{{ fatherJiantiaoName }} 兼祧：子女归生父房 / 嗣父房，世系图分两条线</span>
+          <span style="margin-left:10px;color:#909399;font-size:12px">{{ fatherJiantiaoName }} 兼祧：子女归哪一房，世系图就挂到那一位父亲下</span>
         </el-form-item>
         <el-row :gutter="12" v-if="editForm.record_type === '外纪'">
           <el-col :span="12">
@@ -202,7 +233,8 @@ import api from '../api'
 import { normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import { canViewDNA } from '../utils/auth'
 import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
-import { isJiantiao } from '../utils/adoptInfo'
+import { isJiantiao, adoptRoomOptions, legacyRoomIdOf, LINE_FOSTER } from '../utils/adoptInfo'
+import { isRuzhui, ruzhuiWife, ruzhuiSuspectWife } from '../utils/ruzhui'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
 import { lineageParentId } from '../utils/lineage'
 import HanziPicker from './HanziPicker.vue'
@@ -250,21 +282,70 @@ const originalBranchId = ref(0)  // 打开编辑时的原房支，用于判断�
 const originalFullName = ref('')
 const compoundAsked = ref('')
 const clanTypes = ['本生', '嗣子', '兼祧', '入赘', '养子', '出继外姓']
-// 生父候选：内纪=男性 且 上一世代；外纪=全部男性。
+// 入赘/赘婿（复用 clan_type='入赘'，不新增字段）：妻没有字段可存，
+// 用「他的子女的 mother_id」推断（见 utils/ruzhui.js），在此显示可让录入者核对。
+const ruzhuiEditWife = computed(() => {
+  if (!isRuzhui(editForm)) return ''
+  const w = ruzhuiWife(editForm, props.members || [])
+  return w ? (w.name || ((w.surname || '') + (w.given_name || ''))) : ''
+})
+const ruzhuiEditHint = computed(() => {
+  if (!isRuzhui(editForm)) return ''
+  const wife = ruzhuiEditWife.value
+  const wifeTip = wife
+    ? `据子女的生母推断，妻为「${wife}」。`
+    : '妻：据其子女的「生母」自动推断（给子女填好生母即可识别，无需另填字段）。'
+  return `入赘/赘婿：复用「宗法=入赘」作标记。${wifeTip} 世系图/谱书不把他当主根或始祖；牒记式关系格写「入赘」。`
+})
+// 自动识别疑似入赘（2026-12-25）：男 + 无生父 + 子女的母亲为本谱女性 + 未标入赘。
+// 命中时显示黄色提示，可一键「标记为入赘」（只改 clan_type，保存后生效），也可忽略不改。
+const ruzhuiSuspectIgnored = ref(false)
+const ruzhuiSuspect = computed(() => {
+  if (ruzhuiSuspectIgnored.value) return null
+  if (!editForm.id) return null // 新增成员尚无子女，不可能命中
+  return ruzhuiSuspectWife(editForm, props.members || [])
+})
+const ruzhuiSuspectHint = computed(() => {
+  const w = ruzhuiSuspect.value
+  if (!w) return ''
+  const nm = w.name || ((w.surname || '') + (w.given_name || '')) || '（无姓名）'
+  return `该成员无生父、其子女的母亲为「${nm}」（本谱女性），可能是入赘（赘婿）；若不标入赘，谱书里可能被当成该支始祖。`
+})
+function markAsRuzhui() {
+  editForm.clan_type = '入赘'
+  ElMessage.success('已标记为「入赘/赘婿」，点「保存」后生效')
+}
+function ignoreRuzhuiSuspect() {
+  ruzhuiSuspectIgnored.value = true
+}
+// 生父候选（2026-12-25 放宽）：全部男性（排除本人），**上一世代排在前面**。
+// 以前只列「上一世代」——但用户要把同世的 B 设成 A 的父亲时（A=1 世、B=1 世）根本选不到 B，
+// 「选父后自动推算世代 + 冲突时整支顺移」就走不通。现在可选任意男性，选完自动把本人世代
+// 填成「父世代 + 1」，保存时再弹确认把本人/后代整支顺移。
 // 注意 `props.members || [].filter(...)` 的写法是运算符优先级 bug（filter 永远不会执行，
 // 返回的是全员）——必须用括号把 filter 挂在数组上。
+function sortCandidatesByExpectedGen(list, expectedGen) {
+  return [...list].sort((a, b) => {
+    const ga = Number(a.generation) || 0
+    const gb = Number(b.generation) || 0
+    const wa = expectedGen ? (ga === expectedGen ? 0 : 1) : 0
+    const wb = expectedGen ? (gb === expectedGen ? 0 : 1) : 0
+    if (wa !== wb) return wa - wb
+    if (ga !== gb) return ga - gb
+    return (Number(a.id) || 0) - (Number(b.id) || 0)
+  })
+}
 const fatherCandidates = computed(() => {
-  const list = props.members || []
-  if (editForm.record_type === '外纪') {
-    return list.filter(m => m.gender === 1)
-  }
+  const selfId = Number(editForm.id) || 0
+  const list = (props.members || []).filter(m => m.gender === 1 && (!selfId || Number(m.id) !== selfId))
+  if (editForm.record_type === '外纪') return sortCandidatesByExpectedGen(list, 0)
   const g = Number(editForm.generation) || 0
-  // 新增时还没填世代（null/0）：只按性别筛，别把生父候选筛空
-  return list.filter(m => m.gender === 1 && (!g || (Number(m.generation) || 0) === g - 1))
+  return sortCandidatesByExpectedGen(list, g > 0 ? g - 1 : 0)
 })
 
-// 过继候选：嗣父/养父 = 上一世代男性（与原口径一致）；嗣祖 = 上两代及以上男性（世代 ≤ 本人-2）。
-// 外纪沿用现有保守口径（只按性别筛）；未填世代时暂列全部男性，填完自动收窄。
+// 过继候选（按各自规则，保持原口径）：
+//   嗣父/养父 = 上一世代男性；嗣祖 = 上两代及以上男性（世代 ≤ 本人-2）；
+//   外纪只按性别筛；未填世代时暂列全部男性，填完自动收窄。
 function adoptCandidates(a) {
   const selfId = Number(editForm.id) || 0
   const list = (props.members || []).filter(m => !selfId || Number(m.id) !== selfId)
@@ -274,7 +355,9 @@ function adoptCandidates(a) {
     const g = Number(editForm.generation) || 0
     return list.filter(m => m.gender === 1 && (!g || (Number(m.generation) || 0) <= g - 2))
   }
-  return fatherCandidates.value.filter(m => !selfId || Number(m.id) !== selfId)
+  if (editForm.record_type === '外纪') return list.filter(m => m.gender === 1)
+  const g = Number(editForm.generation) || 0
+  return list.filter(m => m.gender === 1 && (!g || (Number(m.generation) || 0) === g - 1))
 }
 
 // 未填世代（或世代为 NaN/0）时给个明确提示：候选暂列全部男性，填完世代后自动收窄
@@ -283,11 +366,13 @@ const generationMissing = computed(() => {
   return !(Number(editForm.generation) > 0)
 })
 
+// 生母候选：同样放宽为全部女性（上一世代排前），选完自动按「母世代 + 1」推本人世代
 const motherCandidates = computed(() => {
-  const list = props.members || []
-  if (editForm.record_type === '外纪') return list.filter(m => m.gender === 2)
+  const selfId = Number(editForm.id) || 0
+  const list = (props.members || []).filter(m => m.gender === 2 && (!selfId || Number(m.id) !== selfId))
+  if (editForm.record_type === '外纪') return sortCandidatesByExpectedGen(list, 0)
   const g = Number(editForm.generation) || 0
-  return list.filter(m => m.gender === 2 && (!g || (Number(m.generation) || 0) === g - 1))
+  return sortCandidatesByExpectedGen(list, g > 0 ? g - 1 : 0)
 })
 
 // ===== 父母字段显示防御（2026-12-24）=====
@@ -432,10 +517,22 @@ function onFatherChange(fid) {
     if ((!editForm.branch_id || editForm.branch_id === 0) && father.branch_id) {
       editForm.branch_id = father.branch_id
     }
-    // 兼祧父亲才有归属；非兼祧清掉旧归属（老数据回退单线）
-    if (!isJiantiao(father)) editForm.lineage_side = ''
+    // 兼祧父亲才有归房；换父亲后原归属房作废，必须重新选房
+    editForm.lineage_side = ''
+    editForm.lineage_adoption_id = null
   }
   loadEditMotherCandidates()
+}
+
+// 选生母：与生父同规则（生母世代 + 1）；外纪不动
+function onMotherChange(mid) {
+  const m = (props.members || []).find(x => Number(x.id) === Number(mid))
+  if (!m) return
+  if (editForm.record_type === '外纪') return
+  const mg = Number(m.generation)
+  if (Number.isFinite(mg) && mg > 0) {
+    editForm.generation = Math.max(1, Math.trunc(mg) + 1)
+  }
 }
 
 function onSonChange(sid) {
@@ -472,7 +569,7 @@ function onRecordTypeChange(val) {
   } else {
     editForm.father_id = 0
     editForm.son_id = 0
-    editForm.generation = null
+    editForm.generation = editForm.id ? null : 1
   }
 }
 const motherSpouseCandidates = ref([]) // 当前成员的配偶（生母候选人）
@@ -500,6 +597,16 @@ function onAdoptKindChange(a) {
 }
 async function onAdoptFatherChange(a) {
   a.mother_id = null
+  // 世代自动推算：嗣父/养父 → 父世代 + 1；嗣祖 → 祖父世代 + 2（内纪下限 1、外纪下限 0）
+  const adoptFather = (props.members || []).find(m => Number(m.id) === Number(a.father_id))
+  if (adoptFather) {
+    const delta = (a && a.kind === '嗣祖') ? 2 : 1
+    const fg = Number(adoptFather.generation)
+    const floor = editForm.record_type === '外纪' ? 0 : 1
+    if (Number.isFinite(fg) && (editForm.record_type === '外纪' || fg > 0)) {
+      editForm.generation = Math.max(floor, Math.trunc(fg) + delta)
+    }
+  }
   const list = await loadFatherSpouses(a.father_id)
   const main = list.find(x => x.type === '正配') || list[0]
   if (main) a.mother_id = main.id
@@ -518,6 +625,19 @@ const fatherJiantiaoName = computed(() => {
   const fid = Number(editForm.father_id) || 0
   const f = (props.members || []).find(m => Number(m.id) === fid) || {}
   return f.name || ((f.surname || '') + (f.given_name || '')) || '父亲'
+})
+// 兼祧父亲的「按房」选项：本房（生父 AB）+ 每位本谱嗣父/养父那一房（value=0 或 member_adoptions.id）
+const roomOptions = computed(() => {
+  const fid = Number(editForm.father_id) || 0
+  if (!fid) return []
+  const getMember = (id) => (props.members || []).find(m => Number(m.id) === Number(id)) || null
+  const father = getMember(fid)
+  const opts = adoptRoomOptions(father, getMember)
+  const cur = Number(editForm.lineage_adoption_id) || 0
+  if (cur > 0 && !opts.some(o => Number(o.value) === cur)) {
+    opts.push({ value: cur, kind: '嗣父', label: '原归属房（已不在该父亲名下）' })
+  }
+  return opts
 })
 // 一条嗣父行的「有效」判定：选了本谱成员或填了谱外姓名，保存后才会真正入 member_adoptions
 function fosterRowFilled(a) { return !!(a && a.kind === '嗣父' && (a.father_id || String(a.father_text || '').trim())) }
@@ -577,6 +697,7 @@ function openEdit() {
   Object.keys(editForm).forEach(k => delete editForm[k])
   Object.assign(editForm, copy)
   originalBranchId.value = (props.member || {}).branch_id || 0
+  ruzhuiSuspectIgnored.value = false
   originalFullName.value = `${(props.member || {}).surname || ''}${(props.member || {}).given_name || ''}`
   compoundAsked.value = ''
   if (!editForm.surname) editForm.surname = props.familySurname || ''
@@ -598,8 +719,30 @@ function openEdit() {
   }
   // 过继/收养关系（嗣父/养父/嗣祖，可多条）
   editForm.adoptions = JSON.parse(JSON.stringify((props.member || {}).adoptions || []))
-  // 兼祧子女归属（生父线 / 嗣父线）；老数据为空
+  // 兼祧子女归属（兼容字段：生父线 / 嗣父线）；老数据为空
   editForm.lineage_side = editForm.lineage_side || ''
+  // 按房归属：已有 lineage_adoption_id 用它；老数据只有 lineage_side=嗣父 → 兼容映射到主嗣父房
+  if (editForm.id) {
+    editForm.lineage_adoption_id = Number(editForm.lineage_adoption_id) || 0
+    if (!editForm.lineage_adoption_id) {
+      const fid = Number(editForm.father_id) || 0
+      const f = fid ? (props.members || []).find(m => Number(m.id) === fid) : null
+      if (f && isJiantiao(f)) editForm.lineage_adoption_id = legacyRoomIdOf(f, editForm)
+    }
+  } else {
+    // 新增子女：先不选中（保存时若父亲兼祧则必选一房）
+    editForm.lineage_adoption_id = null
+  }
+  // 新增成员默认第 1 世（内纪）/ 0 世（外纪 1 世），用户仍可自己改；避免世代空着保存被拦
+  if (!editForm.id) {
+    if (editForm.record_type === '外纪') {
+      if (editForm.generation === undefined || editForm.generation === null || editForm.generation === '') editForm.generation = 0
+    } else if (!(Number(editForm.generation) > 0)) {
+      editForm.generation = 1
+    }
+  }
+  // 新增成员「添加子女」行（保存时一起建；编辑成员时不用）
+  if (!Array.isArray(editForm.newChildren)) editForm.newChildren = []
   // 0 不是有效 id：转成 null，选择框才会显示灰色「父 / 母」占位
   editForm.father_id = editForm.father_id || null
   editForm.mother_id = editForm.mother_id || null
@@ -659,14 +802,89 @@ function countDescendants(memberId) {
   return count
 }
 
+// ===== 新增成员：同时添加子女（2026-12-25）=====
+// 子女世代 = 当前成员世代 + 1（内纪下限 1；新成员的外纪子女仍按内纪入库，与详情页「添加子女」同口径）
+const newChildGenText = computed(() => {
+  const g = Number(editForm.generation)
+  if (!Number.isFinite(g)) return '—'
+  return String(Math.max(1, Math.trunc(g) + 1))
+})
+function addNewChild() {
+  if (!Array.isArray(editForm.newChildren)) editForm.newChildren = []
+  editForm.newChildren.push({ given_name: '', gender: 1, rank: '', birth: '' })
+}
+// 取「填了内容」的子女行（空行忽略）；只填了排行/出生年没填姓名 → 由保存前校验拦住
+function pendingNewChildren() {
+  const rows = Array.isArray(editForm.newChildren) ? editForm.newChildren : []
+  return rows.map((c, i) => {
+    const given = String(c.given_name || '').trim()
+    const rank = String(c.rank || '').trim()
+    const birth = String(c.birth || '').trim()
+    return { row: i + 1, given_name: given, gender: Number(c.gender) === 2 ? 2 : 1, rank, birth, touched: !!(given || rank || birth) }
+  }).filter(c => c.touched)
+}
+
+function escHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
+}
+
+// 世代顺移预览：向后端要「谁从几世变几世」的清单（只读，不写库）
+async function previewGenerationShift(payload) {
+  try {
+    const { data } = await api.post('/members/generation-preview', payload)
+    return data || null
+  } catch (e) {
+    return null // 预览失败不阻塞保存（新版后端保存时仍会兜底重算）
+  }
+}
+
+function generationShiftHtml(plan) {
+  const rows = Array.isArray(plan.changes) ? plan.changes : []
+  const shown = rows.slice(0, 30)
+  const html = shown.map(e => {
+    const rel = e.relation ? `（${escHtml(e.relation)}）` : ''
+    const detail = e.changed
+      ? `第 ${e.from} 世 → <b style="color:#e6a23c">第 ${e.to} 世</b>`
+      : `第 ${e.to} 世（不变）`
+    return `<div style="line-height:1.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(e.name)}${rel}：${detail}</div>`
+  }).join('')
+  const more = rows.length > shown.length ? `<div style="color:#909399">… 等共 ${rows.length} 人</div>` : ''
+  return `<div style="max-width:540px">
+    <div style="color:#606266;line-height:1.7;margin-bottom:6px">按父系层数重算整支，保存后以下成员的世代会顺移：</div>
+    <div style="max-height:300px;overflow:auto;border-top:1px solid #ebeef5;border-bottom:1px solid #ebeef5;padding:6px 0">${html}${more}</div>
+    <div style="color:#909399;font-size:12px;line-height:1.7;margin-top:6px">确认后保存并生效；点「取消」不保存。</div>
+  </div>`
+}
+
+async function confirmGenerationShift(plan) {
+  try {
+    await ElMessageBox.confirm(generationShiftHtml(plan), '世代自动顺移', {
+      dangerouslyUseHTMLString: true,
+      type: 'warning',
+      confirmButtonText: '确认并保存',
+      cancelButtonText: '取消',
+      closeOnClickModal: false
+    })
+    return true
+  } catch (e) {
+    return false
+  }
+}
+
+function showAccountPasswords(list) {
+  const html = `<div style="line-height:2">${list.map(x => `<div><b>${escHtml(x.name)}</b>：<span style="font-family:monospace">${escHtml(x.password)}</span></div>`).join('')}</div>
+    <div style="color:#909399;font-size:12px;margin-top:6px">首次登录请输入姓名与上列初始密码；登录后请尽快修改。</div>`
+  ElMessageBox.alert(html, '新增成员初始密码', { dangerouslyUseHTMLString: true, confirmButtonText: '知道了' }).catch(() => {})
+}
+
 async function saveMember() {
   await convertDate()       // 确保出生换算已执行
   await deathConvertDate()  // 卒年/卒期同样按所选历换算
   // 保存前按嗣父条数再同步一次宗法（≥2=兼祧 / =1=嗣子 / 养父=养子）
   syncClanTypeByAdoption()
-  // 新增子女且父亲是兼祧：必须选归哪一房（生父线 / 嗣父线），否则分不了两条线
-  if (!editForm.id && fatherIsJiantiao.value && !editForm.lineage_side) {
-    ElMessage.warning('请选择子女归属：生父线 / 嗣父线')
+  // 父亲是兼祧：必须选归哪一房（本房 / 嗣父房…），否则分不出「每一房自己的子嗣」
+  if (fatherIsJiantiao.value && (editForm.lineage_adoption_id === null || editForm.lineage_adoption_id === undefined || editForm.lineage_adoption_id === '')) {
+    ElMessage.warning('请选择子女归属：本房 / 嗣父房')
     return
   }
   // 复姓检测：新增/编辑成员时，姓 1 字 + 名 2 字以上且「姓+名首字」在复姓表 → 弹一次提示。
@@ -686,7 +904,17 @@ async function saveMember() {
       }
     }
   }
-  const payload = { ...editForm, lineage_side: editForm.lineage_side || '' }
+  // 归属写入：兼祧父亲 → 写 lineage_adoption_id（0=本房，>0=该房关系 id），并派生兼容字段 lineage_side；
+  // 非兼祧 → 保持旧兼容字段与已有归属房不动（单嗣父/普通出继与改前一致）
+  const roomSel = editForm.lineage_adoption_id === null || editForm.lineage_adoption_id === undefined || editForm.lineage_adoption_id === ''
+    ? null : Number(editForm.lineage_adoption_id)
+  const roomID = fatherIsJiantiao.value
+    ? (Number.isFinite(roomSel) && roomSel > 0 ? roomSel : 0)
+    : (Number.isFinite(Number(editForm.lineage_adoption_id)) && Number(editForm.lineage_adoption_id) > 0 ? Number(editForm.lineage_adoption_id) : 0)
+  const lineageSide = fatherIsJiantiao.value
+    ? (roomID > 0 ? LINE_FOSTER : '生父')
+    : (editForm.lineage_side || '')
+  const payload = { ...editForm, lineage_side: lineageSide, lineage_adoption_id: roomID }
   // 接口返回的 biography 是「生平条目聚合文本」（展示用）；members.biography 的库中原值在 biography_raw。
   // 编辑成员其他字段时把原值原样回写，避免把聚合文本覆盖进旧字段（旧字段保留作无条目时回退）。
   if (Object.prototype.hasOwnProperty.call(editForm, 'biography_raw')) {
@@ -695,7 +923,7 @@ async function saveMember() {
   delete payload.biography_raw
   // 纯 UI / 只读提示字段，不提交给后端
   ;['parent_ref_fixed', 'father_ref_is_female', '_parentRefFixed', '_parentRefFixedName',
-    '_fatherRefIsFemale', '_fatherRefIsFemaleName'].forEach(k => { delete payload[k] })
+    '_fatherRefIsFemale', '_fatherRefIsFemaleName', 'newChildren'].forEach(k => { delete payload[k] })
   // 选择框空着是 null，提交前统一回 0
   ;['father_id', 'mother_id', 'mother_spouse_id', 'son_id'].forEach(k => { if (!payload[k]) payload[k] = 0 })
   if (Array.isArray(payload.adoptions)) {
@@ -732,6 +960,24 @@ async function saveMember() {
       } catch { return }
     }
   }
+  // 新增成员「添加子女」：保存前校验（只填排行/出生年没填姓名 → 拦住；内纪要先有世代）
+  const childRows = !editForm.id ? pendingNewChildren() : []
+  const childNoName = childRows.filter(c => !c.given_name)
+  if (childNoName.length) {
+    ElMessage.warning(`添加子女：第 ${childNoName.map(c => c.row).join('、')} 行缺少姓名`)
+    return
+  }
+  if (childRows.length && editForm.record_type !== '外纪' && !(Number(editForm.generation) >= 1)) {
+    ElMessage.warning('请先填写当前成员的世代，再添加子女（子女世代 = 当前 + 1）')
+    return
+  }
+  // 世代顺移预览（2026-12-25）：保存前向后端要「谁从几世变几世」的清单；
+  // 有顺移 → 弹窗确认（可取消，取消则不保存）。后端保存时仍按同口径重算（绕过前端也生效）。
+  const genPlan = await previewGenerationShift(payload)
+  if (genPlan && Array.isArray(genPlan.changes) && genPlan.changes.some(x => x.changed)) {
+    const ok = await confirmGenerationShift(genPlan)
+    if (!ok) return
+  }
   let r
   try {
     if (editForm.id) { r = await api.put(`/members/${editForm.id}`, payload) }
@@ -741,12 +987,70 @@ async function saveMember() {
     ElMessage.error('保存失败：' + msg)
     return
   }
-  if (r.data && r.data.draft) { emit('update:modelValue', false); ElMessage.success(r.data.message || '已提交审核'); return }
+  if (r.data && r.data.draft) {
+    emit('update:modelValue', false)
+    ElMessage.success(r.data.message || '已提交审核')
+    if (childRows.length) ElMessage.warning('子女需等审核通过后再添加到该成员（成员详情 → 添加子女）')
+    return
+  }
+  // 新增成员成功后，紧接着把「添加子女」里的子女一起建好（世代 = 当前成员 + 1）
+  const createdParent = r.data || {}
+  const passwords = []
+  if (createdParent.account_password) passwords.push({ name: createdParent.name || payload.name || '', password: createdParent.account_password })
+  const childErrors = []
+  let childCount = 0
+  if (!editForm.id && childRows.length) {
+    const parentID = Number(createdParent.id) || 0
+    const parentSurname = createdParent.surname || payload.surname || ''
+    const parentGenRaw = Number(createdParent.generation)
+    const parentGen = Number.isFinite(parentGenRaw) ? Math.trunc(parentGenRaw) : Math.trunc(Number(editForm.generation) || 0)
+    const childGen = Math.max(1, parentGen + 1)
+    const parentIsFemale = Number(createdParent.gender != null ? createdParent.gender : editForm.gender) === 2
+    for (const c of childRows) {
+      const childPayload = {
+        surname: parentSurname,
+        given_name: c.given_name,
+        name: parentSurname + c.given_name,
+        gender: c.gender,
+        rank: c.rank,
+        birth_calendar: 'solar',
+        birth_gregorian: /^\d{4}$/.test(c.birth) ? c.birth : '',
+        death_gregorian: '',
+        father_id: parentIsFemale ? 0 : parentID,
+        mother_id: parentIsFemale ? parentID : 0,
+        mother_spouse_id: 0,
+        generation: childGen,
+        generation_word: '',
+        clan_type: '本生',
+        record_type: '内纪',
+        lineage_side: '',
+        lineage_adoption_id: 0,
+        branch_id: createdParent.branch_id || payload.branch_id || 0,
+        branch: createdParent.branch || payload.branch || '',
+        zi: '', hao: '', adoptions: [],
+        native_place: '', current_place: '', phone: '', occupation: '', education: '', title: '', burial_place: '', married_out: ''
+      }
+      try {
+        const cr = await api.post('/members', childPayload)
+        if (cr.data && cr.data.draft) { childErrors.push(`「${c.given_name}」已提交审核`); continue }
+        childCount++
+        if (cr.data && cr.data.account_password) passwords.push({ name: cr.data.name || childPayload.name, password: cr.data.account_password })
+      } catch (e2) {
+        childErrors.push(`「${c.given_name}」：${e2?.response?.data?.error || e2.message || '保存失败'}`)
+      }
+    }
+  }
   emit('update:modelValue', false)
-  if (r?.data?.account_password) {
-    acctPw.value = { visible: true, name: r.data.name || editForm.name || '', password: r.data.account_password }
+  const shifted = Array.isArray(createdParent.generation_changes) ? createdParent.generation_changes.filter(x => x.changed).length : 0
+  if (childErrors.length) {
+    ElMessage.error(`成员已保存，但部分子女未添加：${childErrors.join('；')}`)
   } else {
-    ElMessage.success('已保存')
+    ElMessage.success(`已保存${childCount ? `（含 ${childCount} 名子女）` : ''}${shifted ? `，世代顺移 ${shifted} 人` : ''}`)
+  }
+  if (passwords.length === 1) {
+    acctPw.value = { visible: true, name: passwords[0].name, password: passwords[0].password }
+  } else if (passwords.length > 1) {
+    showAccountPasswords(passwords)
   }
   emit('saved')
 }

@@ -57,8 +57,8 @@ func rankNumber(s string) int {
 			return n
 		}
 	}
-	// ② 传统称谓
-	if strings.ContainsAny(s, "长長") {
+	// ② 传统称谓（「元子」= 长子，与前端 utils/rank.js 同口径）
+	if strings.ContainsAny(s, "长長元") {
 		return 1
 	}
 	if strings.Contains(s, "次") {
@@ -67,6 +67,10 @@ func rankNumber(s string) int {
 	// ③ 中文数字：「行一」→1、「十五」→15、「廿三」→23
 	if n := cnNumeralValue(s); n > 0 {
 		return n
+	}
+	// ④ 幼子/末子排最后（99，与前端 utils/rank.js、rankNumFor 同口径）
+	if strings.ContainsAny(s, "幼末") {
+		return 99
 	}
 	return 0
 }

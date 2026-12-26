@@ -19,7 +19,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 	mq := `SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
-		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side
+		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'), lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone, dna_haploid, dna_diploid, dna_mito, lineage_side, COALESCE(lineage_adoption_id,0)
 		FROM members`
 	if bcond != "" {
 		mq += " WHERE " + bcond
@@ -64,7 +64,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 			&m.ClanType, &m.RecordType, &m.FosterFatherID, &m.BirthFatherText, &m.BirthCalendar, &m.BirthGregorian, &m.BirthLunar, &m.BirthGanzhi, &m.BirthEra,
 			&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra,
 			&m.BirthHour, &m.DeathHour, &m.DeathCalendar, &m.Lifespan,
-			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide); err != nil {
+			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography, &m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide, &m.LineageAdoptionID); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -81,13 +81,14 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 
 	// 过继/收养关系（树图要按「承嗣父」双向挂载，并标出继/入继）
 	adoptByMember := map[int64][]Adoption{}
-	if ars, aerr := h.DB.Query(`SELECT a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父')
+	if ars, aerr := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父'), COALESCE(a.note,'')
 		FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id
 		ORDER BY a.member_id, a.sort_order, a.id`); aerr == nil {
 		for ars.Next() {
 			var mid int64
 			var a Adoption
-			if ars.Scan(&mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind) == nil {
+			if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind, &a.Note) == nil {
+				markAdoptionReadFields(mid, &a)
 				adoptByMember[mid] = append(adoptByMember[mid], a)
 			}
 		}

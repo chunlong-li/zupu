@@ -14,7 +14,26 @@ VERSION="${ADVERTISE_VERSION:-}"
 # 服务名只留 ASCII 安全字符（avahi 不允许中文，会被替换成下划线）
 NAME=$(echo "$NAME" | tr -cd 'A-Za-z0-9._-')
 [ -n "$NAME" ] || NAME=zupu
+# 端口自动探测：容器重建时会重新探测，族谱系统改了端口也能跟上
+if [ "${ADVERTISE_PORT:-auto}" = "auto" ] || [ "${ADVERTISE_AUTO:-0}" = "1" ]; then
+  if det=$(detect_port); then
+    PORT="$det"
+    echo "[mdns] 探测到族谱服务端口：$PORT"
+  else
+    echo "[mdns] 未探测到族谱服务，沿用 $PORT"
+  fi
+fi
 INSTANCE="$NAME-$PORT"
+
+detect_port() {
+  # 自动探测：在宿主机本地找哪个端口在响应族谱的 /health
+  for p in ${ADVERTISE_PROBE_PORTS:-8888 8080 8889 8090 8000 9000 80}; do
+    if curl -fsS -m 1 "http://127.0.0.1:$p/health" >/dev/null 2>&1; then
+      echo "$p"; return 0
+    fi
+  done
+  return 1
+}
 
 publish_loop() {
   while true; do

@@ -12,7 +12,9 @@
                 <el-avatar v-if="member.portrait" :src="thumbUrl(member.portrait, 120)" :size="48" shape="square" class="avatar" />
                 <span class="serif">{{ member.name || (member.surname || '') + (member.given_name || '') }}</span>
                 <el-button v-if="canEdit()" size="small" text type="primary" @click="openRename">改名</el-button>
-                <span class="tag" v-if="member.clan_type !== '本生'">{{ member.clan_type }}</span>
+                <el-tag v-if="isRuzhui(member)" type="warning" effect="dark" size="small" class="ruzhui-tag">入赘/赘婿</el-tag>
+                <el-tag v-else-if="ruzhuiSuspectWifeMember" type="warning" effect="plain" size="small" class="ruzhui-tag" title="疑似入赘（赘婿）：无生父、子女母亲为本谱女性，宗法未标「入赘」；点「编辑」可一键标记">疑似入赘</el-tag>
+                <span class="tag" v-else-if="member.clan_type !== '本生'">{{ member.clan_type }}</span>
               </div>
               <el-tooltip v-if="canEdit()" placement="top" content="迁居外地失联：不列入「生日/祭日」，世系图按老谱标注「殁葬失考，子嗣失考」">
                 <span class="flag-group">
@@ -41,6 +43,9 @@
             <div class="info-item"><span class="label">性别</span><span>{{ genderText(member.gender) }}</span></div>
             <div class="info-item" v-if="member.zodiac"><span class="label">生肖</span><span>{{ member.zodiac }}</span></div>
             <div class="info-item"><span class="label">宗法类型</span><span>{{ member.clan_type }}</span></div>
+            <div class="info-item" v-if="isRuzhui(member)"><span class="label">入赘</span><span>赘婿（不列始祖）</span></div>
+            <div class="info-item" v-if="isRuzhui(member) && ruzhuiWifeLabel"><span class="label">妻（据子女推断）</span><span>{{ ruzhuiWifeLabel }}</span></div>
+            <div class="info-item" v-if="!isRuzhui(member) && ruzhuiSuspectWifeMember"><span class="label">疑似入赘</span><span>无生父，子女母亲为「{{ ruzhuiSuspectWifeName }}」（本谱女性）；未标入赘时谱书可能视为该支始祖</span></div>
             <div class="info-item"><span class="label">族谱分类</span><span>{{ member.record_type || '内纪' }}</span></div>
             <div class="info-item" v-for="a in (member.adoptions || [])" :key="'ad'+a.id">
               <span class="label">{{ a.kind }}</span>
@@ -583,7 +588,8 @@ import HanziPicker from '../components/HanziPicker.vue'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
 import { genderText } from '../utils/gender'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
-import { isJiantiao, zuNames } from '../utils/adoptInfo'
+import { isJiantiao, zuNames, childRoomLabel } from '../utils/adoptInfo'
+import { isRuzhui, ruzhuiWife, ruzhuiSuspectWife } from '../utils/ruzhui'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
 import { MARITAL_OPTIONS, sortSpousesByOrder, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, spouseMarkSuffix, parseSpouseSortOrder, spouseOrderRange, spouseTypeRank } from '../utils/spouseStatus'
 
@@ -668,6 +674,22 @@ const spouses = ref([])
 const children = ref([])
 const allMembers = ref([])
 const branches = ref([])
+// 入赘者的妻：members 没有 wife_id 字段，用「他的子女的 mother_id」推断（见 utils/ruzhui.js）；
+// 推断不出时退回他本人配偶记录的第一任。
+const ruzhuiWifeLabel = computed(() => {
+  if (!isRuzhui(member)) return ''
+  const w = ruzhuiWife(member, allMembers.value) || (spouses.value || [])[0]
+  if (!w) return ''
+  const nm = w.name || ((w.surname || '') + (w.given_name || ''))
+  return nm || ''
+})
+// 疑似入赘（赘婿）未标入赘：男 + 无生父 + 子女母亲为本谱女性 + clan_type 未标入赘
+const ruzhuiSuspectWifeMember = computed(() => ruzhuiSuspectWife(member, allMembers.value))
+const ruzhuiSuspectWifeName = computed(() => {
+  const w = ruzhuiSuspectWifeMember.value
+  if (!w) return ''
+  return w.name || ((w.surname || '') + (w.given_name || '')) || '（无姓名）'
+})
 const relations = ref({})
 // 嗣祖：本人「出继X为嗣孙」的详情文案（与后端 adoptionText 同口径）
 const zuAdoptText = computed(() => {
@@ -1317,21 +1339,77 @@ async function convertDate() {
 // 兼祧父亲的子女：显示归生父线 / 嗣父线（老数据空 = 不显示）
 function childSideLabel(ch) {
   if (!isJiantiao(member)) return ''
+  const label = childRoomLabel(member, ch, id => (allMembers.value || []).find(m => Number(m.id) === Number(id)))
+  if (label) return label
   const v = String((ch && ch.lineage_side) || '')
   if (v === '生父') return '生父线'
   if (v === '嗣父') return '嗣父线'
   return ''
 }
 
+// 女成员的女婿在成员表里能按姓名找到（男成员）时，用它作子女的生父；
+// 找不到（只是 spouse 记录）则 father_id=0 + birth_father_text=女婿姓名（现有字段，不新增列）。
+function findHusbandMember(spouse) {
+  if (!spouse) return null
+  const name = String(spouse.name || ((spouse.surname || '') + (spouse.given_name || '')) || '').trim()
+  if (!name) return null
+  const myGen = Number(member.generation) || 0
+  const list = (allMembers.value || []).filter(m =>
+    Number(m.id) !== Number(memberId) &&
+    Number(m.id) !== Number(member.father_id || 0) && // 不把父亲误当女婿
+    Number(m.gender) === 1 &&
+    String(m.name || ((m.surname || '') + (m.given_name || '')) || '').trim() === name
+  )
+  if (!list.length) return null
+  // 同名时：优先带「入赘」标记 → 世代相同/相邻 → id 小者
+  const score = (m) => {
+    const g = Number(m.generation) || 0
+    const genScore = (myGen > 0 && g === myGen) ? 0 : (myGen > 0 && Math.abs(g - myGen) === 1 ? 1 : 2)
+    return (isRuzhui(m) ? 0 : 10) + genScore
+  }
+  return [...list].sort((a, b) => score(a) - score(b) || Number(a.id) - Number(b.id))[0]
+}
+
 function openAddChild() {
   editingNew.value = true
-  // 使用与编辑/新增成员相同的弹窗，预填父亲为当前成员
-  const autoMotherId = motherSpouseCandidates.value.length > 0 ? motherSpouseCandidates.value[0].id : 0
-  // 女性成员且没有配偶：直接「添加子女」时不算父亲，应写进母亲字段（mother_id=本人 id）。
-  // 原来无条件把当前成员 id 写进 father_id，女性 id 就落到了生父，编辑弹窗里生父下拉按性别
-  // 过滤找不到她，只能显示原始 id（144）。有配偶时保持旧口径（father_id + mother_spouse_id）不变。
-  const femaleNoSpouse = Number(member.gender) === 2 &&
-    (spouses.value || []).length === 0 && (motherSpouseCandidates.value || []).length === 0
+  // 使用与编辑/新增成员相同的弹窗
+  const spouseList = (motherSpouseCandidates.value && motherSpouseCandidates.value.length)
+    ? motherSpouseCandidates.value
+    : (spouses.value || [])
+  const autoSpouseId = motherSpouseCandidates.value.length > 0 ? motherSpouseCandidates.value[0].id : 0
+  const isFemale = Number(member.gender) === 2
+  const femaleNoSpouse = isFemale && spouseList.length === 0
+  // 父母口径（2026-12-25 改）：
+  //   · 男成员：生父=本人，生母=本人的第一任配偶（mother_spouse_id，旧口径不变）。
+  //   · 女成员无配偶：生母=本人（旧口径不变）。
+  //   · 女成员有配偶（原先把「女儿」写进 father_id + 女婿的配偶行写进 mother_spouse_id，语义反了）：
+  //       生母 = 女儿本人（mother_id）；
+  //       生父 = 女婿若在成员表（男成员，姓名匹配）→ father_id=女婿；
+  //              若只是 spouse 记录 → father_id=0，birth_father_text=女婿姓名（与「生父（谱外）」同字段）。
+  let childFatherId = null
+  let childMotherId = null
+  let childMotherSpouseId = null
+  let childBirthFatherText = ''
+  let husbandMember = null
+  if (isFemale) {
+    childMotherId = parseInt(memberId)
+    if (!femaleNoSpouse) {
+      const husband = spouseList.find(s => s && s.type === '正配') || spouseList[0]
+      husbandMember = findHusbandMember(husband)
+      if (husbandMember) {
+        childFatherId = husbandMember.id
+      } else if (husband) {
+        childBirthFatherText = String(husband.name || ((husband.surname || '') + (husband.given_name || '')) || '').trim()
+      }
+    }
+  } else {
+    childFatherId = parseInt(memberId)
+    childMotherSpouseId = autoSpouseId || null
+  }
+  const baseGen = Math.max(
+    Number.isFinite(Number(member.generation)) ? Math.trunc(Number(member.generation)) : 0,
+    husbandMember && Number.isFinite(Number(husbandMember.generation)) ? Math.trunc(Number(husbandMember.generation)) : 0
+  )
   Object.assign(editForm, {
     id: 0,
     // 开关开时子女默认随父亲的姓（外姓父亲的孩子别一律填本族姓，会拼成「李陈某某」）；
@@ -1344,21 +1422,23 @@ function openAddChild() {
     birth_date: '',
     birth_gregorian: '',
     birth_lunar: '',
-    birth_father_text: '',
+    birth_father_text: childBirthFatherText,
     adoptions: [],
     birth_ganzhi: '',
     birth_era: '',
     death_gregorian: '',
-    father_id: femaleNoSpouse ? null : parseInt(memberId),
-    mother_id: femaleNoSpouse ? parseInt(memberId) : null,
-    mother_spouse_id: femaleNoSpouse ? null : (autoMotherId || null),
+    father_id: childFatherId,
+    mother_id: childMotherId,
+    mother_spouse_id: childMotherSpouseId,
     adoptions: [],
     foster_father_id: 0,
-    // 世代防御：member.generation 缺失/NaN 时按 1 兜底（NaN→JSON null→后端 0）
-    generation: Math.max(1, (Number.isFinite(Number(member.generation)) ? Math.trunc(Number(member.generation)) : 0) + 1),
+    // 世代防御：member.generation 缺失/NaN 时按 1 兜底（NaN→JSON null→后端 0）；
+    // 女婿在成员表时按「女儿 / 女婿世代较大者 + 1」，避免选中生父后立刻世代冲突顺移
+    generation: Math.max(1, baseGen + 1),
     generation_word: '',
     clan_type: '本生',
     lineage_side: '',
+    lineage_adoption_id: null,
     record_type: '内纪',
     branch_id: member.branch_id || 0,
     branch: member.branch || '',

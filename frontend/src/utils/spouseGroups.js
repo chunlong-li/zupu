@@ -20,8 +20,11 @@
  * 若显式指向的配偶被视图过滤掉，则该子女不做推断、归父亲直连（避免错归到别的配偶名下）。
  */
 
-import { isJiantiao } from './adoptInfo'
-import { SPOUSE_TYPE_ORDER, spouseTypeRank } from './spouseStatus'
+import { isJiantiao, LINE_BIRTH, LINE_FOSTER, normalizeLineSide } from './adoptInfo.js'
+import { SPOUSE_TYPE_ORDER, spouseTypeRank } from './spouseStatus.js'
+
+// 房线口径定义在 adoptInfo（那边不依赖本模块，避免循环引用）；这里再导出给各视图沿用旧路径
+export { LINE_BIRTH, LINE_FOSTER, normalizeLineSide }
 
 /* =====================================================================
  * 兼祧子女「按归属分两房」（2026-12-22 属主定）
@@ -31,26 +34,24 @@ import { SPOUSE_TYPE_ORDER, spouseTypeRank } from './spouseStatus'
  *   - 嗣父线在更高一层单独连线（与「继配/侧室」同一套分层机制）；
  *   - 所有子女都没填归属 → 不分线，外观与改前完全一致（老数据回退）。
  * ===================================================================== */
-export const LINE_BIRTH = '生父'
-export const LINE_FOSTER = '嗣父'
-
-export function normalizeLineSide(v) {
-  const s = String(v == null ? '' : v).trim()
-  if (s === '生父' || s === '生父线' || s === 'birth') return LINE_BIRTH
-  if (s === '嗣父' || s === '嗣父线' || s === 'foster') return LINE_FOSTER
-  return ''
+// 已经按房落位的子女（lineage_adoption_id>0）在树上是挂在「那一房副本」下的：
+// 该副本本身就是一个独立的房，所以房内不再按旧「生父线/嗣父线」再分两条线，
+// 按正常父子主线画（新的按房挂载 / 母亲分组照旧）。老数据没有房号，仍走旧的 lineage_side 分线。
+function roomResolved(child) {
+  return !!(child && child._roomResolved)
 }
 
-// 是否启用两房分线：父亲是兼祧，且至少一个子女填了归属
+// 是否启用两房分线：父亲是兼祧，且至少一个子女填了（旧的、未落房的）归属
 export function lineSplitActive(children = [], father = null) {
   if (!isJiantiao(father)) return false
-  return (children || []).some(c => normalizeLineSide(c && c.lineage_side) !== '')
+  return (children || []).some(c => !roomResolved(c) && normalizeLineSide(c && c.lineage_side) !== '')
 }
 
 // 子女的房属线：没填按生父线；父亲不是兼祧 / 老数据没有归属时不分线
 export function childLineSide(child, father, children = null) {
   if (!isJiantiao(father)) return ''
   if (children && !lineSplitActive(children, father)) return ''
+  if (roomResolved(child)) return LINE_BIRTH
   return normalizeLineSide(child && child.lineage_side) || LINE_BIRTH
 }
 
@@ -58,9 +59,10 @@ export function isFosterLineGroup(g) {
   return !!(g && g.line === LINE_FOSTER)
 }
 
-// 子女所属房线序号：生父线=0，嗣父线=1（父亲非兼祧 / 未填归属一律 0）
+// 子女所属房线序号：生父线=0，嗣父线=1（父亲非兼祧 / 已按房落位 / 未填归属一律 0）
 export function lineGroupRank(child, father) {
   if (!isJiantiao(father)) return 0
+  if (roomResolved(child)) return 0
   return normalizeLineSide(child && child.lineage_side) === LINE_FOSTER ? 1 : 0
 }
 
@@ -169,7 +171,7 @@ export function groupChildrenByMother(children = [], father, options = {}) {
     const sp = motherSpouseOf(ch, father, options)
     const si = sp ? visible.findIndex((s) => sameSpouse(s, sp)) : -1
     // 两房分线启用时：生父线（含未填归属的老数据）与嗣父线各自成组，组内再按母亲分
-    const line = split ? (normalizeLineSide(ch && ch.lineage_side) || LINE_BIRTH) : ''
+    const line = split ? (roomResolved(ch) ? LINE_BIRTH : (normalizeLineSide(ch && ch.lineage_side) || LINE_BIRTH)) : ''
     const key = (split ? line : '') + '|' + (si >= 0 ? 's' + si : 'd')
     let g = byKey.get(key)
     if (!g) {

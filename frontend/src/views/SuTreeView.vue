@@ -26,11 +26,13 @@
             <el-dropdown-item command="svg">📐 SVG（矢量图）</el-dropdown-item>
             <el-dropdown-item command="svgFont">📐 SVG（内嵌字体）</el-dropdown-item>
             <el-dropdown-item command="pdf">🖨️ PDF（打印用）</el-dropdown-item>
+            <el-dropdown-item command="canvasPdf">♾️ 无限画布 PDF（整图一页）</el-dropdown-item>
             <el-dropdown-item command="pagedPrint" divided>🖨️ 分页打印（A3/A4 分页 · 卷轴 · 索引页）</el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
       <span class="hint">垂珠吊线 · 父子竖线、兄弟横线 · 滚轮/双指缩放 · 拖拽平移 · 点击看详情</span>
+      <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
 
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown">
@@ -56,7 +58,8 @@
           <!-- 外纪/内纪分界线 -->
           <line v-if="waijiBoundaryY" :x1="SIDE_MARGIN" :x2="contentW - SIDE_MARGIN" :y1="waijiBoundaryY" :y2="waijiBoundaryY" stroke="#8c5a3c" stroke-width="1.2" stroke-dasharray="8,4" opacity="0.5" />
           <!-- 节点 -->
-          <g v-for="n in layoutNodes" :key="n.id" class="s-node-group">
+          <g v-for="n in layoutNodes" :key="n._uid || n.id" class="s-node-group"
+             :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0">
             <g class="s-node" @click="showMember(n)">
               <!-- 主成员框 -->
               <rect :x="n.x" :y="n.y" :width="NODE_W" :height="NODE_H" rx="4"
@@ -121,12 +124,17 @@
             </g>
           </g>
           <!-- 出继 / 入继 / 收养 / 失考 / 无嗣：竖排在框的左侧，按短语分列 -->
-          <g v-for="n in annotNodes" :key="'mk' + (n._uid || n.id)">
+          <g v-for="n in annotNodes" :key="'mk' + (n._uid || n.id)" class="annot-group"
+             :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0">
             <text v-for="(col, ci) in n.mkCols" :key="ci">
               <tspan v-for="(ch, li) in col" :key="li"
                 :x="n.x - 10 - ci * 13" :y="n.y + 12 + li * 12"
-                text-anchor="middle" font-size="11" fill="#8c5a3c">{{ ch }}</tspan>
+                text-anchor="middle" font-size="11" :fill="n.mkColor || '#8c5a3c'">{{ ch }}</tspan>
             </text>
+            <circle v-for="(d, di) in n.mkDots" :key="'md' + di"
+                    :cx="n.x - 10 + (di - (n.mkDots.length - 1) / 2) * 8"
+                    :cy="n.y + 12 + (n.mkCols && n.mkCols[0] ? n.mkCols[0].length : 0) * 12 + 3" r="2.6"
+                    :fill="d.color" class="adopt-dot" :data-rel="d.key || null"><title>{{ d.title }}</title></circle>
           </g>
         </g>
       </svg>
@@ -193,7 +201,7 @@ import api from '../api'
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
-import { exportHighResPng, exportVectorSvg, exportPrintPDF } from '../utils/treeExport'
+import { exportHighResPng, exportVectorSvg, exportPrintPDF, exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
 import { rowsFromNodes } from '../utils/printPaging'
 import { branchCtx } from '../utils/branchContext'
@@ -202,10 +210,12 @@ import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { formatLifeDates } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR_TRAD } from '../utils/memberFlags'
-import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
+import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
+import { isRuzhui, ruzhuiMark } from '../utils/ruzhui'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive, sortSpousesByOrder } from '../utils/spouseGroups'
 import { spouseMaritalMark, spouseStatusLabel } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
+import { compareSiblings } from '../utils/rank'
 
 const router = useRouter()
 
@@ -214,6 +224,8 @@ const inferMother = ref(false)   // 無母歸正配（全域設定 mother_defaul
 const branches = ref([])
 const branchFilter = ref('all') // 'all' = 全部，'unassigned' = 未分房，数字 = 房支 id
 const extraShowIds = ref([]) // 选择「不加入但显示」时额外显示的未分房后代 id
+const hasAdoptMark = computed(() => (members.value || []).some(m => Array.isArray(m.adoptions) && m.adoptions.length > 0))
+
 const visibleMembers = computed(() => {
   const v = branchFilter.value
   if (v === 'all') return members.value
@@ -277,51 +289,82 @@ const tree = computed(() => {
 
   // 2. 挂父子关系；找不到父的作为根（含断代/始祖）
   const roots = []
-  // 出继/入继/收养：承嗣父下挂本人（带子嗣），生父下挂一个「出继」副本（不带子嗣）
+  // 出继/入继/收养/兼祧：每个成员在树上有 1~N 份同人节点（本人 + 出继副本 + 兼祧其余嗣父副本）；
+  // 子嗣按 lineage_side 挂到父亲对应的那一份（生父线 → 生父支那份；嗣父线 → 本人那份 = 主嗣父位），
+  // 每个子嗣只挂一份（见 utils/adoptInfo 的 adoptHangSlots / adoptHangTarget）。
+  const posOf = new Map()   // 成员 id → { self, bio }（bio = 独立的生父支副本，没有 = null）
+  const holders = []        // 本人 + 各副本（都可能有子嗣：兄弟排序、连线都要遍历）
+  const pending = []        // { node, fatherId, rel }，第二遍按位挂
   byId.forEach(node => {
     if (node.clan_type === '出继外姓') node._outMark = '出继外姓'
     const bioId = lineageParentId(node) // 无生父时取生母（女性成员生女儿）
-    const adoptId = node.adopt_father_id || 0
-    const useAdopt = adoptId > 0 && adoptId !== bioId && byId.has(adoptId)
-    if (useAdopt) {
-      byId.get(adoptId).children.push(node)
-      node._inMark = adoptInMark(node, bioId > 0)
-      node._outMark = node._outMark || ''
-      if (bioId > 0 && byId.has(bioId)) {
-        byId.get(bioId).children.push({ ...node, children: [], _outMark: '出继', _inMark: '', _uid: node.id + '-out' })
+    const hang = adoptHangSlots(node, id => byId.has(id))
+    // 配对颜色：同一条过继关系两侧（出继/入继）同色
+    const adoptMarks = adoptMarksOf(node)
+    const inMark = () => adoptInMark(node, bioId > 0)
+    const inFields = (p) => ({
+      _inMark: inMark(),
+      _inColor: p ? p.color : '',
+      _adoptDots: adoptMarks.dots
+    })
+    // 该子女已按房落位（新数据）→ 房内按正常主线画，不再用旧「生父线/嗣父线」两线分层
+    node._roomResolved = Number(node.lineage_adoption_id) > 0
+    const pos = { self: node, bio: null, rooms: new Map() }
+    posOf.set(node.id, pos)
+    holders.push(node)
+    hang.slots.forEach(s => {
+      if (s.slot === 'self') {
+        if (s.point) Object.assign(node, inFields(s.point))
+        else if (!hang.plan.primary && hasZu(node)) Object.assign(node, inFields(null), { _inMark: zuMark(node), _inColor: adoptMarks.color })
+        node._outMark = node._outMark || ''
+        if (s.roomId > 0) pos.rooms.set(s.roomId, node)
+        pending.push({ node, fatherId: s.fatherId, rel: s.rel, roomId: Number(node.lineage_adoption_id) || 0 })
+      } else if (s.slot === 'bio') {
+        const cp = {
+          ...node, children: [], _outMark: '出继', _inMark: '',
+          _outColor: hang.plan.primary.color, _adoptOut: true,
+          _adoptDots: adoptMarks.dots, _uid: node.id + '-out'
+        }
+        pos.bio = cp
+        holders.push(cp)
+        pending.push({ node: cp, fatherId: s.fatherId, rel: s.rel, roomId: Number(node.lineage_adoption_id) || 0 })
+      } else {
+        // 兼祧其余每位本谱承嗣父：同人副本（自己的关系颜色，key 用 _uid 区分）
+        const cp = {
+          ...node, children: [], _outMark: '',
+          _inMark: inMark(), _inColor: s.point.color, _adoptDots: adoptMarks.dots,
+          _adoptCopy: true, _adoptTarget: s.fatherId, _uid: node.id + '-adopt-' + s.fatherId
+        }
+        if (s.roomId > 0) pos.rooms.set(s.roomId, cp)
+        holders.push(cp)
+        pending.push({ node: cp, fatherId: s.fatherId, rel: s.rel, roomId: Number(node.lineage_adoption_id) || 0 })
       }
-    } else if (bioId && byId.has(bioId)) {
-      // 嗣祖（孙辈过继给祖辈）：不改树挂载（仍跟生父，避免隔代断行），只在本人名下标注「嗣孙」
-      if (hasZu(node)) node._inMark = zuMark(node)
-      byId.get(bioId).children.push(node)
-    } else {
-      if (hasZu(node)) node._inMark = zuMark(node)
-      roots.push(node)
-    }
+    })
+  })
+  // 第二遍：挂到「父亲对应的那一份」（指定了房号 → 该房副本；否则按老规则）
+  pending.forEach(({ node, fatherId, rel, roomId }) => {
+    const t = adoptHangTarget(fatherId, rel, posOf, byId, roomId)
+    if (t && t !== node) t.children.push(node)
+    else roots.push(node)
   })
 
   // 3. 兄弟按长幼排序：先按母亲分组（不同母亲连续，连线才能分开且不交叉），
-  //    组内按排行数字，否则按 id。规则见 utils/spouseGroups.js。
+  //    组内按统一口径 utils/rank.js（排行 → 出生 → id）。规则见 utils/spouseGroups.js。
   function sortSiblings(arr, father) {
-    const rankNum = r => {
-      if (!r || !r.rank) return null
-      const m = String(r.rank).match(/(\d+)/)
-      return m ? parseInt(m[1], 10) : null
-    }
     const mg = (m) => father
       ? motherGroupIndex(m, father, { spouses: spouseList(father), allSpouses: father.spouses || [], infer: inferMother.value })
       : 0
-    arr.sort((a, b) => {
-      const ga = mg(a), gb = mg(b)
-      if (ga !== gb) return ga - gb
-      const ra = rankNum(a), rb = rankNum(b)
-      if (ra != null && rb != null) return ra - rb
-      if (ra != null) return -1
-      if (rb != null) return 1
-      return a.id - b.id
-    })
+    arr.sort((a, b) => mg(a) - mg(b) || compareSiblings(a, b))
   }
-  byId.forEach(node => sortSiblings(node.children, node))
+  holders.forEach(node => sortSiblings(node.children, node))
+
+  // 兜底：数据成环 / 父位异常导致没挂上的那一份也别丢人 → 当根
+  {
+    const reach = new Set()
+    const walk = (n) => { if (reach.has(n)) return; reach.add(n); (n.children || []).forEach(walk) }
+    roots.forEach(walk)
+    holders.forEach(n => { if (!reach.has(n)) { roots.push(n); walk(n) } })
+  }
 
   // 多根时按世代再按 id 排序
   roots.sort((a, b) => a.generation - b.generation || a.id - b.id)
@@ -433,6 +476,7 @@ const tree = computed(() => {
     const nodeX = x - unitW / 2
     layoutNodes.push({
       ...node,
+      _src: node,   // 布局节点 ← 原树节点（兼祧多副本同 id，连线按对象身份对应）
       x: nodeX,
       y,
       unitW,
@@ -466,9 +510,13 @@ const tree = computed(() => {
   layoutNodes.forEach(n => {
     const noKids = !(n.children && n.children.length)
     let txt = ''
+    let color = ''
+    let dots = []
     if (n.lost_contact) txt = lostContactText(memberKnown(n), !noKids, false)
+    else if (n._adoptOut) { txt = n._outMark; color = n._outColor || ''; dots = n._adoptDots || [] }
     else if (n._outMark) txt = n._outMark
-    else if (n._inMark) txt = n._inMark
+    else if (n._inMark) { txt = n._inMark; color = n._inColor || ''; dots = n._adoptDots || [] }
+    else if (isRuzhui(n)) txt = ruzhuiMark(n)
     else if (n.no_heir && noKids) txt = NO_HEIR_TRAD
     if (!txt) return
     n.subAnnot = true
@@ -479,6 +527,9 @@ const tree = computed(() => {
       for (let i = 0; i < chars.length; i += 6) cols.push(chars.slice(i, i + 6))
     })
     n.mkCols = cols
+    n.mkColor = color
+    // 圆点坐标在模板里按最终 n.x/n.y 现算（后面还有整体水平居中，提前存 x 会错位）
+    n.mkDots = dots || []
   })
   // 7.5 整体居中：先确定画布宽，再让树在画布中水平居中
   if (layoutNodes.length) {
@@ -528,10 +579,19 @@ const tree = computed(() => {
   //    继配/侧室组在更高一层（y 更小）各画一条独立横线，竖线从该配偶名下引下来（2026-12-21 属主定）。
   const connections = []
   const byIdList = {}
-  layoutNodes.forEach(n => { (byIdList[n.id] = byIdList[n.id] || []).push(n) })
+  const bySrc = new Map()   // 原树节点 → 布局节点（同 id 多副本时按对象身份精确对应）
+  layoutNodes.forEach(n => {
+    (byIdList[n.id] = byIdList[n.id] || []).push(n)
+    if (n._src) bySrc.set(n._src, n)
+  })
   const pick = (parent, id) => {
     const cands = byIdList[id]
     if (!cands || !cands.length) return null
+    // 按对象身份优先：兼祧多副本（本人/出继副本/各家入继副本）同 id，靠坐标最近会挑错连线
+    if (parent) {
+      const self = cands.find(c => c._src === parent)
+      if (self) return self
+    }
     if (cands.length === 1) return cands[0]
     // parent 是 byId 树节点（还没坐标）：兼祧分线启用时用 children 数组引用区分「本人」与「出继副本」
     // （老数据没有归属 → 保持改前外观，不启用这一步）
@@ -546,16 +606,16 @@ const tree = computed(() => {
     }
     return best
   }
-  byId.forEach(node => {
+  holders.forEach(node => {   // 本人 + 各副本都可能带子嗣（兼祧按线分挂）
     const kids = node.children
     if (!kids.length) return
-    const f = pick(node, node.id)
+    const f = bySrc.get(node) || pick(node, node.id)
     if (!f) return
 
     const fx = f.x + f.unitW / 2          // 父单元中心（旧画法的竖线起点）
     const fyBottom = f.y + NODE_H          // 父框底
 
-    const allKids = kids.map(k => ({ k, kn: pick(f, k.id) || layoutNodes.find(n => n.id === k.id) })).filter(x => x.kn)
+    const allKids = kids.map(k => ({ k, kn: bySrc.get(k) || pick(f, k.id) || layoutNodes.find(n => n.id === k.id) })).filter(x => x.kn)
     if (!allKids.length) return
     const kidNodes = allKids.map(x => x.kn)
 
@@ -567,7 +627,7 @@ const tree = computed(() => {
       si: g.si,
       line: g.line,
       sp: g.spouse,
-      kids: g.children.map(c => ({ k: c, kn: pick(f, c.id) || layoutNodes.find(n => n.id === c.id) })).filter(x => x.kn)
+      kids: g.children.map(c => ({ k: c, kn: bySrc.get(c) || pick(f, c.id) || layoutNodes.find(n => n.id === c.id) })).filter(x => x.kn)
     })).filter(g => g.kids.length)
 
     // 现状（无母亲信息）：完全沿用旧画法（含独子直连）
@@ -797,7 +857,7 @@ function doSearch() {
     return name.includes(kw) || m.zi?.includes(kw) || m.hao?.includes(kw)
   })
   if (!target) { ElMessage.warning('未找到匹配成员'); return }
-  const node = layoutNodes.value.find(n => n.id === target.id)
+  const node = (layoutNodes.value.find(n => n.id === target.id && !n._adoptOut && !n._adoptCopy) || layoutNodes.value.find(n => n.id === target.id))
   if (node) {
     // 定位：放大并把对应人物居中（不再直接打开资料卡）。
     // 苏氏 node.x 是单元左边缘，中心要加 unitW/2；zoom 与 pan 同步计算，避免要点两下。
@@ -1034,6 +1094,9 @@ async function doExport(cmd) {
     } else if (cmd === 'pdf') {
       await exportPrintPDF(svg.value, contentW.value, contentH.value, `${name}.pdf`, '#f8f4e8', crop, { treeFont: true })
       ElMessage.success('已打开打印视图（在打印对话框选择「另存为 PDF」）')
+    } else if (cmd === 'canvasPdf') {
+      const r = await exportInfiniteCanvasPdf(svg.value, contentW.value, contentH.value, `${name}-无限画布.pdf`, '#f8f4e8', crop, { treeFont: true })
+      ElMessage.success(infiniteCanvasPdfMessage(r))
     }
   } catch (e) {
     if (e && (e.code === 'FONT_NONE' || e.code === 'FONT_UNSUPPORTED')) ElMessage.warning(e.message)
@@ -1102,4 +1165,6 @@ svg.tf-on text, svg.tf-on tspan { font-family: var(--tree-font); }
 .bp-body .bp-sub { color: #666; margin: 4px 0 0; }
 .bio-mark { cursor: pointer; }
 .bio-mark:hover rect { filter: brightness(1.08); }
+.adopt-dot { stroke: #fffdf6; stroke-width: 0.8; }
+.adopt-legend { font-size: 12px; color: #8a7f6d; white-space: nowrap; margin-left: 4px; }
 </style>

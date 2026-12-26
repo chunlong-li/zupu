@@ -118,6 +118,8 @@ var ioCols = []ioColumn{
 	{Key: "updated_at", Label: "更新时间", ReadOnly: true},
 	// 嗣祖（孙辈过继给祖辈承嗣）：放在「归属」之前（测试/约定要求「归属」保持最后一列）
 	{Key: "zu_names", Label: "嗣祖", Aliases: []string{"嗣祖姓名"}},
+	// 归属房（兼祧子女归哪一房：指向父亲那条 member_adoptions.id；0/空＝本房）——放在「归属」之前，保持「归属」仍是最后一列
+	{Key: "lineage_adoption_id", Label: "归属房ID", Aliases: []string{"lineage_adoption_id", "归属房", "归房", "归属房id"}},
 	// 归属（兼祧子女归哪一房）：放末尾，兼容旧模板/旧 CSV 的列顺序
 	{Key: "lineage_side", Label: "归属", Aliases: []string{"lineage_side", "生父线", "嗣父线"}},
 }
@@ -301,7 +303,7 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 		COALESCE(m.portrait,''), COALESCE(m.married_out,''), COALESCE(m.former_name,''), COALESCE(m.phone,''),
 		COALESCE(m.no_heir,0), COALESCE(m.lost_contact,0),
 		COALESCE(m.dna_haploid,''), COALESCE(m.dna_diploid,''), COALESCE(m.dna_mito,''),
-		COALESCE(m.created_at,''), COALESCE(m.updated_at,''), COALESCE(m.lineage_side,'')
+		COALESCE(m.created_at,''), COALESCE(m.updated_at,''), COALESCE(m.lineage_side,''), COALESCE(m.lineage_adoption_id,0)
 		FROM members m WHERE 1=1`
 	args := []interface{}{}
 	scope := strings.ToLower(strings.TrimSpace(c.Query("scope")))
@@ -349,7 +351,7 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 			&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography,
 			&m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone,
 			&m.NoHeir, &m.LostContact, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito,
-			&m.CreatedAt, &m.UpdatedAt, &m.LineageSide); err != nil {
+			&m.CreatedAt, &m.UpdatedAt, &m.LineageSide, &m.LineageAdoptionID); err != nil {
 			return nil, err
 		}
 		// 解密敏感字段（手机号/DNA）
@@ -377,14 +379,15 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 		lite = all
 	}
 	// 过继/收养关系（嗣父、养父、嗣祖）→ 导出的「嗣父」「养父」「嗣祖」三列
-	if ars, err := h.DB.Query(`SELECT a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父')
+	if ars, err := h.DB.Query(`SELECT a.id, a.member_id, a.father_id, COALESCE(f.name,''), COALESCE(a.father_text,''), COALESCE(a.mother_id,0), COALESCE(mo.name,''), COALESCE(a.kind,'嗣父')
 		FROM member_adoptions a LEFT JOIN members f ON f.id = a.father_id LEFT JOIN members mo ON mo.id = a.mother_id
 		ORDER BY a.member_id, a.sort_order, a.id`); err == nil {
 		adoptByMember := map[int64][]Adoption{}
 		for ars.Next() {
 			var mid int64
 			var a Adoption
-			if ars.Scan(&mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind) == nil {
+			if ars.Scan(&a.ID, &mid, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind) == nil {
+				markAdoptionReadFields(mid, &a)
 				adoptByMember[mid] = append(adoptByMember[mid], a)
 			}
 		}
@@ -594,6 +597,11 @@ func exportCell(m exportMember, key string) string {
 		return m.UpdatedAt
 	case "lineage_side":
 		return m.LineageSide
+	case "lineage_adoption_id":
+		if m.LineageAdoptionID > 0 {
+			return strconv.FormatInt(m.LineageAdoptionID, 10)
+		}
+		return ""
 	case "dna_haploid":
 		return m.DNAHaploid
 	case "dna_diploid":
@@ -638,7 +646,8 @@ func (h *MemberIOHandler) Template(c *gin.Context) {
 		{"生母ID / 生母姓名", "可填女性成员；若填的是生父的配偶（不在成员表中），会自动关联为生母（配偶）。"},
 		{"配偶 / 配偶类型", "配偶姓名多个用「、」分隔；类型可填 正配/继配/侧室，留空默认正配。"},
 		{"无嗣 / 失联", "填「是」或「否」。"},
-		{"归属", "兼祧子女归属哪一房：填「生父」或「嗣父」；留空 = 不设置（更新时保留原值）。"},
+		{"归属", "兼容旧写法：兼祧子女归「生父（本房）」或「嗣父」；留空 = 不设置（更新时保留原值）。"},
+		{"归属房ID", "兼祧子女按房归属：填该子女父亲那条 member_adoptions.id（导出时会带上）；0/留空 = 本房；更新时留空保留原值。跨库导入请填目标库的关系 id，或留空改用「归属」兼容映射。"},
 		{"导入语义", "更新时：单元格留空 = 保持库中原值；只有填了值才会覆盖。"},
 		{"只读列", "享年、干支、子女数、头像、创建/更新时间、DNA 等列只用于导出查看，导入时忽略。"},
 	}
@@ -748,22 +757,23 @@ type importAnalysis struct {
 }
 
 type importRowView struct {
-	RowNo       int      `json:"row_no"`
-	Action      string   `json:"action"`
-	MemberID    int64    `json:"member_id"`
-	Name        string   `json:"name"`
-	Surname     string   `json:"surname"`
-	GivenName   string   `json:"given_name"`
-	Generation  int      `json:"generation"`
-	Gender      string   `json:"gender"`
-	Branch      string   `json:"branch"`
-	LineageSide string   `json:"lineage_side"`
-	Father      string   `json:"father"`
-	Mother      string   `json:"mother"`
-	Reasons     []string `json:"reasons,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
-	Changes     []string `json:"changes,omitempty"`
-	SpouseAdd   int      `json:"spouse_add"`
+	RowNo             int      `json:"row_no"`
+	Action            string   `json:"action"`
+	MemberID          int64    `json:"member_id"`
+	Name              string   `json:"name"`
+	Surname           string   `json:"surname"`
+	GivenName         string   `json:"given_name"`
+	Generation        int      `json:"generation"`
+	Gender            string   `json:"gender"`
+	Branch            string   `json:"branch"`
+	LineageSide       string   `json:"lineage_side"`
+	LineageAdoptionID int64    `json:"lineage_adoption_id"`
+	Father            string   `json:"father"`
+	Mother            string   `json:"mother"`
+	Reasons           []string `json:"reasons,omitempty"`
+	Warnings          []string `json:"warnings,omitempty"`
+	Changes           []string `json:"changes,omitempty"`
+	SpouseAdd         int      `json:"spouse_add"`
 }
 
 func (r *importRow) view() importRowView {
@@ -792,7 +802,11 @@ func (r *importRow) view() importRowView {
 		Surname: r.Surname, GivenName: r.GivenName,
 		Generation: r.Generation, Gender: gender, Branch: r.BranchName,
 		LineageSide: r.Raw["lineage_side"],
-		Father:      father, Mother: mother,
+		LineageAdoptionID: func() int64 {
+			n, _ := strconv.ParseInt(strings.TrimSpace(r.Raw["lineage_adoption_id"]), 10, 64)
+			return n
+		}(),
+		Father: father, Mother: mother,
 		Reasons: r.Reasons, Warnings: r.Warns, Changes: r.Changes, SpouseAdd: r.SpouseAdd,
 	}
 }
@@ -1573,6 +1587,19 @@ func (h *MemberIOHandler) validateBasics(r *importRow, seenID map[int64]int) {
 			r.Raw["lineage_side"] = ""
 		}
 	}
+	// 归属房ID（兼祧子女按房归属，指向父亲 member_adoptions.id）：0＝本房；非法值忽略并警告
+	if v := strings.TrimSpace(r.Raw["lineage_adoption_id"]); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err != nil || n < 0 {
+			r.Warns = append(r.Warns, fmt.Sprintf("归属房ID「%s」无法识别（只能填数字：0=本房，或 member_adoptions 的 id），该列已忽略", v))
+			r.Raw["lineage_adoption_id"] = ""
+		} else {
+			r.Raw["lineage_adoption_id"] = strconv.FormatInt(n, 10)
+		}
+	}
+	// 只填了归属房ID、没填「归属」：按房号派生兼容字段（>0 = 嗣父线）
+	if strings.TrimSpace(r.Raw["lineage_side"]) == "" && strings.TrimSpace(r.Raw["lineage_adoption_id"]) != "" && r.Raw["lineage_adoption_id"] != "0" {
+		r.Raw["lineage_side"] = "嗣父"
+	}
 	if r.Action == "" {
 		r.Action = "pending"
 	}
@@ -2017,6 +2044,11 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 	setStr("former_name", &m.FormerName)
 	setStr("phone", &m.Phone)
 	setStr("lineage_side", &m.LineageSide)
+	if v := strings.TrimSpace(r.Raw["lineage_adoption_id"]); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
+			m.LineageAdoptionID = n
+		}
+	}
 	if v := r.Raw["no_heir"]; v == "1" {
 		m.NoHeir = 1
 	}
@@ -2272,6 +2304,12 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 	setStr("former_name", "曾用名", &old.FormerName)
 	setStr("phone", "电话", &old.Phone)
 	setStr("lineage_side", "归属", &old.LineageSide)
+	if v := strings.TrimSpace(r.Raw["lineage_adoption_id"]); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 && n != old.LineageAdoptionID {
+			changes = append(changes, "归属房")
+			old.LineageAdoptionID = n
+		}
+	}
 	setInt("no_heir", "无嗣", &old.NoHeir)
 	setInt("lost_contact", "失联", &old.LostContact)
 
@@ -2537,15 +2575,15 @@ func (h *MemberIOHandler) insertMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
 		lifespan, native_place, current_place, title, occupation, education, biography, burial_place, portrait, married_out, former_name, phone,
-		no_heir, lost_contact, dna_haploid, dna_diploid, dna_mito, lineage_side)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		no_heir, lost_contact, dna_haploid, dna_diploid, dna_mito, lineage_side, lineage_adoption_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID,
 		m.BirthCalendar, m.BirthGregorian, m.BirthLunar, m.BirthGanzhi, m.BirthEra,
 		m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra, m.Lifespan,
 		m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography,
 		m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.NoHeir, m.LostContact,
-		m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide)
+		m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, m.LineageAdoptionID)
 	if err != nil {
 		return 0, err
 	}
@@ -2572,7 +2610,7 @@ func (h *MemberIOHandler) updateMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 		rank=?, gender=?, father_id=?, mother_id=?, mother_spouse_id=?, clan_type=?, record_type=?, foster_father_id=?,
 		birth_calendar=?, birth_gregorian=?, birth_lunar=?, birth_ganzhi=?, birth_era=?, death_gregorian=?, death_lunar=?, death_ganzhi=?, death_era=?,
 		lifespan=?, native_place=?, current_place=?, title=?, occupation=?, education=?, biography=?, burial_place=?, portrait=?, married_out=?, former_name=?, phone=?,
-		no_heir=?, lost_contact=?, dna_haploid=?, dna_diploid=?, dna_mito=?, lineage_side=?, updated_at=CURRENT_TIMESTAMP
+		no_heir=?, lost_contact=?, dna_haploid=?, dna_diploid=?, dna_mito=?, lineage_side=?, lineage_adoption_id=?, updated_at=CURRENT_TIMESTAMP
 		WHERE id=?`,
 		m.Generation, m.Branch, m.BranchID, m.Surname, m.GivenName, m.Name, m.Zi, m.Hao, m.GenerationWord,
 		m.Rank, m.Gender, m.FatherID, m.MotherID, m.MotherSpouseID, m.ClanType, m.RecordType, m.FosterFatherID,
@@ -2580,7 +2618,7 @@ func (h *MemberIOHandler) updateMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 		m.DeathGregorian, m.DeathLunar, m.DeathGanzhi, m.DeathEra, m.Lifespan,
 		m.NativePlace, m.CurrentPlace, m.Title, m.Occupation, m.Education, m.Biography,
 		m.BurialPlace, m.Portrait, m.MarriedOut, m.FormerName, m.Phone, m.NoHeir, m.LostContact,
-		m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, m.ID)
+		m.DNAHaploid, m.DNADiploid, m.DNAMito, m.LineageSide, m.LineageAdoptionID, m.ID)
 	if err != nil {
 		return err
 	}
@@ -2775,7 +2813,7 @@ func fetchImportMemberRow(db *sql.DB, id int64) (*Member, error) {
 		COALESCE(portrait,''), COALESCE(married_out,''), COALESCE(former_name,''), COALESCE(phone,''),
 		COALESCE(no_heir,0), COALESCE(lost_contact,0),
 		COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''),
-		COALESCE(lineage_side,'')
+		COALESCE(lineage_side,''), COALESCE(lineage_adoption_id,0)
 		FROM members WHERE id = ?`, id).Scan(&m.ID, &m.Generation, &m.Branch, &m.BranchID,
 		&m.Surname, &m.GivenName, &m.Name, &m.Zi, &m.Hao, &m.GenerationWord, &m.Rank, &m.Gender,
 		&m.FatherID, &m.MotherID, &m.MotherSpouseID, &m.ClanType, &m.RecordType, &m.FosterFatherID,
@@ -2783,7 +2821,7 @@ func fetchImportMemberRow(db *sql.DB, id int64) (*Member, error) {
 		&m.DeathGregorian, &m.DeathLunar, &m.DeathGanzhi, &m.DeathEra, &m.Lifespan,
 		&m.NativePlace, &m.CurrentPlace, &m.Title, &m.Occupation, &m.Education, &m.Biography,
 		&m.BurialPlace, &m.Portrait, &m.MarriedOut, &m.FormerName, &m.Phone,
-		&m.NoHeir, &m.LostContact, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide)
+		&m.NoHeir, &m.LostContact, &m.DNAHaploid, &m.DNADiploid, &m.DNAMito, &m.LineageSide, &m.LineageAdoptionID)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

@@ -275,6 +275,8 @@ import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { lineageParentId } from '../utils/lineage'
+import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife } from '../utils/ruzhui'
+import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import { branchCtx } from '../utils/branchContext'
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
@@ -908,13 +910,6 @@ function cn(n) {
   return String(n)
 }
 
-// 排行序（数字，用于长幼排序）
-function rankOrder(r) {
-  if (!r) return null
-  const m = String(r).match(/(\d+)/)
-  return m ? parseInt(m[1], 10) : null
-}
-
 function fullName(m) {
   return m.name || (m.surname || '') + (m.given_name || '')
 }
@@ -959,15 +954,9 @@ const people = computed(() => {
     }
   })
 
-  // 兄弟排序：排行数字优先，其次 id
+  // 兄弟排序：统一口径 utils/rank.js（排行 → 出生 → id）
   function sortSib(arr) {
-    arr.sort((a, b) => {
-      const ra = rankOrder(a.rank), rb = rankOrder(b.rank)
-      if (ra != null && rb != null) return ra - rb
-      if (ra != null) return -1
-      if (rb != null) return 1
-      return a.id - b.id
-    })
+    arr.sort(compareSiblings)
   }
   Object.values(idMap).forEach(n => { sortSib(n.sons); sortSib(n.daughters) })
 
@@ -1004,6 +993,11 @@ const people = computed(() => {
       // 子女（子先女后，按排行），挂到第一个配偶
       const children = [...node.sons, ...node.daughters].map(c => fullName(c))
       const spouses = (node.spouses || []).map(s => ({ name: fullName(s), mark: spouseMaritalMark(s), children: [] }))
+      // 入赘者无配偶条目、子女的生母是本谱女性 → 把推断出的妻补进配偶列（子女随她显示）
+      if (!spouses.length && children.length && isRuzhui(node)) {
+        const w = ruzhuiWife(node, list)
+        if (w) spouses.push({ name: fullName(w), mark: '', children: [] })
+      }
       if (children.length) {
         if (spouses.length) spouses[0].children = children
         else spouses.push({ name: '', children })
@@ -1015,12 +1009,17 @@ const people = computed(() => {
         rel: (() => {
           const pid = lineageParentId(node)
           const dad = pid ? idMap[pid] : null
-          if (!dad) return '支祖'
+          if (!dad) {
+            // 入赘者不作「支祖」：关系格写「入赘 / 入赘某氏」
+            if (isRuzhui(node)) return ruzhuiShortLabel(node, list)
+            return '支祖'
+          }
           const nm = dad.given_name || dad.name || ''
           const sib = node.gender === 2 ? dad.daughters : dad.sons
           const rankIdx = sib.findIndex((x) => x.id === node.id) + 1
           return relHeadOf(nm, rankIdx, node.gender) || (nm + (node.gender === 2 ? '之女' : '之子'))
         })(),
+        ruzhui: isRuzhui(node) ? ruzhuiText(node, list) : '',
         name: fullName(node),
         elder: idx === 0,
         spouses,
@@ -1053,6 +1052,7 @@ function detailText(p) {
     return ls.join(' ')
   }
   const parts = []
+  if (p.ruzhui) parts.push(p.ruzhui)
   if (p.spouses) {
     for (const s of p.spouses) {
       let t = `配偶${s.name}${s.mark ? '（' + s.mark + '）' : ''}`

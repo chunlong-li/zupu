@@ -10,6 +10,7 @@ package handler
 //   4. missing_required  缺失必填：无父无母且无生年的孤点
 //   5. spouse_abnormal   配偶关系异常：同一配偶重复登记 / 多个正配（离婚、续弦未标注）
 //   6. generation_gap    世代断档：某房支世代不连续 / 父子世代差不是 1
+//   7. ruzhui_suspect    疑似入赘（赘婿）未标入赘（warning）：只提示，不自动改数据
 //
 // 说明：检查范围为全库（不受顶部房支下拉影响），因为数据质量要按整谱判断。
 
@@ -46,6 +47,7 @@ type checkCategory struct {
 	Key         string      `json:"key"`
 	Label       string      `json:"label"`
 	Description string      `json:"description"`
+	Severity    string      `json:"severity,omitempty"` // error（默认，可留空）/ warning（仅提示）
 	Count       int         `json:"count"`
 	Items       []checkItem `json:"items"`
 	Truncated   bool        `json:"truncated"`
@@ -62,6 +64,9 @@ type checkMember struct {
 	BranchID       int64
 	Branch         string
 	RecordType     string
+	ClanType       string
+	BirthFatherTxt string
+	FosterFatherID int64
 	Birth          string
 	Death          string
 	BirthLunar     string
@@ -409,6 +414,56 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 		}
 	}
 
+	// 7) 疑似入赘（赘婿）未标入赘（warning，仅提示，不自动改数据）
+	//    口径见 ruzhui.go ruzhuiSuspectWifeID：男 + 无本谱生父 + 未被过继 + 子女母亲为本谱女性 + 未标入赘。
+	//    「被本谱他人收为嗣子/养子/嗣孙」用 member_adoptions（有 father_id 的行）+ 老字段 foster_father_id 判断。
+	adoptFathers := map[int64]bool{}
+	if rows, aerr := h.DB.Query(`SELECT DISTINCT member_id FROM member_adoptions WHERE COALESCE(father_id,0) > 0`); aerr == nil {
+		for rows.Next() {
+			var mid int64
+			if rows.Scan(&mid) == nil && mid > 0 {
+				adoptFathers[mid] = true
+			}
+		}
+		rows.Close()
+	}
+	suspectByID := map[int64]ruzhuiSuspectPerson{}
+	suspectKids := make([]ruzhuiSuspectChild, 0, len(members))
+	for i := range members {
+		m := &members[i]
+		suspectByID[m.ID] = ruzhuiSuspectPerson{
+			ID: m.ID, Gender: m.Gender, FatherID: m.FatherID, ClanType: m.ClanType,
+			HasAdoptFather: m.FosterFatherID > 0 || adoptFathers[m.ID],
+		}
+		suspectKids = append(suspectKids, ruzhuiSuspectChild{FatherID: m.FatherID, MotherID: m.MotherID})
+	}
+	ruzhuiSuspect := []checkItem{}
+	for i := range members {
+		m := &members[i]
+		wifeID, childN := ruzhuiSuspectWifeID(suspectByID[m.ID], suspectByID, suspectKids)
+		if wifeID <= 0 {
+			continue
+		}
+		wife := byID[wifeID]
+		wifeName := ""
+		if wife != nil {
+			wifeName = wife.Name
+		}
+		detail := fmt.Sprintf("无生父，有 %d 名子女的生母为「%s」（本谱女性），疑似入赘（赘婿）未标入赘；不标入赘时谱书里可能被当成该支始祖（仅提示，未改动数据）",
+			childN, emptyAs(wifeName, "（无姓名）"))
+		if txt := strings.TrimSpace(m.BirthFatherTxt); txt != "" {
+			detail += "；生父在谱外：" + txt
+		}
+		item := checkItem{
+			MemberID: m.ID, Name: m.Name, Generation: m.Generation,
+			Branch: branchName(m), Detail: detail,
+		}
+		if wife != nil {
+			item.Related = []checkRelated{{MemberID: wife.ID, Name: wife.Name, Note: "妻（据子女生母推断）"}}
+		}
+		ruzhuiSuspect = append(ruzhuiSuspect, item)
+	}
+
 	cats := []checkCategory{
 		makeCategory("parent_child_age", "父子年龄倒挂", "子出生早于父/母，或父母与子女年龄差 < 12 岁", parentAge),
 		makeCategory("birth_death", "生卒矛盾", "去世日期早于出生日期", birthDeath),
@@ -417,6 +472,10 @@ func (h *MemberIOHandler) Check(c *gin.Context) {
 		makeCategory("spouse_abnormal", "配偶关系异常", "配偶重复登记、多个「正配」未标续弦/离异/丧偶、配偶缺姓名", spouseAbnormal),
 		makeCategory("generation_gap", "世代断档", "某房支世代不连续，或父子世代差不是 1", genGap),
 	}
+	ruzhuiCategory := makeCategory("ruzhui_suspect", "疑似入赘（赘婿）未标入赘",
+		"男性、无生父、子女的生母为本谱女性，但宗法未标「入赘」；不标时谱书里可能被当成该支始祖。仅提示，不自动改数据", ruzhuiSuspect)
+	ruzhuiCategory.Severity = "warning"
+	cats = append(cats, ruzhuiCategory)
 	summary := map[string]int{}
 	total := 0
 	for _, cat := range cats {
@@ -456,6 +515,7 @@ func loadCheckMembers(db *sql.DB) ([]checkMember, error) {
 	rows, err := db.Query(`SELECT id, COALESCE(name,''), COALESCE(generation,1), COALESCE(gender,1),
 		COALESCE(father_id,0), COALESCE(mother_id,0), COALESCE(mother_spouse_id,0),
 		COALESCE(branch_id,0), COALESCE(branch,''), COALESCE(record_type,''),
+		COALESCE(clan_type,''), COALESCE(birth_father_text,''), COALESCE(foster_father_id,0),
 		COALESCE(birth_gregorian,''), COALESCE(death_gregorian,''),
 		COALESCE(birth_lunar,''), COALESCE(death_lunar,''), COALESCE(birth_era,''), COALESCE(death_era,'')
 		FROM members ORDER BY generation, id`)
@@ -468,6 +528,7 @@ func loadCheckMembers(db *sql.DB) ([]checkMember, error) {
 		var m checkMember
 		if err := rows.Scan(&m.ID, &m.Name, &m.Generation, &m.Gender, &m.FatherID, &m.MotherID,
 			&m.MotherSpouseID, &m.BranchID, &m.Branch, &m.RecordType,
+			&m.ClanType, &m.BirthFatherTxt, &m.FosterFatherID,
 			&m.Birth, &m.Death, &m.BirthLunar, &m.DeathLunar, &m.BirthEra, &m.DeathEra); err != nil {
 			return nil, err
 		}

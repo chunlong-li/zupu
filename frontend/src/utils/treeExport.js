@@ -406,3 +406,6 @@ export async function pagedPrintHtmlForTest(srcSvg, plan, meta) {
 }
 
 export { pageMetrics }
+
+// 无限画布 PDF（整图一页，矢量）—— 实现见 utils/infinitePdf.js
+export { exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from './infinitePdf'

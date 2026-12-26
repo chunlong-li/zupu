@@ -171,6 +171,7 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			authGroup.POST("/members/dna-match-external", handler.RequireRole(handler.RoleChief), member.DNAMatchExternal)
 			// 写操作：已取消人数上限限制（免费版改为导出水印，2026-09-13）
 			authGroup.POST("/members", handler.RequirePriv("member_edit"), member.Create)
+			authGroup.POST("/members/generation-preview", handler.RequirePriv("member_edit"), member.PreviewGenerationPlan)
 			authGroup.PUT("/members/:id", handler.RequirePriv("member_edit"), member.Update)
 			authGroup.PUT("/members/:id/rename", handler.RequirePriv("member_edit"), member.Rename)
 			authGroup.PUT("/members/:id/flags", handler.RequirePriv("member_edit"), member.UpdateFlags)
