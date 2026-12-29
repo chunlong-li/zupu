@@ -204,6 +204,8 @@ func (h *GedcomHandler) Import(c *gin.Context) {
 		}
 	}
 
+	// 配偶↔成员关联不在导入时回填，读取时按互证规则归一（db/spouse_link.go）。
+
 	c.JSON(http.StatusOK, gin.H{
 		"ok":       true,
 		"imported": imported,

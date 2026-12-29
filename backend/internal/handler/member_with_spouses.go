@@ -3,6 +3,8 @@ package handler
 import (
 	"net/http"
 
+	dbpkg "familytree/internal/db"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -39,7 +41,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era,
 		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'),
-		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,'')
+		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,''), COALESCE(linked_member_id,0)
 		FROM spouses ORDER BY member_id, ` + spouseOrderColumns); spErr == nil {
 		for spRows.Next() {
 			var s Spouse
@@ -48,12 +50,24 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 				&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
 				&s.BirthHour, &s.DeathHour, &s.DeathCalendar,
 				&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
-				&s.MaritalStatus, &s.SortOrder, &s.SonInLawType) == nil {
+				&s.MaritalStatus, &s.SortOrder, &s.SonInLawType, &s.LinkedMemberID) == nil {
 				s.fillMaritalDerived()
 				allSpouses[s.MemberID] = append(allSpouses[s.MemberID], s)
 			}
 		}
 		spRows.Close()
+	}
+
+	// 配偶关联成员读时归一（不写库）：全量只解析一次再分发到各成员。
+	// 切勿逐成员调用 normalizeSpouseLinks——它每次都全表扫描 members+spouses
+	// 重新互证匹配，700 位有配偶成员就是 700 次全量解析，1400 人库实测
+	// 接口耗时约 5 秒，用户服务器更慢时超过前端 10 秒超时，各世系视图
+	// 全部空白、搜索定位无结果（实测）。
+	resolvedLinks := dbpkg.ResolveSpouseLinkedMembers(h.DB)
+	for mid := range allSpouses {
+		for i := range allSpouses[mid] {
+			allSpouses[mid][i].LinkedMemberID = resolvedLinks[allSpouses[mid][i].ID]
+		}
 	}
 
 	members := []MemberWithSpouseList{}
@@ -102,6 +116,23 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 	bioSpouseSet := bioSpouseFlagSet(h.DB)
 	bioTexts := memberBioTextMap(h.DB)
 	parentGenders := memberGenderMap(h.DB) // 父母字段规范化（father_id 指向女性 → 按生母返回）
+	// 配偶子女数（配偶资料列表页）：展平全部配偶一次填充，再按 id 写回
+	{
+		flat := []Spouse{}
+		for _, sps := range allSpouses {
+			flat = append(flat, sps...)
+		}
+		fillSpouseChildrenCounts(h.DB, flat)
+		countByID := map[int64]int{}
+		for _, sp := range flat {
+			countByID[sp.ID] = sp.ChildrenCount
+		}
+		for i := range members {
+			for j := range members[i].Spouses {
+				members[i].Spouses[j].ChildrenCount = countByID[members[i].Spouses[j].ID]
+			}
+		}
+	}
 	for i := range members {
 		applyParentRefFix(&members[i].Member, parentGenders)
 		// 生平统一：有 member_bio_entries 用聚合文本，没有则保留 members.biography 原值

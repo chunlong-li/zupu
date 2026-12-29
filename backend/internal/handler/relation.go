@@ -17,6 +17,14 @@ type RelationInfo struct {
 	GivenName string `json:"given_name"`
 	Name      string `json:"name"`
 	Gender    int    `json:"gender"`
+	// 养/义/嗣子女（及出继子）的生父母：亲属「子女」模块标注类型时
+	// 一并显示生父母名字（谱外生父只有名字、id 为 0；生母为配偶记录时
+	// 带 spouse id）。非过继者为空，前端不显示。
+	BirthFatherID       int64  `json:"birth_father_id,omitempty"`
+	BirthFatherName     string `json:"birth_father_name,omitempty"`
+	BirthMotherID       int64  `json:"birth_mother_id,omitempty"`
+	BirthMotherSpouseID int64  `json:"birth_mother_spouse_id,omitempty"`
+	BirthMotherName     string `json:"birth_mother_name,omitempty"`
 }
 
 // Relations 某成员的所有亲属关系
@@ -35,7 +43,7 @@ func (h *MemberHandler) Relations(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, collectKin(idx, self).finish())
+	c.JSON(http.StatusOK, collectKinDual(idx, self, AdoptionDualHang(h.DB)).finish())
 }
 
 // addRelation 添加一位亲属（单点查询；批量场景请用 buildKinIndex/collectKin）

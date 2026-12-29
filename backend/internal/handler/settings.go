@@ -157,6 +157,26 @@ func (h *SettingsHandler) GetVersion(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"version": val, "since": since})
 }
 
+// settingDefaultOn 默认开的显示开关：settings 里没存过或存的不是 0/false 都算开。
+func settingDefaultOn(db *sql.DB, key string) bool {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '1')`, key).Scan(&v)
+	return v != "0" && v != "false"
+}
+
+// RuzhuiHangFatherInLaw 入赘挂岳父显示开关，默认开。只影响显示（赘婿挂岳父名下）。
+// 本批只带后端读取（岳父子女栏女婿行）；设置页开关与各视图接线在世系筛选批补齐。
+func RuzhuiHangFatherInLaw(db *sql.DB) bool {
+	return settingDefaultOn(db, "ruzhui_hang_father_in_law")
+}
+
+// AdoptionDualHang 过继双挂显示开关，默认开。
+// 开=本人挂承嗣父、生父下另挂「出继」副本（兼祧每位嗣父下都挂）；关=只挂承嗣父一边。只影响显示。
+// 本批只带后端读取（详情子女栏/亲属区随开关同步）；设置页开关与各视图接线在世系筛选批补齐。
+func AdoptionDualHang(db *sql.DB) bool {
+	return settingDefaultOn(db, "adoption_dual_hang")
+}
+
 // AllowForeignSurname 外姓入谱（外姓同宗）开关，默认关。
 // 含义：关=成员姓氏固定为本族姓（新成员不填姓自动填本族姓）；
 // 开=成员可用非本族姓氏，且姓氏可自由修改。已有外姓成员数据在开关关闭后照常保留。

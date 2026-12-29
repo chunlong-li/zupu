@@ -130,6 +130,8 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS spouses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     member_id INT NOT NULL,
+    -- 本人若同时是族内成员（上门女婿/族内女儿等），指向其 members 记录；0=谱外配偶/未认定
+    linked_member_id INT DEFAULT 0,
     surname VARCHAR(16) DEFAULT '',
     given_name VARCHAR(64) DEFAULT '',
     name VARCHAR(64) NOT NULL,
@@ -627,6 +629,9 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		// 老数据为 0，仍按 lineage_side 老口径（空/生父→本房，嗣父→主嗣父房）兼容显示。
 		`ALTER TABLE members ADD COLUMN lineage_adoption_id INT DEFAULT 0`,
 		`ALTER TABLE member_adoptions ADD COLUMN mother_id INT DEFAULT 0`,
+		// 嗣母/养母多为嗣父的配偶（spouses 行，不是 members 行）：单独存配偶 id，
+		// 旧版误把配偶 id 写进 mother_id，详情联表 members 显示成无关男性（读取时归一，不改老数据）
+		`ALTER TABLE member_adoptions ADD COLUMN mother_spouse_id INT DEFAULT 0`,
 		// 出继/入继：生父在谱外时记文本（如「城东王氏 王某某」）
 		`ALTER TABLE members ADD COLUMN birth_father_text VARCHAR(128) DEFAULT ''`,
 		// 时辰（子丑寅…亥，空=不详）与卒日历标识（lunar/solar，决定详情页与行傳按哪种历显示）
@@ -642,6 +647,10 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		`ALTER TABLE spouses ADD COLUMN sort_order INT DEFAULT 0`,
 		// 女儿配偶的「入赘 / 女婿」标记：''=未标（老数据不显示标签）/ 入赘 / 女婿（仅女性成员的配偶有意义）
 		`ALTER TABLE spouses ADD COLUMN son_in_law_type VARCHAR(16) DEFAULT ''`,
+		// 配偶↔族内成员关联：作者版老库没有此列，只在建表语句里加列对存量库
+		// 不生效（CREATE TABLE IF NOT EXISTS 是空操作），各配偶查询会因缺列
+		// 报错被吞、配偶整批不显示。必须走 ALTER 补列（已有列时报错忽略）。
+		`ALTER TABLE spouses ADD COLUMN linked_member_id INT DEFAULT 0`,
 		`ALTER TABLE merit_steles ADD COLUMN border VARCHAR(16) DEFAULT 'none'`,
 		// 祠宇志 / 茔墓志：在既有 cemeteries（「祠堂与祖茔」共用表）上扩展，
 		// 不建平行主表；旧行 kind 留空（未分类，不猜），CultureView「祠墓」tab 仍照旧列出。
@@ -679,6 +688,9 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	// （例如旧版允许继配排第 1 任、正配排第 2 任 → 正配回到第 1）。
 	normalizeSpouseOrder(database)
 
+	// 配偶↔成员关联：只建索引，不启动回填改老数据；读取时按互证规则归一。
+	database.Exec(`CREATE INDEX IF NOT EXISTS idx_spouses_linked ON spouses (linked_member_id)`)
+
 	// 注意：曾经有过一次性迁移（settings.birth_calendar_migrated）把全库
 	// birth_calendar/death_calendar 的 ''/solar 统一改成 lunar；这会擅自改写属主的既有库，
 	// 且让所有日期显示口径突然变成农历。现已移除：升级不改任何既有日期值，
@@ -696,6 +708,7 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		father_text VARCHAR(128) DEFAULT '',
 		kind VARCHAR(16) DEFAULT '嗣父',
 		mother_id INTEGER DEFAULT 0,
+		mother_spouse_id INTEGER DEFAULT 0,
 		note VARCHAR(255) DEFAULT '',
 		sort_order INTEGER DEFAULT 0
 	)`)
@@ -802,12 +815,22 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	database.Exec(`UPDATE branches SET path = CAST(id AS TEXT) WHERE path IS NULL OR path = ''`)
 	database.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_branches_parent_name ON branches(parent_id, name)`)
 
-	// 房支数据迁移：从旧 members.branch 文本去重生成 branches，并回填 branch_id
-	database.Exec(`INSERT OR IGNORE INTO branches (name, sort_order)
-		SELECT DISTINCT TRIM(branch), 0 FROM members WHERE branch IS NOT NULL AND TRIM(branch) <> ''`)
-	database.Exec(`UPDATE members SET branch_id = COALESCE((SELECT b.id FROM branches b WHERE b.name = TRIM(members.branch)), 0)`)
-	// 归一化：把已归属房支的成员 branch 文本对齐为房支规范名（去掉旧数据的首尾空格）
-	database.Exec(`UPDATE members SET branch = (SELECT b.name FROM branches b WHERE b.id = members.branch_id) WHERE branch_id > 0`)
+	// 房支数据迁移：从旧 members.branch 文本去重生成 branches，并回填 branch_id。
+	// 层级化后同名房支可存在于不同上级下，成员 branch 文本多为短名：
+	// 任意层级已有同名房支时绝不新建顶层副本；回填只补 branch_id=0 且
+	// 短名唯一匹配者，绝不覆盖已有的有效 branch_id（否则二层成员会被
+	// 按短名搬到新建的一层同名房支）。已搬走的数据不在此自动搬回。
+	database.Exec(`INSERT INTO branches (name, sort_order)
+		SELECT DISTINCT TRIM(m.branch), 0 FROM members m
+		WHERE m.branch IS NOT NULL AND TRIM(m.branch) <> ''
+		  AND NOT EXISTS (SELECT 1 FROM branches b WHERE b.name = TRIM(m.branch))`)
+	database.Exec(`UPDATE members SET branch_id = (SELECT b.id FROM branches b WHERE b.name = TRIM(members.branch))
+		WHERE COALESCE(branch_id, 0) = 0
+		  AND branch IS NOT NULL AND TRIM(branch) <> ''
+		  AND (SELECT COUNT(*) FROM branches b WHERE b.name = TRIM(members.branch)) = 1`)
+	// 归一化：branch 文本与所属房支同名时去掉首尾空格；文本与房支名不一致时不动
+	database.Exec(`UPDATE members SET branch = (SELECT b.name FROM branches b WHERE b.id = members.branch_id)
+		WHERE branch_id > 0 AND TRIM(COALESCE(branch, '')) = (SELECT b.name FROM branches b WHERE b.id = members.branch_id)`)
 
 	// 性别修复（一次性幂等）：旧版「传代树」把「女」写成了 gender=0（应为 2），
 	// 这些成员在别的页面显示成「男」、统计里男女都漏算 → 统一修正为 2=女。

@@ -2,6 +2,14 @@
   <div class="spouse-detail">
     <el-button @click="$router.back()" style="margin-bottom: 16px">← 返回</el-button>
 
+    <!-- 本人亦为族内成员（上门女婿/族内女儿一人两记录）：空字段已用成员记录补齐 -->
+    <el-alert v-if="spouse.linked_member_id" type="success" :closable="false" show-icon class="linked-alert">
+      <template #title>
+        <span>此人亦为族内成员{{ spouse.linked_member_name ? `：${spouse.linked_member_name}` : '' }}，本页空缺信息已按成员记录补齐显示。</span>
+        <el-button type="primary" size="small" style="margin-left: 12px" @click="goLinkedMember">查看成员资料</el-button>
+      </template>
+    </el-alert>
+
     <el-row :gutter="16">
       <!-- 左侧主体 -->
       <el-col :xs="24" :md="16">
@@ -22,28 +30,28 @@
           </template>
 
           <div class="info-grid">
-            <div class="info-item"><span class="label">所属</span><span class="clickable" @click="goMember">{{ memberName }}</span></div>
+            <div class="info-item"><span class="label">{{ ownerLabel }}</span><span class="clickable" @click="goMember">{{ memberName }}<em v-if="spouse.owner_member && spouse.owner_member.generation">第{{ spouse.owner_member.generation }}世</em></span></div>
             <div class="info-item"><span class="label">类型</span><span>{{ spouseTypeLabel }}</span></div>
             <div class="info-item"><span class="label">婚次</span><span>{{ spouse.sort_order ? '第' + spouse.sort_order + '任' : '—' }}</span></div>
             <div class="info-item"><span class="label">婚姻状态</span><span>{{ spouseStatusLabel(spouse) }}</span></div>
             <div class="info-item" v-if="ownerIsFemale"><span class="label">入赘/女婿</span><span>{{ spouseTypeLabel === '入赘' ? '入赘（招婿进门，承本房/岳父一门）' : '女婿（非入赘，普通嫁女）' }}</span></div>
-            <div class="info-item"><span class="label">家世</span><span>{{ spouse.family || '—' }}</span></div>
-            <div class="info-item"><span class="label">字</span><span>{{ spouse.zi || '—' }}</span></div>
-            <div class="info-item"><span class="label">号</span><span>{{ spouse.hao || '—' }}</span></div>
+            <div class="info-item" v-if="spouse.family"><span class="label">家世</span><span>{{ spouse.family }}</span></div>
+            <div class="info-item" v-if="spouse.zi"><span class="label">字</span><span>{{ spouse.zi }}</span></div>
+            <div class="info-item" v-if="spouse.hao"><span class="label">号</span><span>{{ spouse.hao }}</span></div>
             <div class="info-item"><span class="label">性别</span><span>{{ spouseGender }}</span></div>
             <div class="info-item" v-if="spouse.zodiac"><span class="label">生肖</span><span>{{ spouse.zodiac }}</span></div>
             <div class="info-item"><span class="label">生卒</span><span>{{ formatLifeDates(spouse) }}</span></div>
             <div class="info-item" v-if="calcAges()"><span class="label">年龄</span><span>{{ calcAges() }}</span></div>
             <div class="info-item" v-if="spouse.occupation"><span class="label">职业</span><span>{{ spouse.occupation }}</span></div>
             <div class="info-item" v-if="spouse.education"><span class="label">学历</span><span>{{ spouse.education }}</span></div>
-            <div class="info-item"><span class="label">手机</span><span>{{ spouse.phone || '—' }}</span></div>
+            <div class="info-item" v-if="spouse.phone"><span class="label">手机</span><span>{{ spouse.phone }}</span></div>
             <div class="info-item" v-if="spouse.dna_haploid"><span class="label">单倍体</span><span>{{ spouse.dna_haploid }}</span></div>
             <div class="info-item" v-if="spouse.dna_diploid"><span class="label">二倍体</span><span>{{ spouse.dna_diploid }}</span></div>
             <div class="info-item" v-if="spouse.dna_mito"><span class="label">线粒体</span><span>{{ spouse.dna_mito }}</span></div>
-            <div class="info-item"><span class="label">籍贯</span><span>{{ spouse.native_place || '—' }}</span></div>
-            <div class="info-item"><span class="label">现居地</span><span>{{ spouse.current_place || '—' }}</span></div>
-            <div class="info-item"><span class="label">葬地</span><span>{{ spouse.burial_place || '—' }}</span></div>
-            <div class="info-item"><span class="label">备注</span><span>{{ spouse.remark || '—' }}</span></div>
+            <div class="info-item" v-if="spouse.native_place"><span class="label">籍贯</span><span>{{ spouse.native_place }}</span></div>
+            <div class="info-item" v-if="spouse.current_place"><span class="label">现居地</span><span>{{ spouse.current_place }}</span></div>
+            <div class="info-item" v-if="spouse.burial_place"><span class="label">葬地</span><span>{{ spouse.burial_place }}</span></div>
+            <div class="info-item" v-if="spouse.remark"><span class="label">备注</span><span>{{ spouse.remark }}</span></div>
           </div>
 
           <div class="bio">
@@ -112,21 +120,69 @@
         </el-card>
       </el-col>
 
-      <!-- 右侧：子女 -->
+      <!-- 右侧：关联关系 + 子女 -->
       <el-col :xs="24" :md="8">
+        <el-card class="section">
+          <template #header><span>关联关系</span></template>
+          <div class="rel-item" v-if="spouse.owner_member">
+            <span class="rel-label">{{ spouse.owner_member.label }}</span>
+            <router-link :to="`/member/${spouse.owner_member.id}`" class="child-link">{{ spouse.owner_member.name }}</router-link>
+            <span class="child-sub" v-if="spouse.owner_member.generation">第{{ spouse.owner_member.generation }}世</span>
+            <el-tag size="small" :type="spouse.type === '正配' ? 'danger' : spouse.type === '继配' ? 'warning' : 'info'">{{ spouse.type }}{{ spouse.sort_order ? ' · 第' + spouse.sort_order + '任' : '' }}</el-tag>
+          </div>
+          <div class="rel-item" v-for="par in (spouse.owner_parents || [])" :key="par.kind + par.id">
+            <span class="rel-label">{{ par.label }}</span>
+            <router-link :to="par.kind === 'spouse' ? `/spouse/${par.id}` : `/member/${par.id}`" class="child-link">{{ par.name }}</router-link>
+            <span class="child-sub" v-if="par.generation">第{{ par.generation }}世</span>
+          </div>
+          <div class="rel-item" v-for="par in (spouse.linked_parents || [])" :key="'lp' + par.kind + par.id">
+            <span class="rel-label">{{ par.label }}</span>
+            <router-link :to="par.kind === 'spouse' ? `/spouse/${par.id}` : `/member/${par.id}`" class="child-link">{{ par.name }}</router-link>
+            <span class="child-sub" v-if="par.generation">第{{ par.generation }}世</span>
+            <el-tag v-if="par.note" size="small" type="info" effect="plain">{{ par.note }}</el-tag>
+          </div>
+          <div class="rel-item" v-for="sib in (spouse.linked_siblings || [])" :key="'ls' + sib.id">
+            <span class="rel-label">{{ sib.label }}</span>
+            <router-link :to="`/member/${sib.id}`" class="child-link">{{ sib.name }}</router-link>
+            <span class="child-sub" v-if="sib.generation">第{{ sib.generation }}世</span>
+          </div>
+          <div class="rel-item" v-if="spouse.linked_member_id">
+            <span class="rel-label">本人</span>
+            <router-link :to="`/member/${spouse.linked_member_id}`" class="child-link">{{ spouse.linked_member_name || '族内成员' }}</router-link>
+            <span class="child-sub">亦为族内成员</span>
+          </div>
+          <el-empty v-if="!spouse.owner_member && !(spouse.owner_parents || []).length" description="暂无关联关系" :image-size="40" />
+        </el-card>
         <el-card class="section">
           <template #header><span>子女（{{ children.length }}）</span></template>
           <div class="child-item" v-for="ch in children" :key="ch.id">
+            <span class="rel-label">{{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : '子女' }}</span>
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
-            <span class="child-sub">{{ genderText(ch.gender) }} · 第{{ ch.generation }}世</span>
+            <span class="child-sub">第{{ ch.generation }}世<el-tag v-if="ch.adopt_kind" size="small" type="warning" style="margin-left:6px">{{ childAdoptLabel({ child_adopt_kind: ch.adopt_kind, gender: ch.gender }) }}</el-tag><el-tag v-if="ch.attribution === 'inferred'" size="small" type="info" effect="plain" style="margin-left:6px">唯一配偶推定</el-tag></span>
+            <span class="child-sub" v-if="ch.adopt_kind && ch.birth_father_name">生父 {{ ch.birth_father_name }}</span>
+            <span class="child-sub" v-if="ch.adopt_kind && ch.birth_mother_name">生母 {{ ch.birth_mother_name }}</span>
+            <span v-for="sp in (ch.spouses || [])" :key="sp.id" class="inlaw">{{ sp.label }} <router-link :to="`/spouse/${sp.id}`" class="child-link">{{ sp.name }}</router-link></span>
           </div>
           <el-empty v-if="!children.length" description="暂无子女" :image-size="40" />
+          <p class="rel-note" v-if="children.length">归属口径：生母有记录的按记录归；{{ ownerLabel }}仅一位配偶时，未记生母的子女归该配偶名下。</p>
+          <template v-if="childrenUnrecorded.length">
+            <div class="unrecorded-head">{{ ownerLabel }}的子女 · 生母未记（{{ childrenUnrecorded.length }}）</div>
+            <div class="child-item" v-for="ch in childrenUnrecorded" :key="'u' + ch.id">
+              <span class="rel-label">{{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : '子女' }}</span>
+              <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
+              <span class="child-sub">第{{ ch.generation }}世</span>
+              <span v-for="sp in (ch.spouses || [])" :key="sp.id" class="inlaw">{{ sp.label }} <router-link :to="`/spouse/${sp.id}`" class="child-link">{{ sp.name }}</router-link></span>
+            </div>
+            <p class="rel-note">{{ ownerLabel }}有多位配偶，这些子女未记生母，未归到具体配偶名下，核定后在子女资料里补生母即可归位。</p>
+          </template>
         </el-card>
       </el-col>
     </el-row>
 
     <!-- 编辑弹窗 -->
     <el-dialog v-model="editVisible" title="编辑配偶" width="500px">
+      <el-alert v-if="spouse.linked_member_id" type="info" :closable="false" show-icon style="margin-bottom: 12px"
+        title="此人亦为族内成员：详情页空缺信息由成员记录补齐显示，下方只编辑配偶记录本身；本人信息请到成员资料页修改。" />
       <el-form :model="editForm" label-width="80px">
         <el-row :gutter="12">
           <el-col :span="12"><el-form-item label="姓"><div class="hz-inline"><el-input v-model="editForm.surname" placeholder="配偶姓氏" /><el-button size="small" text type="primary" @click="openHanzi('surname')">生僻字</el-button></div></el-form-item></el-col>
@@ -368,6 +424,7 @@ import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput }
 import { genderText } from '../utils/gender'
 import { MARITAL_OPTIONS, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, parseSpouseSortOrder, spouseOrderRange } from '../utils/spouseStatus'
 import { SON_IN_LAW_OPTIONS, normalizeSonInLawType, spouseDisplayType } from '../utils/sonInLaw'
+import { childAdoptLabel } from '../utils/childAdoptDisplay'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
 
@@ -399,6 +456,8 @@ function openMediaViewer(a) {
 const memberId = ref(0)
 const spouse = reactive({})
 const children = ref([])
+const childrenUnrecorded = ref([])
+const ownerLabel = computed(() => (spouse.owner_member && spouse.owner_member.label) || '配偶')
 const attachments = ref([])
 const uploadHeaders = computed(() => ({ Authorization: 'Bearer ' + (localStorage.getItem('token') || '') }))
 const mediaCategory = ref('全部')
@@ -425,6 +484,14 @@ const spouseTypeLabel = computed(() => spouseDisplayType(spouse, ownerGender.val
 const spouseTypeTone = computed(() => {
   if (ownerIsFemale.value) return spouseTypeLabel.value === '入赘' ? 'warning' : 'info'
   return spouse.type === '正配' ? 'danger' : spouse.type === '继配' ? 'warning' : 'info'
+})
+const memberGender = ref(0)
+// 配偶性别：关联成员时用成员记录性别；普通配偶按所属成员性别推断（原模板引用了未定义的 spouseGender，一直显示空白）
+const spouseGender = computed(() => {
+  if (spouse.gender) return genderText(spouse.gender)
+  if (memberGender.value === 1) return '女'
+  if (memberGender.value === 2) return '男'
+  return '—'
 })
 const editVisible = ref(false)
 const editForm = reactive({})
@@ -489,6 +556,12 @@ async function load() {
       data = resp.data.find(x => x.id === spouseId)
     }
     if (!data) return
+    // 一人一页：配偶记录已关联族内成员时直达成员页，不再看两个页面；
+    // 配偶名分/婚次在成员页配偶栏编辑，记录本身保留不删。
+    if (data.linked_member_id) {
+      router.replace(`/member/${data.linked_member_id}`)
+      return
+    }
     Object.assign(spouse, data)
     memberId.value = data.member_id
     // 加载所属成员
@@ -496,17 +569,24 @@ async function load() {
       const { data: m } = await api.get(`/members/${data.member_id}`)
       memberName.value = m.name || (m.surname || '') + (m.given_name || '')
       ownerGender.value = Number(m.gender) || 0
+      memberGender.value = m.gender || 0
     } catch (e) { memberName.value = `ID:${data.member_id}` }
     // 加载该成员的全部配偶（编辑婚次时按名分区块校验：正配→继配→侧室）
     try {
       const { data: sps } = await api.get(`/members/${data.member_id}/spouses`)
       spouseList.value = Array.isArray(sps) ? sps : []
     } catch (e) { spouseList.value = [] }
-    // 加载子女
-    try {
-      const { data: ch } = await api.get(`/members/${data.member_id}/children`)
-      children.value = ch.filter(c => c.mother_spouse_id === spouseId)
-    } catch (e) { /* ignore */ }
+    // 加载子女：后端详情已带 children（含生父/生母指向成员记录的子女），优先用它；
+    // 接口没带 children（旧后端/全量列表回退）时才按 mother_spouse_id 过滤所属成员子女
+    if (Array.isArray(data.children)) {
+      children.value = data.children
+      childrenUnrecorded.value = Array.isArray(data.children_mother_unrecorded) ? data.children_mother_unrecorded : []
+    } else {
+      try {
+        const { data: ch } = await api.get(`/members/${data.member_id}/children`)
+        children.value = ch.filter(c => c.mother_spouse_id === spouseId)
+      } catch (e) { /* ignore */ }
+    }
     // 加载附件（新接口）
     try {
       const { data: att } = await api.get(`/spouses/${spouseId}/attachments`)
@@ -521,6 +601,7 @@ async function load() {
 }
 
 function goMember() { if (memberId.value) router.push(`/member/${memberId.value}`) }
+function goLinkedMember() { if (spouse.linked_member_id) router.push(`/member/${spouse.linked_member_id}`) }
 
 // 打开修改历史
 async function openVersions() {
@@ -603,6 +684,19 @@ function openEdit() {
   // 先清空：新字段（字/号/籍贯等）没有值时不会残留上一个配偶的内容
   Object.keys(editForm).forEach(k => delete editForm[k])
   const copy = JSON.parse(JSON.stringify(spouse))
+  // 详情页用成员记录补齐的字段在配偶记录里本是空的：编辑时还原为空，
+  // 避免保存时把补齐值写回配偶记录、与成员记录形成双份数据
+  ;(copy.filled_fields || [])
+    .filter(k => !['surname', 'given_name', 'birth_calendar', 'death_calendar'].includes(k))
+    .forEach(k => { copy[k] = '' })
+  delete copy.children
+  delete copy.children_mother_unrecorded
+  delete copy.owner_member
+  delete copy.owner_parents
+  delete copy.children_count
+  delete copy.linked_member_name
+  delete copy.filled_fields
+  delete copy.gender
   copy.birth_calendar = copy.birth_calendar || 'solar'
   copy.death_calendar = copy.death_calendar || 'solar'
   copy.birth_hour = copy.birth_hour || ''
@@ -639,6 +733,15 @@ async function saveSpouse() {
   await spouseConvertDate()        // 出生换算
   await spouseDeathConvertDate()   // 卒年换算
   const payload = { ...editForm }
+  delete payload.children
+  delete payload.children_mother_unrecorded
+  delete payload.owner_member
+  delete payload.owner_parents
+  delete payload.children_count
+  delete payload.linked_member_id
+  delete payload.linked_member_name
+  delete payload.filled_fields
+  delete payload.gender
   payload.name = (payload.surname || '') + (payload.given_name || '')
   payload.sort_order = order.value
   // 入赘/女婿：只有女儿的配偶才有；儿子（男成员）的配偶恒为空（不落库、不显示标签）
@@ -879,6 +982,7 @@ async function spouseDeathConvertDate() {
 
 <style scoped>
 .section { margin-bottom: 16px; }
+.linked-alert { margin-bottom: 16px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; }
 .header-left { display: flex; align-items: center; gap: 12px; }
 .serif { font-size: 20px; font-family: "Songti SC", "SimSun", serif; }
@@ -890,10 +994,15 @@ async function spouseDeathConvertDate() {
 .info-item em { color: #8c5a3c; font-style: normal; margin-left: 6px; font-size: 12px; }
 .clickable { color: #3a3226; cursor: pointer; text-decoration: underline; text-decoration-style: dotted; }
 .clickable:hover { color: #8c5a3c; }
-.child-item { padding: 6px 0; border-bottom: 1px solid #f0ebe0; display: flex; justify-content: space-between; align-items: center; }
+.child-item { padding: 6px 0; border-bottom: 1px solid #f0ebe0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.inlaw { font-size: 12px; color: #8c5a3c; }
 .child-link { color: #3a3226; text-decoration: none; font-weight: 500; }
 .child-link:hover { color: #8c5a3c; }
 .child-sub { font-size: 12px; color: #8c5a3c; }
+.rel-item { padding: 6px 0; border-bottom: 1px solid #f0ebe0; display: flex; align-items: center; gap: 8px; }
+.rel-label { width: 56px; color: #8c5a3c; flex-shrink: 0; }
+.rel-note { font-size: 12px; color: #909399; line-height: 1.6; margin-top: 8px; }
+.unrecorded-head { margin-top: 14px; padding-top: 10px; border-top: 1px dashed #d9cbb6; font-weight: 600; color: #8c5a3c; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
 .media-item { border: 1px solid #e0d8c8; border-radius: 8px; overflow: hidden; }
 .media-img { width: 100%; height: 140px; }

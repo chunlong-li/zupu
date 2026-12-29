@@ -38,14 +38,19 @@ type Member struct {
 	MotherSpouseName  string             `json:"mother_spouse_name"`
 	ClanType          string             `json:"clan_type"`
 	RecordType        string             `json:"record_type"`
-	FosterFatherID    int64              `json:"foster_father_id"`           // 兼容旧逻辑：= 第一个「嗣父」的成员 id（图谱「出」标记/谱书仍读它）
-	BirthFatherText   string             `json:"birth_father_text"`          // 入继：生父在谱外时的文本（如「城东王氏 王某某」）
-	Adoptions         []Adoption         `json:"adoptions"`                  // 过继/收养关系（嗣父/养父，可多个；兼祧＝多个嗣父）
-	AdoptFatherID     int64              `json:"adopt_father_id"`            // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
-	AdoptKind         string             `json:"adopt_kind"`                 // 承嗣关系：「嗣父」/「养父」
-	SonID             int64              `json:"son_id"`                     // 外纪：选儿子联动，非DB字段
-	AccountPassword   string             `json:"account_password,omitempty"` // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
-	BirthCalendar     string             `json:"birth_calendar"`             // "solar" or "lunar"：录入/显示口径
+	FosterFatherID    int64              `json:"foster_father_id"`             // 兼容旧逻辑：= 第一个「嗣父」的成员 id（图谱「出」标记/谱书仍读它）
+	BirthFatherText   string             `json:"birth_father_text"`            // 入继：生父在谱外时的文本（如「城东王氏 王某某」）
+	Adoptions         []Adoption         `json:"adoptions"`                    // 过继/收养关系（嗣父/养父，可多个；兼祧＝多个嗣父）
+	AdoptFatherID     int64              `json:"adopt_father_id"`              // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
+	AdoptKind         string             `json:"adopt_kind"`                   // 承嗣关系：「嗣父」/「养父」
+	ChildAdoptKind    string             `json:"child_adopt_kind,omitempty"`   // 只读（子女列表）：与列表主人的承嗣关系「嗣父」/「养父」/「嗣母」/「养母」，亲生已出继为「出继」
+	ChildMotherLabel  string             `json:"child_mother_label,omitempty"` // 只读（子女列表）：母亲称呼 生母/嗣母/养母（查询时推导，不写库）
+	ChildMotherName   string             `json:"child_mother_name,omitempty"`
+	ChildMotherID     int64              `json:"child_mother_member_id,omitempty"` // 母亲为族内成员时直达成员页（一人一页）
+	ChildMotherSpouse int64              `json:"child_mother_spouse_id,omitempty"` // 母亲只有配偶记录时跳配偶页
+	SonID             int64              `json:"son_id"`                           // 外纪：选儿子联动，非DB字段
+	AccountPassword   string             `json:"account_password,omitempty"`       // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
+	BirthCalendar     string             `json:"birth_calendar"`                   // "solar" or "lunar"：录入/显示口径
 	BirthGregorian    string             `json:"birth_gregorian"`
 	BirthLunar        string             `json:"birth_lunar"`
 	BirthGanzhi       string             `json:"birth_ganzhi"`
@@ -317,16 +322,17 @@ func (h *MemberHandler) Create(c *gin.Context) {
 
 // Adoption 过继/收养关系（一人可多条：兼祧＝多个嗣父；养子＝养父）
 type Adoption struct {
-	ID         int64  `json:"id"`          // 关系主键（配对颜色按它稳定取模；编辑保存保留原 id）
-	MemberID   int64  `json:"member_id"`   // 只读：被过继者（member_adoptions.member_id）
-	FatherID   int64  `json:"father_id"`   // 嗣父/养父/嗣祖（本谱成员 id，0＝谱外）
-	FatherName string `json:"father_name"` // 只读：联表取的名字
-	FatherText string `json:"father_text"` // 谱外对象的姓名/出处
-	MotherID   int64  `json:"mother_id"`   // 嗣母/养母（本谱成员 id，0=未填）
-	MotherName string `json:"mother_name"` // 只读：联表取的名字
-	Kind       string `json:"kind"`        // 嗣父 / 养父 / 嗣祖
-	Note       string `json:"note"`
-	RelKey     string `json:"rel_key"` // 只读：稳定键 member_id|father_id|kind|father_text（缺 id 时的兜底色号）
+	ID             int64  `json:"id"`               // 关系主键（配对颜色按它稳定取模；编辑保存保留原 id）
+	MemberID       int64  `json:"member_id"`        // 只读：被过继者（member_adoptions.member_id）
+	FatherID       int64  `json:"father_id"`        // 嗣父/养父/嗣祖（本谱成员 id，0＝谱外）
+	FatherName     string `json:"father_name"`      // 只读：联表取的名字
+	FatherText     string `json:"father_text"`      // 谱外对象的姓名/出处
+	MotherID       int64  `json:"mother_id"`        // 嗣母/养母（本谱女性成员 id，0=未填；配偶型嗣母见 MotherSpouseID）
+	MotherSpouseID int64  `json:"mother_spouse_id"` // 嗣母/养母（嗣父配偶的 spouses.id，0=未填）
+	MotherName     string `json:"mother_name"`      // 只读：联表取的名字（配偶优先，其次女性成员）
+	Kind           string `json:"kind"`             // 嗣父 / 养父 / 嗣祖
+	Note           string `json:"note"`
+	RelKey         string `json:"rel_key"` // 只读：稳定键 member_id|father_id|kind|father_text（缺 id 时的兜底色号）
 }
 
 // adoptionRelKey 稳定配对键：一次过继 = member_id + father_id + kind（谱外再把 father_text 带上区分）
@@ -450,10 +456,10 @@ func saveAdoptions(db *sql.DB, memberID int64, list []Adoption) {
 // loadAdoptions 读取某成员的全部过继/收养关系（含嗣父姓名）
 func loadAdoptions(db *sql.DB, memberID int64) []Adoption {
 	out := []Adoption{}
-	rows, err := db.Query(`SELECT a.id, a.father_id, COALESCE(m.name,''), a.father_text, COALESCE(a.mother_id,0), COALESCE(mo.name,''), a.kind, a.note
+	rows, err := db.Query(`SELECT a.id, a.father_id, COALESCE(m.name,''), a.father_text, CASE WHEN mo.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END, CASE WHEN ms.id IS NOT NULL THEN COALESCE(a.mother_spouse_id,0) WHEN ms2.id IS NOT NULL THEN COALESCE(a.mother_id,0) ELSE 0 END, COALESCE(NULLIF(ms.name,''), NULLIF(ms2.name,''), mo.name, ''), a.kind, a.note
 		FROM member_adoptions a
 		LEFT JOIN members m ON m.id = a.father_id
-		LEFT JOIN members mo ON mo.id = a.mother_id
+		LEFT JOIN members mo ON mo.id = a.mother_id AND mo.gender = 2 LEFT JOIN spouses ms ON ms.id = a.mother_spouse_id AND (COALESCE(a.father_id,0)=0 OR ms.member_id = a.father_id) LEFT JOIN spouses ms2 ON ms2.id = a.mother_id AND ms2.member_id = a.father_id AND mo.id IS NULL
 		WHERE a.member_id = ? ORDER BY a.sort_order, a.id`, memberID)
 	if err != nil {
 		return out
@@ -461,7 +467,7 @@ func loadAdoptions(db *sql.DB, memberID int64) []Adoption {
 	defer rows.Close()
 	for rows.Next() {
 		var a Adoption
-		if rows.Scan(&a.ID, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherName, &a.Kind, &a.Note) == nil {
+		if rows.Scan(&a.ID, &a.FatherID, &a.FatherName, &a.FatherText, &a.MotherID, &a.MotherSpouseID, &a.MotherName, &a.Kind, &a.Note) == nil {
 			markAdoptionReadFields(memberID, &a)
 			out = append(out, a)
 		}
@@ -876,6 +882,8 @@ func (h *MemberHandler) applyDelete(id int64, changedBy int, changedByName strin
 	}
 	// 级联删除配偶
 	h.DB.Exec(`DELETE FROM spouses WHERE member_id = ?`, id)
+	// 本人作为配偶被关联的记录（对侧配偶行）：清掉悬空关联，避免指向已删成员
+	h.DB.Exec(`UPDATE spouses SET linked_member_id = 0 WHERE linked_member_id = ?`, id)
 	// 级联删除资料来源（成员页区块，独立子表；不留孤儿行）
 	h.DB.Exec(`DELETE FROM member_sources WHERE member_id = ?`, id)
 	// 级联删除附件（含物理文件）

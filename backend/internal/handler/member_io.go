@@ -2657,6 +2657,8 @@ func (h *MemberIOHandler) applyImport(a *importAnalysis, mode string, uid int, u
 		}
 	}
 
+	// 配偶↔成员关联不在导入时回填，读取时按互证规则归一（db/spouse_link.go）。
+
 	if res.Created == 0 && res.Updated == 0 {
 		_ = tx.Rollback()
 		committed = true
