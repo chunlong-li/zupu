@@ -2,8 +2,13 @@
   <div class="spouse-list">
     <h2 class="serif page-title">配偶资料</h2>
 
+    <div class="toolbar">
+      <el-button :type="onlyDeceased ? 'primary' : ''" @click="onlyDeceased = !onlyDeceased">只看已故</el-button>
+      <span class="count">{{ shownSpouses.length }} / {{ spouses.length }} 人</span>
+    </div>
+
     <div class="table-responsive">
-    <el-table :data="spouses" border stripe v-loading="loading">
+    <el-table :data="shownSpouses" border stripe v-loading="loading">
       <el-table-column prop="id" label="ID" width="60" />
       <el-table-column label="姓名" width="120">
         <template #default="s">
@@ -40,20 +45,30 @@
         <template #default="s">{{ s.row.education || '—' }}</template>
       </el-table-column>
       <el-table-column prop="remark" label="备注" width="150" show-overflow-tooltip />
+      <el-table-column v-if="canEdit()" label="操作" width="100" fixed="right">
+        <template #default="s">
+          <el-button size="small" type="warning" plain @click="toggleDeceased(s.row)">{{ isDeceased(s.row) ? '撤销已故' : '设已故' }}</el-button>
+        </template>
+      </el-table-column>
     </el-table>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import api from '../api'
 import { formatLifeDates } from '../utils/dateFormat'
 import { spouseStatusLabel } from '../utils/spouseStatus'
 import { spouseDisplayType } from '../utils/sonInLaw'
+import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { canEdit } from '../utils/auth'
 
 const loading = ref(false)
 const spouses = ref([])
+const onlyDeceased = ref(false)
+const shownSpouses = computed(() => onlyDeceased.value ? spouses.value.filter(s => isDeceased(s)) : spouses.value)
 const allMembers = ref([])
 
 async function load() {
@@ -89,6 +104,29 @@ function spouseTypeTone(row) {
   const g = getMemberGender(row && row.member_id)
   if (Number(g) === 2) return spouseTypeTextOf(row) === '入赘' ? 'warning' : 'info'
   return row.type === '正配' ? 'danger' : row.type === '继配' ? 'warning' : 'info'
+}
+
+async function toggleDeceased(row) {
+  if (isDeceased(row)) {
+    if (!isMarkerOnlyDeceased(row)) { ElMessage.warning('有具体去世日期/标记，不能直接撤销，请在编辑里修改'); return }
+    try {
+      await ElMessageBox.confirm(`确定撤销「${row.name || ''}」的已故标记，恢复在世？`, '撤销已故', { type: 'warning' })
+    } catch { return }
+    try {
+      const { data } = await api.post(`/spouses/${row.id}/unmark-deceased`)
+      ElMessage.success(data.updated ? '已撤销已故，恢复在世' : '未改动')
+      load()
+    } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`确定把「${row.name || ''}」设为已故（卒年不详）？已有具体卒年的不会被覆盖。`, '设为已故', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await api.post(`/spouses/${row.id}/mark-deceased`)
+    ElMessage.success(data.updated ? '已设为已故' : '已是已故，未改动')
+    load()
+  } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
 }
 
 onMounted(load)

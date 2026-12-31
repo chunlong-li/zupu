@@ -25,6 +25,7 @@
                 <el-tag v-else-if="spouseStatusLabel(spouse) !== '在婚'" size="small" type="warning" effect="plain">{{ spouseStatusLabel(spouse) }}</el-tag>
               </div>
               <el-button v-if="canEdit()" type="primary" size="small" @click="openEdit">编辑</el-button>
+              <el-button v-if="canEdit()" type="warning" plain size="small" @click="toggleDeceased">{{ isDeceased(spouse) ? '撤销已故' : '设已故' }}</el-button>
               <el-button size="small" text @click="openVersions">修改历史</el-button>
             </div>
           </template>
@@ -449,6 +450,7 @@ import { MARITAL_OPTIONS, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, pa
 import { SON_IN_LAW_OPTIONS, normalizeSonInLawType, spouseDisplayType } from '../utils/sonInLaw'
 import { hasCoord, fmtCoord, burialMapUrl } from '../utils/geo'
 import { childAdoptLabel } from '../utils/childAdoptDisplay'
+import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
 import MapPicker from '../components/MapPicker.vue'
@@ -588,6 +590,29 @@ const changesVisible = ref(false)
 const changes = ref([])
 const changesVersionNo = ref(0)
 const changesDeleted = ref(false)
+
+async function toggleDeceased() {
+  if (isDeceased(spouse)) {
+    if (!isMarkerOnlyDeceased(spouse)) { ElMessage.warning('有具体去世日期/标记，不能直接撤销，请在编辑里修改'); return }
+    try {
+      await ElMessageBox.confirm(`确定撤销「${spouse.name || ''}」的已故标记，恢复在世？`, '撤销已故', { type: 'warning' })
+    } catch { return }
+    try {
+      const { data } = await api.post(`/spouses/${spouseId}/unmark-deceased`)
+      ElMessage.success(data.updated ? '已撤销已故，恢复在世' : '未改动')
+      load()
+    } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`确定把「${spouse.name || ''}」设为已故（卒年不详）？已有具体卒年的不会被覆盖。`, '设为已故', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await api.post(`/spouses/${spouseId}/mark-deceased`)
+    ElMessage.success(data.updated ? '已设为已故' : '已是已故，未改动')
+    load()
+  } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+}
 
 async function load() {
   loadBioCount()

@@ -2,6 +2,14 @@
   <div class="member-detail">
     <el-button @click="$router.back()" style="margin-bottom: 16px">← 返回</el-button>
 
+    <!-- 首次提示（只显示一次）：先辈全部已故按钮在页面最底部右下角 -->
+    <el-alert v-if="showAncestorsTip" type="info" show-icon closable class="ancestors-tip" @close="dismissAncestorsTip">
+      <template #title>
+        「此人先辈全部已故」按钮在页面最底部右下角
+        <el-button size="small" text type="primary" @click="locateAncestorsBtn">定位按钮</el-button>
+      </template>
+    </el-alert>
+
     <el-row :gutter="16">
       <!-- 左侧主体 -->
       <el-col :xs="24" :md="16">
@@ -23,6 +31,7 @@
                 </span>
               </el-tooltip>
               <el-button v-if="canEdit()" type="primary" size="small" @click="openEdit">编辑</el-button>
+              <el-button v-if="canEdit()" type="warning" plain size="small" @click="toggleDeceased">{{ isDeceased(member) ? '撤销已故' : '设已故' }}</el-button>
               <el-button size="small" text @click="openVersions">修改历史</el-button>
               <el-button v-if="canViewDNA()" size="small" text type="primary" @click="openDNAMatch">DNA 比对</el-button>
             </div>
@@ -259,6 +268,10 @@
         </el-card>
       </el-col>
     </el-row>
+
+    <div v-if="canEdit()" ref="ancestorsBtnRef" class="ancestors-deceased" :class="{ 'ancestors-highlight': ancestorsHighlight }">
+      <el-button size="small" text type="warning" :loading="ancestorsBusy" @click="markAncestorsDeceased">此人先辈全部已故</el-button>
+    </div>
 
     <!-- 编辑成员弹窗 -->
     <!-- 编辑/新增成员：与成员管理列表共用同一个弹窗组件（MemberEditDialog） -->
@@ -502,11 +515,12 @@ import SpouseEditDialog from '../components/SpouseEditDialog.vue'
 import { isJiantiao, zuNames, childRoomLabel } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiWife, ruzhuiSuspectWife } from '../utils/ruzhui'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
-import { sortSpousesByOrder, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, spouseTypeRank, spouseOrderRange } from '../utils/spouseStatus'
+import { MARITAL_OPTIONS, sortSpousesByOrder, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, spouseMarkSuffix, parseSpouseSortOrder, spouseOrderRange, spouseTypeRank } from '../utils/spouseStatus'
 import { spouseDisplayType } from '../utils/sonInLaw'
 import { createMemberLabeler } from '../utils/memberLabel'
 import { burialMapUrl } from '../utils/geo'
 import { childAdoptLabel, childBirthParents, relationBirthParents } from '../utils/childAdoptDisplay'
+import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
 
 const buildId = __BUILD_ID__ || 'dev'
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -925,6 +939,61 @@ async function toggleLostContact(val) {
   } catch (e) {
     ElMessage.error('操作失败')
   }
+}
+
+// 设已故 / 撤销已故（点错恢复在世）：只撤销标记型，有具体去世日期的去编辑里改
+async function toggleDeceased() {
+  if (isDeceased(member)) {
+    if (!isMarkerOnlyDeceased(member)) { ElMessage.warning('有具体去世日期/标记，不能直接撤销，请在编辑里修改'); return }
+    try {
+      await ElMessageBox.confirm(`确定撤销「${member.name || ''}」的已故标记，恢复在世？`, '撤销已故', { type: 'warning' })
+    } catch { return }
+    try {
+      const { data } = await api.post(`/members/${memberId}/unmark-deceased`)
+      ElMessage.success(data.updated ? '已撤销已故，恢复在世' : '未改动')
+      load()
+    } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`确定把「${member.name || ''}」设为已故（卒年不详）？已有具体卒年的不会被覆盖。`, '设为已故', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await api.post(`/members/${memberId}/mark-deceased`)
+    ElMessage.success(data.updated ? '已设为已故' : '已是已故，未改动')
+    load()
+  } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+}
+// 此人先辈全部已故：先 dry-run 计数确认
+const ancestorsBusy = ref(false)
+// 首次打开详情页提示按钮位置，只显示一次（localStorage 标记；关闭或定位后写入）
+const ANCESTORS_TIP_KEY = 'ancestorsDeceasedTipShown'
+const showAncestorsTip = ref(canEdit() && !localStorage.getItem(ANCESTORS_TIP_KEY))
+const ancestorsBtnRef = ref(null)
+const ancestorsHighlight = ref(false)
+function dismissAncestorsTip() {
+  localStorage.setItem(ANCESTORS_TIP_KEY, '1')
+  showAncestorsTip.value = false
+}
+function locateAncestorsBtn() {
+  dismissAncestorsTip()
+  ancestorsBtnRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  ancestorsHighlight.value = true
+  setTimeout(() => { ancestorsHighlight.value = false }, 2000)
+}
+async function markAncestorsDeceased() {
+  ancestorsBusy.value = true
+  try {
+    const { data: dry } = await api.post(`/members/${memberId}/mark-ancestors-deceased`, { dry_run: true })
+    await ElMessageBox.confirm(
+      `将把「${member.name || ''}」的全部先辈（生父母、嗣/养父母，含配偶记录母亲，递归向上）设为已故（卒年不详）：成员 ${dry.members_updated} 人、配偶 ${dry.spouses_updated} 人将被设置；已故跳过 ${dry.skipped} 人（已有卒年不覆盖）${dry.excluded ? `；其他房支先辈 ${dry.excluded} 人无权处理、不会设置` : ''}。确定执行？`,
+      '先辈全部已故', { type: 'warning', confirmButtonText: '确定执行' })
+    const { data } = await api.post(`/members/${memberId}/mark-ancestors-deceased`, { dry_run: false })
+    ElMessage.success(`已设置先辈：成员 ${data.members_updated} 人、配偶 ${data.spouses_updated} 人；跳过 ${data.skipped} 人${data.excluded ? `；其他房支未处理 ${data.excluded} 人` : ''}`)
+    load()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message))
+  } finally { ancestorsBusy.value = false }
 }
 
 async function load() {  try {
@@ -1788,6 +1857,9 @@ onMounted(async () => {
 .diff-old { color: #c45656; }
 .diff-new { color: #67c23a; }
 .hz-inline { display: flex; align-items: center; gap: 4px; width: 100%; }
+.ancestors-deceased { text-align: right; margin-top: 4px; padding: 4px 8px; border-radius: 6px; transition: background .3s, box-shadow .3s; }
+.ancestors-tip { margin-bottom: 16px; }
+.ancestors-highlight { background: #fdf6ec; box-shadow: 0 0 0 2px #e6a23c; }
 </style>
 
 <style scoped>
