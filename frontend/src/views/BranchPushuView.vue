@@ -296,6 +296,7 @@ const branchName = ref('')
 
 const book = ref(null)
 const membersRaw = ref([])   // 接口返回的全量成员（本视图自行按 URL 房支范围过滤）
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置 ruzhui_hang_father_in_law，默认开）
 const branchList = ref([])   // /branches（含 path，用于「含下级支」前缀判断）
 // 支谱成员范围：根＝URL 的 branchId（优先于顶部 current）；是否含下级＝顶部「含下级」开关。
 // 与排序/过滤同一份 members → 世系、名人傳記都自动跟随，不需要各自再算。
@@ -938,7 +939,7 @@ const familyTitle = computed(() => {
 // 谱序：世代升序，代内 DFS 先根序（长房先、男先女后、兄弟按排行长幼）
 const people = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
-  const list = decorateRuzhuiHang(members.value)
+  const list = ruzhuiHangOn.value ? decorateRuzhuiHang(members.value) : members.value
   if (!list.length) return []
 
   // 建索引：挂父子、区分儿女
@@ -1375,6 +1376,7 @@ async function load() {
     junwang.value = fs.junwang || ''
     zuji.value = fs.zuji || ''
     xiuci.value = fs.xiuci || '重修'   // 修次（服务器设置，默认「重修」）
+    ruzhuiHangOn.value = fs.ruzhui_hang_father_in_law !== false // 入赘挂岳父（默认开）
   } catch (e) { /* ignore */ }
   // 谱头文化：谱序/凡例/祖训/族规 + 字辈派语
   try {

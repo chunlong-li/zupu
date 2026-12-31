@@ -100,6 +100,7 @@ const errMsg = ref('')
 const loadErr = ref('')
 const loading = ref(false)
 const inferMotherLocal = ref(false)
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置，默认开）
 const inferMother = computed(() => (props.inferMother === null ? inferMotherLocal.value : !!props.inferMother))
 
 /* ===== 纸张几何：1 SVG 单位 = 1 纸面 px =====
@@ -182,8 +183,8 @@ const SPAN = 5
 const pages = computed(() => {
   errMsg.value = ''
   try {
-    // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
-    const list = decorateRuzhuiHang(members.value || [])
+    // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变，受显示开关控制
+    const list = ruzhuiHangOn.value ? decorateRuzhuiHang(members.value || []) : (members.value || [])
     if (!list.length) return []
     const genOf = m => Number(m.generation) || 0
     const byId = new Map(list.map(m => [m.id, m]))
@@ -820,12 +821,13 @@ function goBack() {
 onMounted(async () => {
   loading.value = true
   loadErr.value = ''
-  // 全局开关「无母归正配」（默认关）：宿主没传 prop 时自己取一次
-  if (props.inferMother === null) {
-    api.get('/settings/family-surname')
-      .then(({ data }) => { inferMotherLocal.value = !!(data && data.mother_default) })
-      .catch(() => {})
-  }
+  // 全局开关「无母归正配」（默认关，宿主没传 prop 时才用）/「入赘挂岳父」（默认开）：自己取一次
+  api.get('/settings/family-surname')
+    .then(({ data }) => {
+      if (props.inferMother === null) inferMotherLocal.value = !!(data && data.mother_default)
+      ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false
+    })
+    .catch(() => {})
   try {
     if (Array.isArray(props.membersIn) && props.membersIn.length) {
       members.value = props.membersIn

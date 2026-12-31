@@ -44,6 +44,7 @@
       <span class="hint">一行一辈 · 圈内：男排行 / 女「女」/ 配偶「配」 · 标记：失 > 夭 > 入 > 养 > 出 > 赘 > 祧 > 迁 > 止 · 兼祧：入兼 / 收兼 · 女与配偶实心 · 名竖排 · 滚轮缩放 · 拖拽平移 · 点击看详情</span>
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
+    <LineageFilterBar :members="members" :ruzhui-hang-on="ruzhuiHangOn" @change="onLineageFilter" />
 
     <div class="canvas-wrap" ref="wrap" v-loading="loading"
          @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
@@ -87,6 +88,7 @@
           <g v-for="n in nodes" :key="'n' + n.id">
             <!-- 主成员：圈 + 排行 + 竖排姓名 -->
             <g class="p-node" :data-mid="n.id" :data-real-mid="n.mid" :data-copy="n.copy ? 1 : 0" :data-parent-mid="n.parentMid || 0" @click.stop="onQuickNodeClick(n)">
+              <circle v-if="lineageWufuIds.has(n.mid) || lineageJiuzuIds.has(n.mid) || lineageHighlightIds.has(n.mid)" :cx="n.cx" :cy="n.y" :r="R + 5" :fill="lineageJiuzuIds.has(n.mid) ? '#7fc8a9' : (lineageWufuIds.has(n.mid) ? '#f7c873' : 'none')" :fill-opacity="lineageWufuIds.has(n.mid) || lineageJiuzuIds.has(n.mid) ? 0.55 : 0" :stroke="lineageHighlightIds.has(n.mid) ? '#d9534f' : 'none'" stroke-width="2.5" pointer-events="none" />
               <!-- 方位快捷添加：选中态高亮圈（同人多份副本都圈出） -->
               <circle v-if="isQuickSelected(n)" class="quick-selected-ring"
                 :cx="n.cx" :cy="n.y" :r="R + 4" fill="none" stroke="#409eff" stroke-width="2.5" vector-effect="non-scaling-stroke" />
@@ -188,6 +190,7 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'v
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import LineageFilterBar from '../components/LineageFilterBar.vue'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
@@ -234,6 +237,24 @@ const MARK_TEXT = {
 }
 
 const members = ref([])
+
+// 世系筛选四块 + 入赘/过继显示开关（后台设置，默认开）
+const ruzhuiHangOn = ref(true)
+const adoptionDualHangOn = ref(true)
+const lineageVisibleIds = ref(null) // null=不过滤
+const lineageHighlightIds = ref(new Set())
+const lineageWufuIds = ref(new Set())
+const lineageJiuzuIds = ref(new Set())
+function onLineageFilter(st) {
+  lineageVisibleIds.value = st.visibleIds
+  lineageHighlightIds.value = st.highlightIds || new Set()
+  lineageWufuIds.value = st.wufuIds || new Set()
+  lineageJiuzuIds.value = st.jiuzuIds || new Set()
+}
+function applyLineageFilter(list) {
+  const ids = lineageVisibleIds.value
+  return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || [])
+}
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const loading = ref(false)
 const exporting = ref(false)
@@ -443,7 +464,7 @@ const layout = computed(() => {
     waijiBoundaryY.value = 0
     const bandXs = []   // 各始祖分带的起始 x（供模板重复画世代标签）
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const raw = decorateRuzhuiHang(members.value || [])
+  const raw = applyLineageFilter(ruzhuiHangOn.value ? decorateRuzhuiHang(members.value || []) : (members.value || []))
   // 全部成员都渲染（多始祖由后面的分带逻辑处理）
   const base = raw
 
@@ -467,6 +488,7 @@ const layout = computed(() => {
     const pos = { self: m.id, bio: null, rooms: new Map() }
     posOf.set(m.id, pos)
     hang.slots.forEach(s => {
+      if (!adoptionDualHangOn.value && s.slot !== 'self') return // 过继双挂关：只挂主承嗣父一份
       if (s.slot === 'self') {
         if (plan.primary) {
           list.push({ ...m, father_id: s.fatherId, _rel: s.rel, _inMark: adoptInMark(m, bioId > 0, { short: true }), _inColor: plan.primary.color, _adoptDots: marks.dots, _realId: m.id })
@@ -1226,6 +1248,8 @@ async function load() {
     migrations.value = Array.isArray(mg.data) ? mg.data : []
     const sr = await quickSetting.load().catch(() => null)
     inferMother.value = !!(sr && sr.mother_default)
+    ruzhuiHangOn.value = !sr || sr.ruzhui_hang_father_in_law !== false
+    adoptionDualHangOn.value = !sr || sr.adoption_dual_hang !== false
   } catch (e) {
     ElMessage.error('加载成员失败：' + (e?.message || e))
   } finally {

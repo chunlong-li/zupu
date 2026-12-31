@@ -3,6 +3,8 @@ package handler
 import (
 	"net/http"
 
+	dbpkg "familytree/internal/db"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -39,7 +41,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era,
 		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'),
-		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,''), COALESCE(burial_place,''), COALESCE(burial_lng,0), COALESCE(burial_lat,0)
+		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,''), COALESCE(burial_place,''), COALESCE(burial_lng,0), COALESCE(burial_lat,0), COALESCE(linked_member_id,0)
 		FROM spouses ORDER BY member_id, ` + spouseOrderColumns); spErr == nil {
 		for spRows.Next() {
 			var s Spouse
@@ -48,7 +50,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 				&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
 				&s.BirthHour, &s.DeathHour, &s.DeathCalendar,
 				&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
-				&s.MaritalStatus, &s.SortOrder, &s.SonInLawType, &s.BurialPlace, &s.BurialLng, &s.BurialLat) == nil {
+				&s.MaritalStatus, &s.SortOrder, &s.SonInLawType, &s.BurialPlace, &s.BurialLng, &s.BurialLat, &s.LinkedMemberID) == nil {
 				s.fillMaritalDerived()
 				allSpouses[s.MemberID] = append(allSpouses[s.MemberID], s)
 			}
@@ -74,6 +76,20 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 			spouses = []Spouse{}
 		}
 		members = append(members, MemberWithSpouseList{Member: m, Spouses: spouses})
+	}
+
+	// linked/partner 读时归一（一次解析，不回写改库）：同谱夫妻配偶记录未回填
+	// linked_member_id 时靠互证认定，前端 areSpouses 靠它认夫妻（无子女也不误报）。
+	// 只补已有记录的 linked/partner，不给另一侧合成推导记录（双向补记录不在本批）。
+	resolved := dbpkg.ResolveSpouseLinkedMembers(h.DB)
+	for i := range members {
+		for j := range members[i].Spouses {
+			sp := &members[i].Spouses[j]
+			if resolved[sp.ID] > 0 {
+				sp.LinkedMemberID = resolved[sp.ID]
+			}
+			sp.PartnerMemberID = sp.LinkedMemberID
+		}
 	}
 
 	// 只读生父名（下拉/候选标签区分同名同辈用）

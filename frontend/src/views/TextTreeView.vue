@@ -23,6 +23,7 @@
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
     <div class="canvas-outer">
+    <LineageFilterBar :members="members" :ruzhui-hang-on="ruzhuiHangOn" @change="onLineageFilter" />
       <div ref="wrapRef" class="canvas-wrap"
            @wheel.prevent="onWheel"
            @mousedown="onDown"
@@ -37,6 +38,7 @@
             <!-- 纯文字连线：姓名不加底色/描边，只按性别/生死改文字颜色（utils/treePalette.nameColors） -->
             <!-- 点击命中区（触屏/鼠标都好点；透明不改变外观，也不超出姓名墨迹范围，避免影响导出/PDF 内容盒） -->
             <rect class="t-node-hit" :x="n.x - 22" :y="n.top + 3" :width="44" :height="Math.max(1, (n.chars || []).length) * NAME_LH - 3" fill="transparent" />
+            <rect v-if="lineageWufuIds.has(n.mid) || lineageJiuzuIds.has(n.mid) || lineageHighlightIds.has(n.mid)" :x="n.x - 26" :y="n.top - 8" :width="52" :height="Math.max(1, (n.chars || []).length) * NAME_LH + 24" rx="8" :fill="lineageJiuzuIds.has(n.mid) ? '#7fc8a9' : (lineageWufuIds.has(n.mid) ? '#f7c873' : 'none')" :fill-opacity="lineageWufuIds.has(n.mid) || lineageJiuzuIds.has(n.mid) ? 0.55 : 0" :stroke="lineageHighlightIds.has(n.mid) ? '#d9534f' : 'none'" stroke-width="2.5" pointer-events="none" />
             <!-- 方位快捷添加：选中态高亮框（同人多份副本都框出） -->
             <rect v-if="isQuickSelected(n)" class="quick-selected-ring"
                   :x="n.x - 26" :y="n.top - 8" :width="52" :height="Math.max(1, (n.chars || []).length) * NAME_LH + 24"
@@ -104,6 +106,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import api from '../api'
+import LineageFilterBar from '../components/LineageFilterBar.vue'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
@@ -127,6 +130,24 @@ import { loadTreeColorSettings } from '../utils/treeColorSettings'
 const router = useRouter()
 
 const members = ref([])
+
+// 世系筛选四块 + 入赘/过继显示开关（后台设置，默认开）
+const ruzhuiHangOn = ref(true)
+const adoptionDualHangOn = ref(true)
+const lineageVisibleIds = ref(null) // null=不过滤
+const lineageHighlightIds = ref(new Set())
+const lineageWufuIds = ref(new Set())
+const lineageJiuzuIds = ref(new Set())
+function onLineageFilter(st) {
+  lineageVisibleIds.value = st.visibleIds
+  lineageHighlightIds.value = st.highlightIds || new Set()
+  lineageWufuIds.value = st.wufuIds || new Set()
+  lineageJiuzuIds.value = st.jiuzuIds || new Set()
+}
+function applyLineageFilter(list) {
+  const ids = lineageVisibleIds.value
+  return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || [])
+}
 const zoom = ref(1)
 const showGenLabel = ref(true)
 const exporting = ref(false)
@@ -458,7 +479,7 @@ const hasAdoptMark = computed(() => (members.value || []).some(m => Array.isArra
 
 const layout = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const list = decorateRuzhuiHang(members.value || [])
+  const list = applyLineageFilter(ruzhuiHangOn.value ? decorateRuzhuiHang(members.value || []) : (members.value || []))
   const empty = { nodes: [], lines: [], gens: [], words: [], width: 800, height: 400 }
   if (!list.length) return empty
 
@@ -479,6 +500,7 @@ const layout = computed(() => {
     const pos = { self: m.id, bio: null, rooms: new Map() }
     posOf.set(m.id, pos)
     hang.slots.forEach(s => {
+      if (!adoptionDualHangOn.value && s.slot !== 'self') return // 过继双挂关：只挂主承嗣父一份
       if (s.slot === 'self') {
         if (plan.primary) {
           // 配对颜色：出继副本与承嗣父下本人共用同一条成员过继关系的颜色
@@ -907,6 +929,8 @@ onMounted(async () => {
   try {
     const st = await quickSetting.load()
     inferMother.value = !!(st && st.mother_default)
+    ruzhuiHangOn.value = !st || st.ruzhui_hang_father_in_law !== false
+    adoptionDualHangOn.value = !st || st.adoption_dual_hang !== false
   } catch (e) { /* ignore */ }
   await nextTick()
   syncView()

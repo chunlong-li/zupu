@@ -46,6 +46,7 @@
       <!-- 方位快捷添加：选中节点高亮圈由各视图在 SVG 里画（见 node 内） -->
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
+    <LineageFilterBar :members="members" :ruzhui-hang-on="ruzhuiHangOn" @change="onLineageFilter" />
 
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
       <!-- 视口变换走外层 HTML stage 的 CSS transform（GPU 合成，拖动/缩放不再触发整棵 SVG 重排）。 -->
@@ -80,6 +81,7 @@
              :data-parent-mid="n._parentMid || 0" :data-gender="n.gender" :data-dead="n.dead ? 1 : 0">
             <!-- 成员头像 -->
             <g class="node" @click.stop="onNodeClick(n)">
+              <rect v-if="lineageWufuIds.has(n.id) || lineageJiuzuIds.has(n.id) || lineageHighlightIds.has(n.id)" :x="n.x - 37" :y="n.y - 7" :width="74" :height="74" rx="10" :fill="lineageJiuzuIds.has(n.id) ? '#7fc8a9' : (lineageWufuIds.has(n.id) ? '#f7c873' : 'none')" :fill-opacity="lineageWufuIds.has(n.id) || lineageJiuzuIds.has(n.id) ? 0.55 : 0" :stroke="lineageHighlightIds.has(n.id) ? '#d9534f' : 'none'" stroke-width="3" pointer-events="none" />
               <image v-if="n.portrait && portraitLoad !== 'off'" :href="portraitSrc(n.portrait)" :x="n.x - 30" :y="n.y" :width="60" :height="60" :clip-path="`url(#clip${n._uid||n.id})`" />
               <rect v-else :x="n.x - 30" :y="n.y" width="60" height="60" rx="8"
                 :fill="n.nodeFill"
@@ -270,6 +272,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, extraMotherLinePlan, isFosterLineGroup, linePortX, sortSpousesByOrder, crossedTextBottom } from '../utils/spouseGroups'
+import LineageFilterBar from '../components/LineageFilterBar.vue'
 import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
 import { spouseDisplayType, spouseTypeText } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
@@ -303,6 +306,24 @@ const router = useRouter()
 const acctPw = ref({ visible: false, name: '', password: '' })
 
 const members = ref([])
+
+// 世系筛选四块 + 入赘/过继显示开关（后台设置，默认开）
+const ruzhuiHangOn = ref(true)
+const adoptionDualHangOn = ref(true)
+const lineageVisibleIds = ref(null) // null=不过滤
+const lineageHighlightIds = ref(new Set())
+const lineageWufuIds = ref(new Set())
+const lineageJiuzuIds = ref(new Set())
+function onLineageFilter(st) {
+  lineageVisibleIds.value = st.visibleIds
+  lineageHighlightIds.value = st.highlightIds || new Set()
+  lineageWufuIds.value = st.wufuIds || new Set()
+  lineageJiuzuIds.value = st.jiuzuIds || new Set()
+}
+function applyLineageFilter(list) {
+  const ids = lineageVisibleIds.value
+  return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || [])
+}
 const branches = ref([])
 const editMemberRow = ref(null)   // 公共编辑弹窗（MemberEditDialog）用的成员对象
 const branchFilter = ref('all') // 'all' = 全部，'unassigned' = 未分房，数字 = 房支 id
@@ -618,7 +639,7 @@ const hasAdoptMark = computed(() => visibleMembers.value.some(m => Array.isArray
 
 const nodes = computed(() => {
   // 入赘挂岳父（显示层，不改库）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const list = decorateRuzhuiHang(visibleMembers.value, members.value)
+  const list = applyLineageFilter(ruzhuiHangOn.value ? decorateRuzhuiHang(visibleMembers.value, members.value) : visibleMembers.value)
   if (!list.length) return []
 
   // 1. 建索引 + 挂父子
@@ -650,6 +671,7 @@ const nodes = computed(() => {
     posOf.set(node.id, pos)
     holders.push(node)
     hang.slots.forEach(s => {
+      if (!adoptionDualHangOn.value && s.slot !== 'self') return // 过继双挂关：只挂主承嗣父一份
       if (s.slot === 'self') {
         // 同一件事两面看：同族之间叫「入继」（承嗣父侧）/「出继」（生父侧）；
         // 生父在谱外（外姓、外族）进来的，是「收养」，不叫入继
@@ -1477,6 +1499,8 @@ async function load() {
     const fsData = await quickSetting.load()
     familySurname.value = fsData.family_surname || ''
     inferMother.value = !!fsData.mother_default
+    ruzhuiHangOn.value = !fsData || fsData.ruzhui_hang_father_in_law !== false
+    adoptionDualHangOn.value = !fsData || fsData.adoption_dual_hang !== false
     allowForeignSurname.value = !!fsData.allow_foreign_surname
     compoundSurnames.value = fsData.compound_surnames || []
   } catch (e) { /* ignore */ }

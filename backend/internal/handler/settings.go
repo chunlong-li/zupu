@@ -435,6 +435,24 @@ func (h *SettingsHandler) GetVersion(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"version": val, "since": since})
 }
 
+// settingDefaultOn 默认开的显示开关：settings 里没存过或存的不是 0/false 都算开。
+func settingDefaultOn(db *sql.DB, key string) bool {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '1')`, key).Scan(&v)
+	return v != "0" && v != "false"
+}
+
+// RuzhuiHangFatherInLaw 入赘挂岳父显示开关，默认开。只影响显示（复用作者 decorateRuzhuiHang）。
+func RuzhuiHangFatherInLaw(db *sql.DB) bool {
+	return settingDefaultOn(db, "ruzhui_hang_father_in_law")
+}
+
+// AdoptionDualHang 过继双挂显示开关，默认开。
+// 开=本人挂承嗣父、生父下另挂「出继」副本（兼祧每位嗣父下都挂）；关=只挂承嗣父一边。只影响显示。
+func AdoptionDualHang(db *sql.DB) bool {
+	return settingDefaultOn(db, "adoption_dual_hang")
+}
+
 // AllowForeignSurname 外姓入谱（外姓同宗）开关，默认关。
 // 含义：关=成员姓氏固定为本族姓（新成员不填姓自动填本族姓）；
 // 开=成员可用非本族姓氏，且姓氏可自由修改。已有外姓成员数据在开关关闭后照常保留。
@@ -619,8 +637,10 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		"mother_default":         motherDefault == "1" || motherDefault == "true",
 		"date_display_mode":      dateDisplayMode,
 		// 兼容旧前端/旧脚本：布尔值表示是否「全部按农历」
-		"date_display_lunar":    dateDisplayMode == dbpkg.DateDisplayLunar,
-		"allow_foreign_surname": AllowForeignSurname(h.DB),
+		"date_display_lunar":        dateDisplayMode == dbpkg.DateDisplayLunar,
+		"allow_foreign_surname":     AllowForeignSurname(h.DB),
+		"ruzhui_hang_father_in_law": RuzhuiHangFatherInLaw(h.DB),
+		"adoption_dual_hang":        AdoptionDualHang(h.DB),
 		// 宝塔式方位快捷添加开关（默认关）：开=点选人物后四周出现 上父/左兄妹/右配偶/下子女
 		"tree_quick_add": TreeQuickAdd(h.DB),
 		// 世系图节点主色（宝塔/纯文字/垂吊/垂丝共用；已逝色/描边由前端按主色自动推导）
@@ -646,27 +666,29 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 	// 全部字段用指针：区分「未提交该字段」（保持原值）与「提交空串」（显式清空）。
 	// 这样部分更新（如谱书封面页只提交 xiuci / title_with_xiuci）不会把堂号/郡望/祖籍等清空。
 	var body struct {
-		Surname              *string `json:"surname"`
-		FamilyName           *string `json:"family_name"`
-		Tanghao              *string `json:"tanghao"`
-		Junwang              *string `json:"junwang"`
-		BranchDesignation    *string `json:"branch_designation"`
-		Zuji                 *string `json:"zuji"`
-		ShizuName            *string `json:"shizu_name"`
-		ShizuBio             *string `json:"shizu_bio"`
-		ShiqianzuName        *string `json:"shiqianzu_name"`
-		ShiqianzuPlace       *string `json:"shiqianzu_place"`
-		TotemImage           *string `json:"totem_image"`
-		TotemStyle           *string `json:"totem_style"`
-		TotemFontSize        *int    `json:"totem_font_size"`
-		DiejiShowSisters     *bool   `json:"dieji_show_sisters"`
-		ChuizhuShowDaughters *bool   `json:"chuizhu_show_daughters"`
-		SpouseShowName       *bool   `json:"spouse_show_name"`
-		MotherDefault        *bool   `json:"mother_default"`
-		DateDisplayMode      *string `json:"date_display_mode"`
-		DateDisplayLunar     *bool   `json:"date_display_lunar"` // 兼容旧客户端（true→lunar，false→auto）
-		AllowForeignSurname  *bool   `json:"allow_foreign_surname"`
-		TreeQuickAdd         *bool   `json:"tree_quick_add"` // 宝塔式方位快捷添加（默认关）
+		Surname               *string `json:"surname"`
+		FamilyName            *string `json:"family_name"`
+		Tanghao               *string `json:"tanghao"`
+		Junwang               *string `json:"junwang"`
+		BranchDesignation     *string `json:"branch_designation"`
+		Zuji                  *string `json:"zuji"`
+		ShizuName             *string `json:"shizu_name"`
+		ShizuBio              *string `json:"shizu_bio"`
+		ShiqianzuName         *string `json:"shiqianzu_name"`
+		ShiqianzuPlace        *string `json:"shiqianzu_place"`
+		TotemImage            *string `json:"totem_image"`
+		TotemStyle            *string `json:"totem_style"`
+		TotemFontSize         *int    `json:"totem_font_size"`
+		DiejiShowSisters      *bool   `json:"dieji_show_sisters"`
+		ChuizhuShowDaughters  *bool   `json:"chuizhu_show_daughters"`
+		SpouseShowName        *bool   `json:"spouse_show_name"`
+		MotherDefault         *bool   `json:"mother_default"`
+		DateDisplayMode       *string `json:"date_display_mode"`
+		DateDisplayLunar      *bool   `json:"date_display_lunar"` // 兼容旧客户端（true→lunar，false→auto）
+		AllowForeignSurname   *bool   `json:"allow_foreign_surname"`
+		RuzhuiHangFatherInLaw *bool   `json:"ruzhui_hang_father_in_law"`
+		AdoptionDualHang      *bool   `json:"adoption_dual_hang"`
+		TreeQuickAdd          *bool   `json:"tree_quick_add"` // 宝塔式方位快捷添加（默认关）
 		// 世系图节点主色（#rrggbb；不传=保持原值，空串=恢复默认；已逝色/描边由前端推导）
 		TreeMaleColor   *string `json:"tree_male_color"`
 		TreeFemaleColor *string `json:"tree_female_color"`
@@ -818,6 +840,22 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 			v = "1"
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_foreign_surname', ?)`, v)
+	}
+	// 入赘挂岳父 / 过继双挂显示开关（不传则保持原值，默认开）
+	for _, sw := range []struct {
+		key string
+		val *bool
+	}{
+		{"ruzhui_hang_father_in_law", body.RuzhuiHangFatherInLaw},
+		{"adoption_dual_hang", body.AdoptionDualHang},
+	} {
+		if sw.val != nil {
+			v := "0"
+			if *sw.val {
+				v = "1"
+			}
+			h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`, sw.key, v)
+		}
 	}
 	// 宝塔式方位快捷添加开关（不传则保持原值）；默认关，0/1 存库
 	if body.TreeQuickAdd != nil {

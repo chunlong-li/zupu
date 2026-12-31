@@ -68,6 +68,7 @@ import BookPageChrome from './BookPageChrome.vue'
 defineProps({ tanghao: { type: String, default: '族譜' } })
 const members = ref([])
 const errMsg = ref('')
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置，默认开）
 // 紧凑排版：半幅内先自右向左并排、摆满一棚再换棚（关掉 = 一块占一棚，一页两块，版面更疏）
 
 /* ===== 纸张几何：1 SVG 单位 = 1 纸面 px =====
@@ -144,8 +145,8 @@ const SPAN = 5
 const pages = computed(() => {
   errMsg.value = ''
   try {
-    // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
-    const list = decorateRuzhuiHang(members.value || [])
+    // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变，受显示开关控制
+    const list = ruzhuiHangOn.value ? decorateRuzhuiHang(members.value || []) : (members.value || [])
     if (!list.length) return []
     const genOf = m => Number(m.generation) || 0
     const byId = new Map(list.map(m => [m.id, m]))
@@ -397,6 +398,7 @@ function goBack() {
 
 onMounted(async () => {
   try {
+    api.get('/settings/family-surname').then(({ data }) => { ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false }).catch(() => {})
     const { data } = await api.get('/members/with-spouses')
     members.value = data || []
   } catch (e) { members.value = [] }
