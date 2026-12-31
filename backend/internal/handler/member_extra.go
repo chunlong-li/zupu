@@ -93,7 +93,8 @@ func (h *MemberHandler) Children(c *gin.Context) {
 }
 
 // childrenOf 子女栏成员（含过继/出继/入赘女婿，女婿排尾）。
-// 长幼手动排序在子女排序批补齐，本批保持原有性别/id 顺序。
+// 子女集合/标签口径不变（作者统一口径）；返回前按长幼排序
+// （手动序优先、自动长幼兜底、入赘恒排尾，见 child_order.go）。
 func childrenOf(db *sql.DB, id int64) ([]Member, error) {
 	h := &MemberHandler{DB: db}
 	// 关联成员读时归一：本次请求只解析一次，后面唯一配偶判断/过继挂靠/
@@ -271,6 +272,7 @@ func childrenOf(db *sql.DB, id int64) ([]Member, error) {
 			children = append(children, m)
 		}
 	}
+	sortChildList(db, id, children)
 	return children, nil
 }
 

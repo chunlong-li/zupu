@@ -171,6 +171,7 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			authGroup.GET("/members/:id", handler.RequireRole(handler.RoleMember), member.Get)
 			authGroup.GET("/members/:id/detail", handler.RequireRole(handler.RoleMember), member.GetWithSpouses)
 			authGroup.GET("/members/:id/children", handler.RequireRole(handler.RoleMember), member.Children)
+			authGroup.PUT("/members/:id/children/order", handler.RequirePriv("member_edit"), member.SaveChildrenOrder)
 			authGroup.GET("/members/:id/spouses-for-mother", handler.RequireRole(handler.RoleMember), member.GetSpousesAsMothers)
 			authGroup.GET("/members/:id/dna-match", handler.RequireRole(handler.RoleChief), member.DNAMatch)
 			authGroup.POST("/members/dna-str-compare", handler.RequireRole(handler.RoleChief), member.CompareDNASTR)

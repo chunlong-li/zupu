@@ -829,6 +829,14 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	)`)
 	database.Exec(`CREATE INDEX IF NOT EXISTS idx_member_adoptions_member ON member_adoptions (member_id, sort_order)`)
 	database.Exec(`CREATE INDEX IF NOT EXISTS idx_member_adoptions_father ON member_adoptions (father_id)`)
+	// 子女手动长幼顺序（详情页拖动保存，按父/母上下文分别存）
+	database.Exec(`CREATE TABLE IF NOT EXISTS member_child_order (
+		parent_id INTEGER NOT NULL,
+		child_id INTEGER NOT NULL,
+		sort_order INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (parent_id, child_id)
+	)`)
+	database.Exec(`CREATE INDEX IF NOT EXISTS idx_member_child_order_parent ON member_child_order (parent_id, sort_order)`)
 	// 旧数据迁移（幂等）：把老的单个 foster_father_id 灌进新表，之后一律以新表为准
 	database.Exec(`INSERT INTO member_adoptions (member_id, father_id, kind, sort_order)
 		SELECT id, foster_father_id, '嗣父', 0 FROM members

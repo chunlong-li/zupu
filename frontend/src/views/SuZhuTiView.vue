@@ -2,6 +2,7 @@
   <div class="chuizhu" ref="rootRef" :class="{ 'bind-on': bind }">
     <div class="toolbar">
       <span class="serif title">蘇氏垂珠體</span>
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
       <!-- 譜書自定義文案（修次／堂號／內封面標題）一律收進彈窗；
            工具列只留這一個入口，綁定仍是原有的 v-model（xiuci / tanghao），預覽即時生效。 -->
       <el-button size="small" class="no-print" @click="customOpen = true">✏️ 自定義</el-button>
@@ -694,6 +695,7 @@ const BIO_NAME_H = 90  // 行傳「姓名」格高
 const loading = ref(false)
 const rawPages = ref([]) // 接口返回的原始頁
 const sourceMap = ref({})   // memberId → 資料來源腳注（'據：…；…'；無來源則無此鍵）
+const hasAncestors = computed(() => (rawPages.value || []).some(pg => (pg.generations || []).some(g => (g.members || []).some(m => m.direct_ancestor)))) // 房支筛选带直系祖先链时界面注明
 const sheets = ref([])   // 分頁後的版面（封面之後：垂珠體頁 + 行傳頁）
 const bioPageMap = ref({}) // memberId → 該人行傳所在頁碼（圖上諸子頁碼 / 點擊跳轉）
 // 祠宇志/茔墓志：每个祠宇一页正文；有图再加一页图版；每座茔墓一页。无数据 → 空数组（不生成页/目录行）。
@@ -2097,7 +2099,7 @@ async function loadAll() {
   loading.value = true
   try {
     const [a, b, c, d, e, f, g] = await Promise.all([
-      api.get('/members/chuizhu'),
+      api.get('/members/chuizhu', { params: { include_ancestors: 1 } }),
       api.get('/settings/family-surname').catch(() => ({ data: {} })),
       api.get('/biographies').catch(() => ({ data: [] })),   // 名人傳記（失敗不影響譜書主體）
       api.get('/articles').catch(() => ({ data: [] })),      // 譜頭文化（譜序/凡例/祖訓/族規；失敗不影響主體）

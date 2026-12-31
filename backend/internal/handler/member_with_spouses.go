@@ -16,6 +16,19 @@ type MemberWithSpouseList struct {
 // GET /api/members/with-spouses
 func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 	bcond, bargs := BranchScope(c, h.DB, "branch_id")
+	// 世系视图传 include_ancestors=1：房支范围外补直系祖先链（单线到始祖，标 direct_ancestor）
+	scopeIDs, ancestorIDs := branchScopeWithAncestors(c, h.DB)
+	if len(ancestorIDs) > 0 {
+		ids := append([]int64{}, scopeIDs...)
+		for id := range ancestorIDs {
+			ids = append(ids, id)
+		}
+		bargs = make([]interface{}, len(ids))
+		for i, id := range ids {
+			bargs[i] = id
+		}
+		bcond = "id IN " + sqlInPlaceholders(len(ids))
+	}
 	mq := `SELECT id, generation, branch, branch_id, surname, given_name, name, zi, hao, generation_word,
 		rank, gender, father_id, mother_id, mother_spouse_id, clan_type, record_type, foster_father_id, birth_father_text,
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era, death_gregorian, death_lunar, death_ganzhi, death_era,
@@ -69,6 +82,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 			return
 		}
 
+		m.DirectAncestor = ancestorIDs[m.ID]
 		spouses := allSpouses[m.ID]
 		if spouses == nil {
 			spouses = []Spouse{}
@@ -76,6 +90,18 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		members = append(members, MemberWithSpouseList{Member: m, Spouses: spouses})
 	}
 
+	// 手动长幼序（详情页拖动保存）：树图/谱书 compareSiblings 同父优先用。
+	// 在父母字段规范化前附加，father_id 误写女性时按该母亲上下文取序。
+	{
+		ms := make([]Member, len(members))
+		for i := range members {
+			ms[i] = members[i].Member
+		}
+		attachChildSortOrders(h.DB, ms)
+		for i := range members {
+			members[i].Member.ChildSortOrder = ms[i].ChildSortOrder
+		}
+	}
 	// 只读生父名（下拉/候选标签区分同名同辈用）
 	ptrs := make([]*Member, len(members))
 	for i := range members {

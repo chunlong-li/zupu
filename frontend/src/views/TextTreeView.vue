@@ -1,6 +1,7 @@
 <template>
   <div class="text-tree-page">
     <div class="toolbar">
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
       <span class="title">纯文字世系图</span>
       <el-checkbox v-model="showGenLabel" label="世代/字辈" size="small" />
       <el-button size="small" @click="zoomIn">放大</el-button>
@@ -127,6 +128,7 @@ import { loadTreeColorSettings } from '../utils/treeColorSettings'
 const router = useRouter()
 
 const members = ref([])
+const hasAncestors = computed(() => (members.value || []).some(m => m.direct_ancestor)) // 房支筛选带直系祖先链时界面注明
 const zoom = ref(1)
 const showGenLabel = ref(true)
 const exporting = ref(false)
@@ -890,7 +892,7 @@ function openQuickProfile(raw) {
 }
 // 局部刷新：只重新拉成员，保留当前滚动位置与缩放（不重置视图）
 async function refreshTree() {
-  const { data } = await api.get('/members/with-spouses')
+  const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
   members.value = data || []
   await nextTick()
 }
@@ -899,7 +901,7 @@ onMounted(async () => {
   // 节点配色（settings.tree_male_color / tree_female_color；响应式，拿到后自动重绘）
   loadTreeColorSettings()
   try {
-    const { data } = await api.get('/members/with-spouses')
+    const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
     members.value = data || []
   } catch (e) {
     members.value = []

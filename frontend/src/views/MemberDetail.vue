@@ -238,13 +238,22 @@
               <el-button v-if="canEdit()" type="primary" size="small" :disabled="!!member.no_heir" @click="openAddChild">添加子女</el-button>
             </div>
           </template>
-          <div class="child-item" v-for="ch in children" :key="ch.id">
+          <div class="child-item" v-for="(ch, ci) in children" :key="ch.id"
+               :class="{ 'child-dragging': dragChildIdx === ci }"
+               @dragover.prevent="onChildDragOver(ci)" @drop.prevent="onChildDrop">
+            <span v-if="canEdit() && ch.child_adopt_kind !== '入赘'" class="child-handle" draggable="true"
+                  title="拖动调整长幼顺序" @dragstart="onChildDragStart(ci, $event)" @dragend="onChildDragEnd">⠿</span>
+            <span v-if="childSeniority(ch)" class="child-rank">{{ childSeniority(ch) }}</span>
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
             <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : genderText(ch.gender) }}</span>
             <span class="child-sub" v-if="childMother(ch)">{{ childMother(ch).label }} <span class="clickable" @click="childMother(ch).memberId ? goMember(childMother(ch).memberId) : goSpouse(childMother(ch).spouseId)">{{ childMother(ch).name }}</span></span>
             <!-- 养/义/嗣子女：类型标签之外生父母名字也显示 -->
             <span class="child-sub" v-for="bp in childBirthParentsFor(ch)" :key="bp.label">{{ bp.label }} <span v-if="bp.memberId || bp.spouseId" class="clickable" @click="bp.memberId ? goMember(bp.memberId) : goSpouse(bp.spouseId)">{{ bp.name }}</span><span v-else>{{ bp.name }}</span></span>
             <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ childAdoptLabel(ch) }}</el-tag>
+            <span v-if="canEdit() && ch.child_adopt_kind !== '入赘'" class="child-move">
+              <el-button size="small" text :disabled="ci === 0" title="上移" @click="moveChild(ci, -1)">↑</el-button>
+              <el-button size="small" text :disabled="ci >= lastMovableChildIdx" title="下移" @click="moveChild(ci, 1)">↓</el-button>
+            </span>
             <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
           <!-- 承嗣祖辈名下：嗣孙Y（多位用「、」） -->
@@ -506,7 +515,7 @@ import { sortSpousesByOrder, spouseStatusLabel, spouseStatusAuto, spouseOrderNo,
 import { spouseDisplayType } from '../utils/sonInLaw'
 import { createMemberLabeler } from '../utils/memberLabel'
 import { burialMapUrl } from '../utils/geo'
-import { childAdoptLabel, childBirthParents, relationBirthParents } from '../utils/childAdoptDisplay'
+import { childAdoptLabel, childBirthParents, relationBirthParents, childSeniorityMap } from '../utils/childAdoptDisplay'
 
 const buildId = __BUILD_ID__ || 'dev'
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -589,6 +598,60 @@ const member = reactive({})
 const memberMapUrl = computed(() => burialMapUrl(member.burial_lng, member.burial_lat, member.burial_place))
 const spouses = ref([])
 const children = ref([])
+// 子女长幼：同性别内按当前列表顺序计数（入赘女婿不计长幼、排最后），
+// 拖动后标签即时重算。顺序后端已排（手动优先、自动长幼），此处只标称谓。
+const childSeniorityById = computed(() => childSeniorityMap(children.value))
+function childSeniority(ch) { return childSeniorityById.value[ch.id] || '' }
+const lastMovableChildIdx = computed(() => {
+  let last = -1
+  children.value.forEach((ch, i) => { if (ch.child_adopt_kind !== '入赘') last = i })
+  return last
+})
+// 拖动/上下移调整长幼：乐观更新，保存失败回滚
+const dragChildIdx = ref(-1)
+let dragSnapshot = null
+function onChildDragStart(ci, ev) {
+  dragChildIdx.value = ci
+  dragSnapshot = children.value.slice()
+  if (ev && ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move'
+}
+function onChildDragOver(ci) {
+  const from = dragChildIdx.value
+  if (from < 0 || from === ci || ci > lastMovableChildIdx.value) return
+  const list = children.value.slice()
+  const [moved] = list.splice(from, 1)
+  list.splice(ci, 0, moved)
+  children.value = list
+  dragChildIdx.value = ci
+}
+function onChildDragEnd() {
+  if (dragChildIdx.value < 0) return
+  dragChildIdx.value = -1
+  const snap = dragSnapshot
+  dragSnapshot = null
+  if (snap && snap.map(c => c.id).join() !== children.value.map(c => c.id).join()) saveChildrenOrder(snap)
+}
+function onChildDrop() { /* 顺序已在 dragover 实时调整，dragend 统一保存 */ }
+function moveChild(ci, dir) {
+  const to = ci + dir
+  if (to < 0 || to > lastMovableChildIdx.value) return
+  const snap = children.value.slice()
+  const list = children.value.slice()
+  const [moved] = list.splice(ci, 1)
+  list.splice(to, 0, moved)
+  children.value = list
+  saveChildrenOrder(snap)
+}
+async function saveChildrenOrder(snapshot) {
+  const ids = children.value.filter(c => c.child_adopt_kind !== '入赘').map(c => c.id)
+  try {
+    await api.put(`/members/${memberId}/children/order`, { child_ids: ids })
+    ElMessage.success('长幼顺序已保存')
+  } catch (e) {
+    children.value = snapshot
+    ElMessage.error('顺序保存失败，已恢复：' + (e?.response?.data?.error || e.message))
+  }
+}
 const allMembers = ref([])
 const memberLabel = computed(() => createMemberLabeler(allMembers.value))
 const branches = ref([])
@@ -1777,7 +1840,13 @@ onMounted(async () => {
 .derived-tag { color: #909399; font-style: normal; font-size: 12px; margin-left: 6px; }
 .spouse-extra { font-size: 12px; color: #8c5a3c; margin-top: 4px; }
 .spouse-actions { margin-top: 4px; text-align: right; }
-.child-item { padding: 6px 0; border-bottom: 1px solid #f0ebe0; display: flex; justify-content: space-between; align-items: center; }
+.child-item { padding: 6px 0; border-bottom: 1px solid #f0ebe0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.child-item.child-dragging { opacity: .55; background: #faf3e6; }
+.child-handle { cursor: grab; color: #b8a888; user-select: none; padding: 0 2px; }
+.child-handle:active { cursor: grabbing; }
+.child-rank { color: #8c5a3c; font-size: 12px; border: 1px solid #e3d5bd; border-radius: 4px; padding: 0 4px; white-space: nowrap; }
+.child-move { margin-left: auto; white-space: nowrap; }
+.child-move .el-button { padding: 2px 4px; }
 .child-link { color: #3a3226; text-decoration: none; font-weight: 500; }
 .child-link:hover { color: #8c5a3c; }
 .child-sub { font-size: 12px; color: #8c5a3c; }
