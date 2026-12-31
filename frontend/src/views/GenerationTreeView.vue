@@ -18,9 +18,7 @@
       <el-checkbox :model-value="branchCtx.includeChildren" size="small"
                    @change="onIncludeChildrenChange">含下级</el-checkbox>
 
-      <el-input v-model="kw" placeholder="搜索姓名/字号" clearable size="small" style="width: 170px"
-                @keyup.enter="doSearch" />
-      <el-button size="small" @click="doSearch">定位</el-button>
+      <MemberSearchLocate :members="members" :branches="branchCtx.branches" width="170px" size="small" button-type="" @select="locateMember" />
 
       <el-button size="small" @click="zoomOut">－</el-button>
       <el-button size="small" @click="resetView">重置</el-button>
@@ -78,13 +76,13 @@
           </g>
 
           <!-- 连线（先画线，后画节点，保证线在圈下面） -->
-          <g v-for="(c, i) in connections" :key="'c' + i">
+          <g v-for="(c, i) in visibleConnections" :key="'c' + i">
             <path :d="c.d" :stroke="c.marry ? '#b08a68' : '#8c5a3c'" :stroke-width="c.marry ? 1 : 1.4"
                   :stroke-dasharray="c.marry ? '3,3' : undefined" fill="none" />
           </g>
 
           <!-- 节点 -->
-          <g v-for="n in nodes" :key="'n' + n.id">
+          <g v-for="n in visibleNodes" :key="'n' + n.id">
             <!-- 主成员：圈 + 排行 + 竖排姓名 -->
             <g class="p-node" :data-mid="n.id" :data-real-mid="n.mid" :data-copy="n.copy ? 1 : 0" :data-parent-mid="n.parentMid || 0" @click.stop="onQuickNodeClick(n)">
               <!-- 方位快捷添加：选中态高亮圈（同人多份副本都圈出） -->
@@ -184,10 +182,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import MemberSearchLocate from '../components/MemberSearchLocate.vue'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
@@ -198,6 +197,8 @@ import { isRuzhui, decorateRuzhuiHang } from '../utils/ruzhui'
 import { genderText } from '../utils/gender'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF, exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
+import { viewRectFromPanZoom, filterVisible, filterVisibleEdges } from '../utils/treeViewport'
+import { pathBounds } from '../utils/svgBounds'
 import FontPicker from '../components/FontPicker.vue'
 import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
@@ -241,6 +242,11 @@ const exporting = ref(false)
 // ===== 分页打印（A3/A4 · 卷轴）=====
 // 世代分层图每一行就是一个世代，直接把 rows 的 rowTop/rowH 交给通用分页模块。
 const printDlgVisible = ref(false)
+const exportAll = ref(false) // 导出/分页打印期间临时全量渲染（关闭视口裁剪）
+const printFullMode = ref(false) // 分页打印对话框打开期间保持全量（克隆 SVG/收集包围盒需全部节点）
+watch(printDlgVisible, (open) => {
+  if (!open && printFullMode.value) { printFullMode.value = false; exportAll.value = false }
+})
 const printRows = computed(() => (rows.value || []).map(r => ({
   y0: r.rowTop,
   y1: r.rowTop + r.rowH,
@@ -252,8 +258,7 @@ const printVolume = computed(() => {
   const b = branchCtx.branches.find(x => x.id === id)
   return (b ? b.name : `房支 #${id}`) + (branchCtx.includeChildren ? '（含下级）' : '')
 })
-const migrations = ref([])      // 迁徙记录（用于「迁」标记：member_ids 含该成员即标）
-const kw = ref('')
+const migrations = shallowRef([])      // 迁徙记录（用于「迁」标记：member_ids 含该成员即标）
 const wrap = ref(null)
 const svg = ref(null)
 const zoom = ref(1)
@@ -443,7 +448,7 @@ const layout = computed(() => {
     waijiBoundaryY.value = 0
     const bandXs = []   // 各始祖分带的起始 x（供模板重复画世代标签）
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const raw = decorateRuzhuiHang(members.value || [])
+  const raw = decorateRuzhuiHang(members.value || [], members.value || [], { mergeWife: true })
   // 全部成员都渲染（多始祖由后面的分带逻辑处理）
   const base = raw
 
@@ -1127,6 +1132,24 @@ const connections = computed(() => {
   return out
 })
 
+// ===== 视野内渲染（虚拟化，与宝塔式/垂吊同一套 viewRect 口径）=====
+// 1800 人时世代分层整树挂 DOM 是几万 SVG 节点；只渲染视野+四周留白内的
+// 节点（含右侧配偶圈/竖排姓名延伸）/连线。世代行线与标签每世一份、量小不裁。
+// 导出与分页打印 exportAll 全量。measureTextBoxes 只量可见节点——textBoxes
+// 目前无消费方（仅写入），裁剪不影响布局/连线精修。
+const viewRect = computed(() => viewRectFromPanZoom({
+  panX: pan.x, panY: pan.y, zoom: zoom.value, viewW: svgW.value || 1200, viewH: svgH.value || 800
+}))
+const visibleNodes = computed(() => filterVisible(nodes.value, viewRect.value, (n) => {
+  let x1 = n.cx + Math.max(R, n.halfW || 0) + 6
+  for (const sp of (n.spouses || [])) x1 = Math.max(x1, sp.cx + R + 16)
+  const nameLen = n.rowNameLen || (n.chars ? n.chars.length : 1) || 1
+  return { x0: n.cx - R - 10, x1, y0: n.y - R - 12, y1: n.y + R + 16 + nameLen * NAME_LH }
+}, exportAll.value))
+const connectionBoxes = computed(() => connections.value.map((c) => pathBounds(c.d)))
+const visibleConnections = computed(() =>
+  filterVisibleEdges(connections.value, connectionBoxes.value, viewRect.value, exportAll.value))
+
 // ===== 方位快捷添加（公共组件 QuickAddAround + utils/quickAdd，与宝塔式同一套） =====
 const quickSetting = useQuickAddSetting()
 const { enabled: quickAddEnabled, settings: quickSettings } = quickSetting
@@ -1361,15 +1384,12 @@ function onPointerUp(e) {
 }
 function onPointerCancel(e) { pointers.delete(e.pointerId) }
 
-function doSearch() {
+// 搜索定位：候选下拉点选（或唯一候选回车/定位）才进来，同名不再取第一个乱选
+function locateMember(hit) {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
-  const k = kw.value.trim()
-  if (!k) return
-  const hit = (members.value || []).find(m =>
-    nameOf(m).includes(k) || String(m.zi || '').includes(k) || String(m.hao || '').includes(k))
-  if (!hit) { ElMessage.warning('未找到匹配成员'); return }
+  if (!hit) return
   const n = nodes.value.find(x => x.id === hit.id)
-  if (!n) return
+  if (!n) { ElMessage.warning('该成员在当前筛选下未显示，无法定位'); return }
   const vw = wrap.value.clientWidth || 1
   const vh = wrap.value.clientHeight || 1
   zoom.value = Math.min(Math.max(zoom.value, 1.2), 2)
@@ -1390,8 +1410,21 @@ function goSpouse(sid) {
 // 导出分档：PNG 高清/超清、矢量 SVG、打印 PDF（复用 utils/treeExport，行为与其它视图一致）
 async function doExport(cmd) {
   if (exporting.value) return
-  if (cmd === 'pagedPrint') { printDlgVisible.value = true; return }
+  if (cmd === 'pagedPrint') {
+    if (printDlgVisible.value) return
+    // 分页打印读当前 DOM 克隆 SVG：先切全量渲染并等两帧，再开对话框
+    printFullMode.value = true
+    exportAll.value = true
+    await nextTick()
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    printDlgVisible.value = true
+    return
+  }
   exporting.value = true
+  const prevExportAll = exportAll.value
+  exportAll.value = true
+  await nextTick()
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
   try {
     if (cmd === 'png300') {
       const r = await exportHighResPng(svg.value, contentW.value, contentH.value,
@@ -1423,6 +1456,8 @@ async function doExport(cmd) {
     if (e && (e.code === 'FONT_NONE' || e.code === 'FONT_UNSUPPORTED')) ElMessage.warning(e.message)
     else ElMessage.error('导出失败：' + (e?.message || e))
   } finally {
+    exportAll.value = prevExportAll
+    await nextTick()
     exporting.value = false
   }
 }

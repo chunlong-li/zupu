@@ -2,8 +2,7 @@
   <div class="su-tree">
     <div class="toolbar">
       <span class="serif title">蘇式垂吊圖</span>
-      <el-input v-model="search" placeholder="搜索姓名/字号" clearable style="width: 200px" @keyup.enter="doSearch" />
-      <el-button type="primary" @click="doSearch">定位</el-button>
+      <MemberSearchLocate :members="visibleMembers" :all-members="members" :branches="branches" width="200px" @select="locateMember" />
       <el-button @click="zoomIn">放大</el-button>
       <el-button @click="zoomOut">缩小</el-button>
       <el-button @click="resetView">重置</el-button>
@@ -223,6 +222,7 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } 
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import MemberSearchLocate from '../components/MemberSearchLocate.vue'
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
@@ -269,7 +269,6 @@ const branchPromptVisible = ref(false)
 const unassignedDesc = ref([])
 const pendingBranchId = ref(null)
 const pendingBranchName = ref('')
-const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
 const viewportG = ref(null)
@@ -322,7 +321,7 @@ const WAIGI_GAP = 80   // 外纪/内纪分界间距
  */
 const tree = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const list = decorateRuzhuiHang(visibleMembers.value, members.value)
+  const list = decorateRuzhuiHang(visibleMembers.value, members.value, { mergeWife: true })
   if (!list.length) return { layoutNodes: [], connections: [] }
 
   // 1. 建索引
@@ -1085,22 +1084,17 @@ function calcAge(o) {
   return `周岁 ${zhousui} · 虚岁 ${xusui}`
 }
 
-function doSearch() {
+// 搜索定位：候选下拉点选（或唯一候选回车/定位）才进来，同名不再取第一个乱选
+function locateMember(target) {
   // 手机端：先失焦收起键盘，避免键盘压缩可视区 + 收起时 resize 把定位重置
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
-  const kw = search.value.trim()
-  if (!kw) return
-  const target = visibleMembers.value.find(m => {
-    const name = m.name || (m.surname || '') + (m.given_name || '')
-    return name.includes(kw) || m.zi?.includes(kw) || m.hao?.includes(kw)
-  })
-  if (!target) { ElMessage.warning('未找到匹配成员'); return }
+  if (!target) return
   const node = (layoutNodes.value.find(n => n.id === target.id && !n._adoptOut && !n._adoptCopy) || layoutNodes.value.find(n => n.id === target.id))
   if (node) {
     // 定位：放大并把对应人物居中（不再直接打开资料卡）。
     // 苏氏 node.x 是单元左边缘，中心要加 unitW/2；zoom 与 pan 同步计算，避免要点两下。
     centerOnPoint(node.x + (node.unitW || NODE_W) / 2, node.y + NODE_H / 2)
-  }
+  } else ElMessage.warning('该成员在当前筛选下未显示，无法定位')
 }
 
 // 把内容坐标点 (cx,cy) 居中到可视区并放大；zoom 与 pan 同步，保证一次到位

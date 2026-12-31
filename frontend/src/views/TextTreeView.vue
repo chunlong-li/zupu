@@ -458,7 +458,7 @@ const hasAdoptMark = computed(() => (members.value || []).some(m => Array.isArra
 
 const layout = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const list = decorateRuzhuiHang(members.value || [])
+  const list = decorateRuzhuiHang(members.value || [], members.value || [], { mergeWife: true })
   const empty = { nodes: [], lines: [], gens: [], words: [], width: 800, height: 400 }
   if (!list.length) return empty
 

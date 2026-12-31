@@ -15,10 +15,10 @@
     <div v-if="missingNote" class="bp-err">{{ missingNote }}</div>
     <div v-else-if="!pages.length" class="bp-hint" style="padding:20px">暂无成员数据</div>
     <div v-for="(p, pi) in pages" :key="'p' + pi" class="bp-page"
-         :data-page-no="props.pageNoBase + pi"
+         :data-page-no="props.pageNoBase + pi" :data-vkey="pi"
          :class="{ 'page-flash': props.highlightPage != null && +props.highlightPage === props.pageNoBase + pi }">
       <BookPageChrome :title="tanghao" :meta="p.meta" :page-no="props.pageNoBase + pi" :ear-text="p.ear">
-        <svg :viewBox="`0 0 ${PAGE_W} ${PAGE_H}`" class="bp-svg" preserveAspectRatio="none">
+        <svg v-if="pageOn(pi)" :viewBox="`0 0 ${PAGE_W} ${PAGE_H}`" class="bp-svg" preserveAspectRatio="none">
           <defs>
             <clipPath :id="'bpclip' + pi">
               <rect x="0" y="0" :width="PAGE_W" :height="PAGE_H" />
@@ -71,7 +71,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUpdated, onBeforeUnmount, watch, nextTick } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
@@ -82,6 +82,7 @@ import { lineageParentId } from '../utils/lineage'
 import { compareSiblings } from '../utils/rank'
 import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
 import BookPageChrome from './BookPageChrome.vue'
+import { isPageOn, mergeNearPending, forcePageOn } from '../utils/pageWindow'
 
 const emit = defineEmits(['pages'])
 const props = defineProps({
@@ -95,7 +96,70 @@ const props = defineProps({
   highlightPage: { type: [Number, String], default: null }   // 目录点击后要高亮的页码
 })
 const rootRef = ref(null)
-const members = ref([])
+// ===== 性能: 书页窗口化 =====
+// 每页是逐字 SVG(人名/排行/生卒/配偶每字一个 <text>), 1800 人整本约数万 SVG 节点;
+// 旧版全量挂 DOM, content-visibility 只省离屏绘制。现页框(BookPageChrome, 固定
+// 1587x1123)常驻占位, SVG 只在接近视口时渲染(近 1500px 挂、远 4500px 卸);
+// 打印(按钮/Ctrl+P/宿主整本打印)先展开全量, 印后恢复。嵌入宿主(SuZhuTi)同理。
+const renderAllPages = ref(false)
+const nearPages = ref(new Set())
+function pageOn(pi) { return isPageOn(renderAllPages.value, nearPages.value, pi) }
+let nearIO = null, farIO = null, pendingNear = null, nearRaf = 0
+function flushNearPages() {
+  nearRaf = 0
+  const { next, changed } = mergeNearPending(nearPages.value, pendingNear)
+  pendingNear = null
+  if (changed) nearPages.value = next
+}
+function queueNearPage(pi, on) {
+  if (renderAllPages.value) return
+  if (!pendingNear) pendingNear = new Map()
+  pendingNear.set(pi, on)
+  if (!nearRaf) nearRaf = requestAnimationFrame(flushNearPages)
+}
+function observePageEls() {
+  if (!nearIO || !rootRef.value) return
+  rootRef.value.querySelectorAll('[data-vkey]').forEach((el) => {
+    if (el._vobs) return
+    el._vobs = 1
+    nearIO.observe(el)
+    farIO.observe(el)
+  })
+}
+function setupPageWindow() {
+  if (typeof IntersectionObserver === 'undefined') { renderAllPages.value = true; return }
+  nearIO = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) queueNearPage(Number(e.target.dataset.vkey), true) }),
+    { rootMargin: '1500px 0px' })
+  farIO = new IntersectionObserver((es) => es.forEach((e) => { if (!e.isIntersecting) queueNearPage(Number(e.target.dataset.vkey), false) }),
+    { rootMargin: '4500px 0px' })
+  observePageEls()
+}
+function refreshPageWindow() {
+  if (!nearIO || !rootRef.value) return
+  nearIO.disconnect(); farIO.disconnect()
+  rootRef.value.querySelectorAll('[data-vkey]').forEach((el) => { delete el._vobs })
+  observePageEls()
+}
+function onBeforePrintPages() { renderAllPages.value = true }
+function onAfterPrintPages() { renderAllPages.value = false; refreshPageWindow() }
+let printMq = null
+function onPrintMq(e) { if (!e.matches) onAfterPrintPages() }
+onUpdated(observePageEls)
+// 目录高亮目标页: 窗口外也要渲染出来(宿主已负责滚动定位)
+watch(() => props.highlightPage, (hp) => {
+  if (hp == null) return
+  const pi = Number(hp) - props.pageNoBase
+  if (pi >= 0) nearPages.value = forcePageOn(nearPages.value, pendingNear, pi)
+}, { immediate: true })
+onBeforeUnmount(() => {
+  if (nearIO) nearIO.disconnect()
+  if (farIO) farIO.disconnect()
+  if (nearRaf) cancelAnimationFrame(nearRaf)
+  window.removeEventListener('beforeprint', onBeforePrintPages)
+  window.removeEventListener('afterprint', onAfterPrintPages)
+  if (printMq) { try { printMq.removeEventListener('change', onPrintMq) } catch (e) { /* ignore */ } }
+})
+const members = shallowRef([]) // 1800 人规模：深响应式代理整表开销大，排版只读
 const errMsg = ref('')
 const loadErr = ref('')
 const loading = ref(false)
@@ -807,7 +871,12 @@ function linkPath(seg, pi, si, lk) {
   return parts.join(' ')
 }
 
-function printAll() { window.print() }
+async function printAll() {
+  renderAllPages.value = true
+  await nextTick()
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  window.print()
+}
 function scrollTop() {
   window.scrollTo({ top: 0, behavior: 'smooth' })
   const el = document.scrollingElement || document.documentElement
@@ -818,6 +887,10 @@ function goBack() {
 }
 
 onMounted(async () => {
+  setupPageWindow()
+  window.addEventListener('beforeprint', onBeforePrintPages)
+  window.addEventListener('afterprint', onAfterPrintPages)
+  try { printMq = window.matchMedia('print'); printMq.addEventListener('change', onPrintMq) } catch (e) { /* ignore */ }
   loading.value = true
   loadErr.value = ''
   // 全局开关「无母归正配」（默认关）：宿主没传 prop 时自己取一次
@@ -858,6 +931,11 @@ watch(() => pages.value.length, (n) => emit('pages', n), { immediate: true })
 .bp-hint { color: #999; font-size: 12px; }
 .bp-err { background: #fff1f0; border: 1px solid #ffa39e; color: #a8071a; padding: 6px 10px; font-size: 12px; white-space: pre-wrap; margin-bottom: 10px; }
 .bp-page { background: #fff; margin-bottom: 16px; }
+/* 1800 人规模：SVG 窗口化渲染（见 setupPageWindow），页框常驻占位保页高；
+   content-visibility 再兜已挂载页的离屏绘制；打印展开全量后恢复 visible */
+@media screen {
+  .bp-page { content-visibility: auto; contain-intrinsic-height: auto 1123px; }
+}
 /* SVG 与 .page-body 同尺寸（1507×1087）：1 单位 = 1px，不 letterbox、不裁底 */
 .bp-svg { width: 100%; height: 100%; display: block; }
 .nm { font-family: "Songti SC", "SimSun", "STSong", "宋体", serif; }
