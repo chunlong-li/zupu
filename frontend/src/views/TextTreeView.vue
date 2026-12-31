@@ -3,7 +3,7 @@
     <div class="toolbar">
       <span class="title">纯文字世系图</span>
       <el-checkbox v-model="showGenLabel" label="世代/字辈" size="small" />
-      <el-button size="small" @click="zoomIn">放大</el-button>
+            <el-button size="small" @click="zoomIn">放大</el-button>
       <el-button size="small" @click="zoomOut">缩小</el-button>
       <el-button size="small" @click="zoomReset">复位</el-button>
       <el-dropdown size="small" trigger="click" @command="doExport">
@@ -66,6 +66,7 @@
                     :font-size="DEAD_MARK.fontSize" font-weight="bold" font-family="Songti SC, SimSun, serif"
                     :fill="DEAD_MARK.ink">{{ DEAD_MARK.text }}</text>
             </g>
+            <text v-if="showBirthDeath && n.life" :x="n.x" :y="n.top + 14 + n.chars.length * 18 + 4" text-anchor="middle" font-size="8" fill="#8c5a3c" class="node-life">{{ n.life }}</text>
             <!-- 配偶：与本人并排（右侧），正配/继配标签在配偶名字的右边 -->
             <g v-for="(sp, si) in n.spouses" :key="'sp' + si">
               <text v-for="(ch, ci) in sp.chars" :key="ci" :x="n.x + 46 + si * 44" :y="n.top + 14 + ci * 16"
@@ -102,8 +103,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import api from '../api'
+import { concreteLifeDates } from '../utils/dateFormat'
+import { showBirthDeathState } from '../utils/birthDeathSetting'
+const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
@@ -129,6 +133,7 @@ const router = useRouter()
 const members = ref([])
 const zoom = ref(1)
 const showGenLabel = ref(true)
+const showDeadMark = showBirthDeathState // 纯文字不单独加生卒开关：图例男女后「已逝」勾选控制生卒与已逝标记
 const exporting = ref(false)
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 
@@ -559,7 +564,9 @@ const layout = computed(() => {
     let mark = ''
     let markColor = ''
     let markDots = []
-    if (n.lost_contact) {
+    if (n.direct_ancestor) {
+      mark = '直系祖先'
+    } else if (n.lost_contact) {
       // 保留「，」：下面按短语分列，两种失考各占一列（去掉逗号会被按 6 字硬切）
       mark = lostContactText(memberKnown(n), !noKids, false)
     } else if (n._outCopy) {
@@ -595,7 +602,7 @@ const layout = computed(() => {
     const dotY = top + 14 + (markCols[0] ? markCols[0].length : 0) * 14 + 3
     // 姓名文字色：按性别 + 生死（女儿=女儿色系深色 / 已逝更暗；儿子沿用原深墨/已逝灰；见 utils/treePalette）
     // 纯文字连线不加底色；box 只用于「卒」角标定位，不再渲染色块。
-    const dead = isDeceased(n)
+    const dead = showDeadMark.value && isDeceased(n) // 关时不显示已逝标记，文字色按在世
     const nameColor = nameColors(n.gender, dead)
     const box = { x: x - 17, y: top - 5, w: 34, h: Math.max(1, chars.length) * NAME_LH + 10 }
     const node = {
@@ -621,6 +628,7 @@ const layout = computed(() => {
         key: d.key,
         title: d.title
       })),
+      life: concreteLifeDates(n),
       outCopy: !!n._outCopy,
       isCopy: !!n._adoptCopy
     }

@@ -60,11 +60,13 @@ func effectiveSpouseMarital(status, deathG, deathL, deathE string) (effective st
 	return SpouseMaritalMarried, false
 }
 
-// spouseMaritalMark 显示括注：丧偶→卒、离婚→离、改嫁→改适、未详→未详、在婚→空。
+// spouseMaritalMark 显示括注：离婚→离、改嫁→改适、未详→未详、在婚/丧偶→空。
+// 属主定论（2026-12-29）：视图内「（卒）」一律不显示——不论标记型已故还是有具体卒年，
+// 丧偶都不再出「卒」括注；具体卒年仍在生卒文字里照常显示，婚姻状态文字（丧偶）
+// 在配偶列表/详情保留。批量设已故（death_era='已故'）曾触发自动丧偶→满图「（卒）」，
+// 根治即在此处统一去掉括注，而不是逐视图遮。
 func spouseMaritalMark(effective string) string {
 	switch effective {
-	case SpouseMaritalWidowed:
-		return "卒"
 	case SpouseMaritalDivorced:
 		return "离"
 	case SpouseMaritalRemarried:

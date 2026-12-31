@@ -46,6 +46,7 @@
       <!-- 方位快捷添加：选中节点高亮圈由各视图在 SVG 里画（见 node 内） -->
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
+    <BirthDeathSwitch @change="v => showBirthDeath = v" />
 
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
       <!-- 视口变换走外层 HTML stage 的 CSS transform（GPU 合成，拖动/缩放不再触发整棵 SVG 重排）。 -->
@@ -82,11 +83,11 @@
             <g class="node" @click.stop="onNodeClick(n)">
               <image v-if="n.portrait && portraitLoad !== 'off'" :href="portraitSrc(n.portrait)" :x="n.x - 30" :y="n.y" :width="60" :height="60" :clip-path="`url(#clip${n._uid||n.id})`" />
               <rect v-else :x="n.x - 30" :y="n.y" width="60" height="60" rx="8"
-                :fill="n.nodeFill"
+                :fill="nodeColors(n.gender, showBirthDeath && n.dead).fill"
                 :stroke="n.highlight ? '#d9534f' : n.nodeStroke" stroke-width="1.5" />
               <text v-if="!n.portrait" :x="n.x" :y="n.y + 37" text-anchor="middle" font-size="22" :fill="n.initialInk">{{ n.displayName?.charAt(0) }}</text>
-              <!-- 已逝：头像左下角「卒」标（与性别底色正交；有头像时同样可见） -->
-              <g v-if="n.dead" class="node-dead-badge" pointer-events="none"
+              <!-- 已逝：头像左下角「卒」标（生卒开关控制：关时标与压暗色一起隐藏，无具体日期者也看得出开关生效） -->
+              <g v-if="showBirthDeath && n.dead" class="node-dead-badge" pointer-events="none"
                  :transform="`translate(${n.x - 30 + 1}, ${n.y + 60 - 1 - DEAD_MARK.size})`">
                 <rect x="0" y="0" :width="DEAD_MARK.size" :height="DEAD_MARK.size" rx="3" :fill="DEAD_MARK.fill" />
                 <text :x="DEAD_MARK.size / 2" :y="DEAD_MARK.size / 2 + 4" text-anchor="middle"
@@ -96,7 +97,8 @@
               <!-- 姓名竖排（头像左侧） -->
               <text v-for="(ch, ci) in n.nameChars" :key="'nc'+ci"
                 :x="n.x - 42" :y="n.textStartY + ci * LINE_H" text-anchor="middle"
-                class="node-name" :fill="n.dead ? NAME_INK.dead : NAME_INK.alive">{{ ch }}</text>
+                class="node-name" :fill="showBirthDeath && n.dead ? NAME_INK.dead : NAME_INK.alive">{{ ch }}</text>
+              <text v-if="showBirthDeath && concreteLifeDates(n)" :x="n.x" :y="n.y + 74" text-anchor="middle" font-size="9" fill="#8c5a3c" class="node-life">{{ concreteLifeDates(n) }}</text>
               <!-- 字辈竖排（名字下方） -->
               <text v-for="(ch, ci) in n.subChars" :key="'sc'+ci"
                 :x="n.x - 42" :y="n.textStartY + n.nameChars.length * LINE_H + ci * SUB_LINE_H" text-anchor="middle"
@@ -189,7 +191,7 @@
         <div class="row"><span class="label">字辈</span><span>{{ current.generation_word || '—' }}</span></div>
         <div class="row"><span class="label">字/号</span><span>{{ current.zi || '—' }} / {{ current.hao || '—' }}</span></div>
         <div class="row"><span class="label">宗法</span><span>{{ current.clan_type }}</span></div>
-        <div class="row"><span class="label">生卒</span><span>{{ formatLifeDates(current) }}</span></div>
+        <div class="row" v-if="showBirthDeath"><span class="label">生卒</span><span>{{ formatLifeDates(current) }}</span></div>
         <div class="row" v-if="calcAge(current)"><span class="label">年龄</span><span>{{ calcAge(current) }}</span></div>
         <div class="row" v-if="current.spouses && current.spouses.length"><span class="label">配偶</span><span><span v-for="(s,i) in current.spouses" :key="s.id"><router-link :to="`/spouse/${s.id}`" class="sp-link">{{ s.name }}</router-link>（{{ spouseDisplayType(s, current.gender, '配') }}{{ spouseMaritalMark(s) ? '·' + spouseStatusLabel(s) : '' }}）<span v-if="i < current.spouses.length - 1">、</span></span></span></div>
         <div class="row" v-if="current.biography"><span class="label">生平</span><span class="bio-text">{{ current.biography }}</span></div>
@@ -269,7 +271,10 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } 
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
-import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, extraMotherLinePlan, isFosterLineGroup, linePortX, sortSpousesByOrder, crossedTextBottom } from '../utils/spouseGroups'
+import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
+import { showBirthDeathState } from '../utils/birthDeathSetting'
+const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
+import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, sortSpousesByOrder, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
 import { spouseDisplayType, spouseTypeText } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
@@ -285,7 +290,7 @@ import { branchCtx } from '../utils/branchContext'
 import FontPicker from '../components/FontPicker.vue'
 import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
-import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
+import { formatLifeDates, concreteLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
@@ -1061,8 +1066,10 @@ const markers = computed(() => {
   }
   nodes.value.forEach(n => {
     const noKids = !n.children || !n.children.length
-    // 优先级：失考 > 出继/入继 > 无嗣（有失考就不再叠加其它标记）
-    if (n.lost_contact) {
+    // 优先级：直系祖先 > 失考 > 出继/入继 > 无嗣（有失考就不再叠加其它标记）
+    if (n.direct_ancestor) {
+      pushPhrases(n, 'ancestor', ['直系祖先'])
+    } else if (n.lost_contact) {
       pushPhrases(n, 'lost', lostContactText(memberKnown(n), !noKids, false).split('，'))
     } else if (n._outMark) {
       pushPhrases(n, 'out', [n._outMark], { color: n._adoptOut ? n._outColor : '', relKey: n._adoptOut ? n._adoptPrimaryKey : '' })
@@ -1664,6 +1671,7 @@ async function convertDate() {
   }
 }
 
+// 搜索定位（姓名/字号包含匹配取第一个；候选消歧搜索不在本批）
 function doSearch() {
   // 手机端：先让搜索框失焦收起键盘，避免键盘弹出压缩可视区导致定位偏、键盘收起后 resize 重置
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur()

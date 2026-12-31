@@ -2,14 +2,15 @@
  * 生卒日期格式化工具（繁体中文）
  *
  * 规则：
- * 1. 生卒完全为空/标记为"不详" → "生卒未詳"
- * 2. 仅生不详 → "生年未詳" + 完整卒日；仅卒不详（去世标记）→ 完整生日 + "卒年未詳/卒年失考"
+ * 1. 生完全为空/标记为"不详" → "生年未詳"
+ * 2. 仅生不详 → "生年未詳" + 完整卒日；标记型已故（已故/失考等、无具体去世日期）
+ *    不写「卒年未詳/卒年失考」空标记，有具体去世日期才写卒年
  * 3. 仅知年份、不知月日 → "生於××年"，不补默认值
  * 4. 仅知大致朝代/时期 → "生於××年間""卒於××季"
  * 5. 统一用繁体汉字
  */
 
-import { dateDisplayMode } from './dateDisplay'
+import { dateDisplayMode } from './dateDisplay.js' // 带扩展名：node 单测可直接加载
 
 // 该侧日期是否按公历行文：
 //   solar → 一律公历；lunar → 一律农历；auto → 按该人记录自己的历法（空当农历）。
@@ -44,8 +45,8 @@ function lunarMonthDay(lunarStr) {
   return lunarStr.slice(idx + 1)
 }
 
-// 去世标记：表示「已知去世但日期不详」。
-// 「失考」按老谱口径单独显示为「卒年失考」；已故/已逝/不详/未详等按「卒年未詳」处理。
+// 去世标记：表示「已知去世但日期不详」。谱面不写「卒年未詳/卒年失考」空标记
+// （属主定论 2026-12-29）；列表/详情仍按标记显示已故状态。
 const DEATH_MARKS = ['已逝', '已故', '逝世', '已卒', '殁', '病故', '亡故', '去世', '失考', '不详', '不詳', '未详', '未詳']
 
 // 判断某个字段值是否为去世标记
@@ -118,26 +119,33 @@ function formatBirthDate(p) {
     }
     return `生於${d}${hour}`
   }
+  // 只有干支年（如「甲子」）也是具体生年，图上要写（此前漏掉，开生卒也看不到）
+  if (!isEmpty(p.birth_ganzhi)) return `生於${p.birth_ganzhi.trim()}${/年$/.test(p.birth_ganzhi.trim()) ? '' : '年'}${hour}`
   return ''
 }
 
-// 去世标记的显示文案：填「失考」→ 卒年失考；其余（已故/已逝/不详/未详…）→ 卒年未詳
-function deathMarkLabel(val) {
-  const v = String(val || '').trim()
-  if (DEATH_MARKS.includes(v) && v.includes('失考')) return '卒年失考'
-  return '卒年未詳'
+// 是否有具体去世日期（公历年份/农历/年号/干支任一非标记值）。
+// 只有「已故/失考」等标记 = 标记型已故：不写卒年空标记。
+export function hasConcreteDeath(p) {
+  if (!p) return false
+  const g = String(p.death_gregorian || '').trim()
+  if (/\d/.test(g) && !isDeathMark(g)) return true
+  return [p.death_lunar, p.death_ganzhi, p.death_era].some(v => {
+    const t = String(v || '').trim()
+    return t && !isDeathMark(t)
+  })
 }
 
 function formatDeathDate(p) {
-  // 去世标记优先（death_era 或 death_gregorian 里的「已故」「失考」等）
-  if (isDeathMark(p.death_era)) return deathMarkLabel(p.death_era)
-  if (isDeathMark(p.death_gregorian)) return deathMarkLabel(p.death_gregorian)
+  // 标记型已故（无具体去世日期）不写「卒年未詳/卒年失考」；
+  // 标记与具体日期并存的老数据按具体日期显示。
+  if (!hasConcreteDeath(p)) return '' 
   const hour = hourSuffix(p.death_hour)
   if (preferSolar(p.death_calendar)) {
     const s = solarText(p.death_gregorian)
     if (s) return `卒於${s}${hour}`
   }
-  if (!isEmpty(p.death_era)) {
+  if (!isEmpty(p.death_era) && !isDeathMark(p.death_era)) {
     const md = lunarMonthDay(p.death_lunar)
     return md ? `卒於${p.death_era.trim()}年${md}${hour}` : `卒於${p.death_era.trim()}${hour}`
   }
@@ -151,6 +159,7 @@ function formatDeathDate(p) {
     }
     return `卒於${d}${hour}`
   }
+  if (!isEmpty(p.death_ganzhi) && !isDeathMark(p.death_ganzhi)) return `卒於${p.death_ganzhi.trim()}${/年$/.test(p.death_ganzhi.trim()) ? '' : '年'}${hour}`
   return ''
 }
 
@@ -227,17 +236,12 @@ export function lunarTextToInput(txt) {
  */
 export function formatLifeDates(p) {
   const birth = formatBirthDate(p)
-  const death = formatDeathDate(p)
+  const death = formatDeathDate(p) // 标记型已故为空（不写空标记）
   const birthUnknown = birth === '' // 生未详
-  const deathUnknown = isDeathMark(p.death_era) || isDeathMark(p.death_gregorian) // 卒未详（已逝标记）
 
-  // 生未详 + 卒未详 → 生卒未詳
-  if (birthUnknown && deathUnknown) return '生卒未詳'
-  // 生未详 → 生年未詳（+ 卒年，若有）
+  // 生未详 → 生年未詳（+ 卒年，若有具体日期）
   if (birthUnknown) return death ? `生年未詳　${death}` : '生年未詳'
-  // 卒未详（去世标记）→ 生於××　卒年未詳 / 卒年失考
-  if (deathUnknown) return `${birth}　${death}`
-  // 卒空（在世）→ 生於××
+  // 卒空（在世/标记型已故）→ 只写生年
   if (!death) return birth
   // 生卒都有 → 生於×× — 卒於××
   return `${birth} — ${death}`
@@ -263,10 +267,26 @@ export function formatDeath(p) {
  */
 export function displayBirthRaw(p) {
   const o = p || {}
-  return rawDateByMode(o, 'birth_gregorian', 'birth_lunar', 'birth_era', 'birth_calendar')
+  const v = rawDateByMode(o, 'birth_gregorian', 'birth_lunar', 'birth_era', 'birth_calendar')
+  return isEmpty(v) ? '' : v
 }
 
 export function displayDeathRaw(p) {
   const o = p || {}
-  return rawDateByMode(o, 'death_gregorian', 'death_lunar', 'death_era', 'death_calendar')
+  // 标记型已故（无具体去世日期）不显示「卒 已故」这类空标记
+  if (!hasConcreteDeath(o)) return ''
+  const v = rawDateByMode(o, 'death_gregorian', 'death_lunar', 'death_era', 'death_calendar')
+  if (v && !isDeathMark(v)) return v
+  // 首选列是标记、具体日期在其它列：退回具体值
+  for (const k of ['death_gregorian', 'death_lunar', 'death_era', 'death_ganzhi']) {
+    const t = String(o[k] || '').trim()
+    if (t && !isDeathMark(t)) return t
+  }
+  return ''
+}
+
+// 树图节点生卒：只写具体日期（含时辰），无具体日期不写空标记；开关关时视图不调用
+export function concreteLifeDates(p) {
+  if (!p) return ''
+  return [formatBirthDate(p), formatDeathDate(p)].filter(Boolean).join(' — ')
 }

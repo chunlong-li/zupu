@@ -141,20 +141,29 @@ func TestFormatAdoptSunChildren(t *testing.T) {
 	}
 }
 
-// 去世标记（已故/失考/不详…）：谱书写「卒失考」，不把标记当成年号。
+// 去世标记（已故/失考/不详…）：标记型已故（无具体去世日期）不写「卒失考」，
+// 只写裸「卒」标（垂珠生卒开关开时显示、关时前端整段不取；不写则开关开/关无区别）；
+// 有具体去世日期写卒时（含时辰），标记与具体日期并存时按具体日期。
 func TestDeathMarkBookText(t *testing.T) {
 	cases := []struct {
 		name string
 		got  string
 		want string
 	}{
-		{"失考-行传", formatBirthDeathCN("1950", "", "", "", "", "", "", "", "", "失考", "", "", "auto"), "生一九五〇。卒失考"},
-		{"失考-简式", formatBirthDeathShort("", "一九五〇", "", "失考", "", "", "auto"), "生一九五〇年。卒失考"},
-		{"已故-行传", formatBirthDeathCN("1950", "", "", "", "", "", "", "", "", "已故", "", "", "auto"), "生一九五〇。卒失考"},
-		{"标记-已在公历列", formatBirthDeathCN("1950", "", "", "", "", "", "不详", "", "", "", "", "", "auto"), "生一九五〇。卒失考"},
+		{"失考-行传只写卒标", formatBirthDeathCN("1950", "", "", "", "", "", "", "", "", "失考", "", "", "auto"), "生一九五〇。卒"},
+		{"失考-简式只写卒标", formatBirthDeathShort("", "一九五〇", "", "", "", "失考", "", "", "auto"), "生一九五〇年。卒"},
+		{"已故-行传只写卒标", formatBirthDeathCN("1950", "", "", "", "", "", "", "", "", "已故", "", "", "auto"), "生一九五〇。卒"},
+		{"标记-已在公历列", formatBirthDeathCN("1950", "", "", "", "", "", "不详", "", "", "", "", "", "auto"), "生一九五〇。卒"},
 		{"标记-DeathStr留空", deathOnlyCN("", "", "", "失考", "", "", "auto"), ""},
 		{"正常卒年不变", formatBirthDeathCN("1950", "", "", "", "", "", "1985", "", "", "", "", "", "auto"), "生一九五〇。卒一九八五"},
-		{"正常简式不变", formatBirthDeathShort("", "一九五〇", "1985", "", "", "", "auto"), "生一九五〇年。卒一九八五"},
+		{"生卒含时辰", formatBirthDeathCN("1950-03-02", "", "", "", "午", "solar", "1985-04-03", "", "", "", "子", "solar", "auto"), "生公元1950年3月2日午时。卒公元1985年4月3日子时"},
+		{"正常简式不变", formatBirthDeathShort("", "一九五〇", "1985", "", "", "", "", "", "auto"), "生一九五〇年。卒一九八五"},
+		{"标记与具体公历并存按具体", formatBirthDeathCN("1950", "", "", "", "", "", "1985", "", "", "已故", "", "", "auto"), "生一九五〇。卒一九八五"},
+		{"标记与具体公历并存简式", formatBirthDeathShort("", "一九五〇", "1985", "", "", "已故", "", "", "auto"), "生一九五〇年。卒一九八五"},
+		{"只有农历具体卒年简式", formatBirthDeathShort("", "一九五〇", "", "一九八五年十月", "", "失考", "", "", "auto"), "生一九五〇年。卒一九八五年"},
+		{"只有已故标记也写卒标", formatBirthDeathCN("", "", "", "", "", "", "", "", "", "已故", "", "", "auto"), "卒"},
+		{"在世无生卒不写卒标", formatBirthDeathCN("", "", "", "", "", "", "", "", "", "", "", "", "auto"), ""},
+		{"在世只有生年不写卒标", formatBirthDeathCN("1950", "", "", "", "", "", "", "", "", "", "", "", "auto"), "生一九五〇"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {
@@ -211,10 +220,10 @@ func TestDateDisplayModeBookText(t *testing.T) {
 		t.Errorf("solar/开：got %q", got)
 	}
 	// 图上简式同上：关按公历、开按农历
-	if got := formatBirthDeathShort(gBirth, eBirth, "", "", "solar", "", "auto"); got != "生公元1981年" {
+	if got := formatBirthDeathShort(gBirth, eBirth, "", "", "", "", "solar", "", "auto"); got != "生公元1981年" {
 		t.Errorf("简式/solar/关：got %q", got)
 	}
-	if got := formatBirthDeathShort(gBirth, eBirth, "", "", "solar", "", "lunar"); got != "生共和七十年" {
+	if got := formatBirthDeathShort(gBirth, eBirth, "", "", "", "", "solar", "", "lunar"); got != "生共和七十年" {
 		t.Errorf("简式/solar/开：got %q", got)
 	}
 	// 记录为空（旧数据默认）时，auto=沿用旧谱农历口径
@@ -231,7 +240,7 @@ func TestDateDisplayModeBookText(t *testing.T) {
 	if got := formatBirthDeathCN(gBirth, lBirth, zBirth, eBirth, hour, "lunar", "", "", "", "", "", "", "solar"); got != "生公元1981年11月14日午时" {
 		t.Errorf("lunar 记录/solar 口径：got %q", got)
 	}
-	if got := formatBirthDeathShort(gBirth, eBirth, "", "", "lunar", "", "solar"); got != "生公元1981年" {
+	if got := formatBirthDeathShort(gBirth, eBirth, "", "", "", "", "lunar", "", "solar"); got != "生公元1981年" {
 		t.Errorf("简式/lunar 记录/solar 口径：got %q", got)
 	}
 }

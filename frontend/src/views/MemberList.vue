@@ -139,7 +139,7 @@ import { aiValidateSave, confirmSaveProblems, buildMemberText, localMemberProble
 import { canEdit, canViewDNA, canRollback } from '../utils/auth'
 import { saveBlob, filenameFromDisposition } from '../utils/download'
 import MemberImportWizard from '../components/MemberImportWizard.vue'
-import { normalizeDeathFields, isDeathMark, formatBirth, formatDeath, preferSolarCalendar } from '../utils/dateFormat'
+import { normalizeDeathFields, isDeathMark, hasConcreteDeath, formatBirth, formatDeath, preferSolarCalendar } from '../utils/dateFormat'
 import { dateDisplayMode } from '../utils/dateDisplay'
 import HanziPicker from '../components/HanziPicker.vue'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
@@ -179,15 +179,16 @@ function rowClassName({ rowIndex }) { return rowIndex % 2 ? 'm-row m-row--stripe
 // 两者都没有才是「在世」——否则填了「失考」的人会被当成活人显示。
 function deathLabel(r) {
   const mode = dateDisplayMode.value
-  // 去世标记优先：库里可能同时留着旧日期（历史数据），有标记就按标记算
-  if (mode === 'auto') {
-    const era = String(r.death_era || '').trim()
+  // 标记型已故（无具体去世日期）：列表原样显示标记（已故/失考…），不能误显在世；
+  // 谱面不写卒年空标记是另一回事，管理列表要看得出已故状态。
+  const era = String(r.death_era || '').trim()
+  const greg = String(r.death_gregorian || '').trim()
+  if (!hasConcreteDeath(r)) {
     if (isDeathMark(era)) return era
-    // auto 且该侧记录为公历：保持原来的公历日期列（与个人记录历法一致）
-    if (preferSolarCalendar(r.death_calendar)) return r.death_gregorian || '在世'
-    const t = formatDeath(r)
-    return t ? t.replace(/^卒於/, '') : '在世'
+    if (isDeathMark(greg)) return greg
+    return '在世'
   }
+  if (mode === 'auto' && preferSolarCalendar(r.death_calendar)) return r.death_gregorian || '在世'
   const t = formatDeath(r)
   return t ? t.replace(/^卒於/, '') : '在世'
 }

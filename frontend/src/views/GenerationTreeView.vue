@@ -44,6 +44,7 @@
       <span class="hint">一行一辈 · 圈内：男排行 / 女「女」/ 配偶「配」 · 标记：失 > 夭 > 入 > 养 > 出 > 赘 > 祧 > 迁 > 止 · 兼祧：入兼 / 收兼 · 女与配偶实心 · 名竖排 · 滚轮缩放 · 拖拽平移 · 点击看详情</span>
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
+    <BirthDeathSwitch @change="v => showBirthDeath = v" />
 
     <div class="canvas-wrap" ref="wrap" v-loading="loading"
          @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
@@ -111,6 +112,16 @@
               <circle v-for="(d, di) in n.markDots" :key="'md' + di"
                       :cx="n.cx + (di - (n.markDots.length - 1) / 2) * 8" :cy="n.y - R - 6" r="2.6"
                       :fill="d.color" class="adopt-dot" :data-rel="d.key || null"><title>{{ d.title }}</title></circle>
+              <!-- 已逝「卒」标（生卒开关控制，与其它树图同口径：无具体日期者关开关也看得出变化） -->
+              <g v-if="showBirthDeath && isDeceased(n.m)" class="node-dead-badge" pointer-events="none"
+                 :transform="`translate(${n.cx - R - 4}, ${n.y + R - DEAD_MARK.size + 4})`">
+                <rect x="0" y="0" :width="DEAD_MARK.size" :height="DEAD_MARK.size" rx="3" :fill="DEAD_MARK.fill" />
+                <text :x="DEAD_MARK.size / 2" :y="DEAD_MARK.size / 2 + 4" text-anchor="middle"
+                  :font-size="DEAD_MARK.fontSize" font-weight="bold" font-family="Songti SC, SimSun, serif"
+                  :fill="DEAD_MARK.ink">{{ DEAD_MARK.text }}</text>
+              </g>
+              <!-- 生卒日期排在姓名下方（原固定 R+34 与姓名第二字同高、互相压字） -->
+              <text v-if="showBirthDeath && concreteLifeDates(n.m)" :x="n.cx" :y="n.y + R + 22 + n.chars.length * NAME_LH" text-anchor="middle" font-size="9" fill="#8c5a3c" class="node-life">{{ concreteLifeDates(n.m) }}</text>
               <text v-for="(ch, ci) in n.chars" :key="'nc' + ci"
                     :x="n.cx" :y="n.y + R + 16 + ci * NAME_LH" text-anchor="middle"
                     font-family="Kaiti, STKaiti, KaiTi, Songti SC, SimSun, serif"
@@ -188,8 +199,14 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'v
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
+import { concreteLifeDates } from '../utils/dateFormat'
+import { showBirthDeathState } from '../utils/birthDeathSetting'
+const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
+import { bookLayoutErrorText } from '../utils/bookLayoutSafe'
 import { spouseMaritalMark } from '../utils/spouseStatus'
+import { DEAD_MARK, isDeceased } from '../utils/treePalette'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
 import { rankNum, birthKey, compareSiblings } from '../utils/rank'
@@ -230,7 +247,7 @@ const MARK_TEXT = {
   收: '收（收养，外姓进来）', 外: '外（出继外姓）',
   '入兼': '入兼（入继·兼祧，一子继两房）', '收兼': '收兼（收养·兼祧，一子继两房）',
   赘: '赘（入赘）', 祧: '祧（兼祧）', 迁: '迁（迁居外地）', 止: '止（无嗣无子女）',
-  '嗣孙': '嗣孙（孙辈出继祖辈承嗣）'
+  '嗣孙': '嗣孙（孙辈出继祖辈承嗣）', 直: '直（直系祖先，房支外单线补链到始祖）'
 }
 
 const members = ref([])
@@ -553,7 +570,7 @@ const layout = computed(() => {
   const markOf = new Map()
   const markColorOf = new Map()
   const markDotsOf = new Map()
-  const stat = { 失: 0, 夭: 0, 入: 0, 养: 0, 出: 0, 外: 0, 收: 0, '入兼': 0, '收兼': 0, 赘: 0, 祧: 0, 迁: 0, 止: 0, '嗣孙': 0, bothChuRu: 0, 夭未解析: 0 }
+  const stat = { 失: 0, 夭: 0, 入: 0, 养: 0, 出: 0, 外: 0, 收: 0, '入兼': 0, '收兼': 0, 赘: 0, 祧: 0, 迁: 0, 止: 0, '嗣孙': 0, 直: 0, bothChuRu: 0, 夭未解析: 0 }
   list.forEach(m => {
     const ct = String(m.clan_type || '')
     const isLost = Number(m.lost_contact) === 1
@@ -568,7 +585,8 @@ const layout = computed(() => {
     let mk = ''
     let mkColor = ''
     let mkDots = []
-    if (m._outMark) {
+    if (m.direct_ancestor) mk = '直'
+    else if (m._outMark) {
       mk = m._outMark
       if (m._adoptOut) { mkColor = m._outColor || ''; mkDots = m._adoptDots || [] }
     } else if (m._inMark) {
@@ -1067,7 +1085,7 @@ const layout = computed(() => {
 
   return { nodes, connections, rows, bands: bandXs, w: contentW.value, h: contentH.value }
   } catch (e) {
-    layoutError.value = String((e && e.stack) || e)
+    layoutError.value = bookLayoutErrorText(e)
     return { nodes: [], connections: [], rows: [], bands: [], w: 1000, h: 600 }
   }
 })

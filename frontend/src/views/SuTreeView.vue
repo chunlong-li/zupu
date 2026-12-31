@@ -35,6 +35,7 @@
       <span class="hint">垂珠吊线 · 父子竖线、兄弟横线 · 滚轮/双指缩放 · 拖拽平移 · 点击看详情</span>
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
+    <BirthDeathSwitch @change="v => showBirthDeath = v" />
 
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
       <!-- 视口变换走外层 HTML stage 的 CSS transform（拖动/缩放不触发整棵 SVG 重排） -->
@@ -70,7 +71,7 @@
                 fill="none" stroke="#409eff" stroke-width="2.5" vector-effect="non-scaling-stroke" />
               <!-- 主成员框：底色按性别 + 生死（utils/treePalette） -->
               <rect class="s-node-box" :x="n.x" :y="n.y" :width="NODE_W" :height="NODE_H" rx="4"
-                :fill="n.nodeFill"
+                :fill="nodeColors(n.gender, showBirthDeath && n.dead).fill"
                 :stroke="n.highlight ? '#d9534f' : n.nodeStroke" :stroke-width="n.highlight ? 2 : 1.2" />
               <text :x="n.x + NODE_W / 2" :y="n.y + 26" text-anchor="middle"
                 font-family="Kaiti, STKaiti, KaiTi, serif" fill="#3a2a18" font-size="15" font-weight="600">
@@ -80,8 +81,9 @@
                 font-family="Songti SC, SimSun, serif" fill="#7a6858" font-size="11">
                 {{ n.subLabel }}
               </text>
-              <!-- 已逝：主框左下角「卒」标（与性别底色正交；不参与分页避让） -->
-              <g v-if="n.dead" class="node-dead-badge" pointer-events="none"
+              <text v-if="showBirthDeath && concreteLifeDates(n)" :x="n.x + NODE_W / 2" :y="n.y + NODE_H + 13" text-anchor="middle" font-size="9" fill="#8c5a3c" class="node-life">{{ concreteLifeDates(n) }}</text>
+              <!-- 已逝：主框左下角「卒」标（生卒开关控制：关时标与压暗色一起隐藏；不参与分页避让） -->
+              <g v-if="showBirthDeath && n.dead" class="node-dead-badge" pointer-events="none"
                  :transform="`translate(${n.deadBadge.x}, ${n.deadBadge.y})`">
                 <rect x="0" y="0" :width="DEAD_MARK.size" :height="DEAD_MARK.size" rx="3" :fill="DEAD_MARK.fill" />
                 <text :x="DEAD_MARK.size / 2" :y="DEAD_MARK.size / 2 + 4" text-anchor="middle"
@@ -178,7 +180,7 @@
           <span class="label">配偶</span>
           <span><span v-for="(s, i) in current.spouses" :key="s.id">{{ s.name }}（{{ spouseDisplayType(s, current.gender, '配') }}{{ spouseMaritalMark(s) ? '·' + spouseStatusLabel(s) : '' }}）<span v-if="i < current.spouses.length - 1">、</span></span></span>
         </div>
-        <div class="row"><span class="label">生卒</span><span>{{ formatLifeDates(current) }}</span></div>
+        <div class="row" v-if="showBirthDeath"><span class="label">生卒</span><span>{{ formatLifeDates(current) }}</span></div>
         <div class="row" v-if="calcAge(current)"><span class="label">年龄</span><span>{{ calcAge(current) }}</span></div>
         <div class="row" v-if="current.biography"><span class="label">生平</span><span class="bio-text">{{ current.biography }}</span></div>
       </div>
@@ -223,6 +225,9 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } 
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
+import { showBirthDeathState } from '../utils/birthDeathSetting'
+const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
@@ -234,7 +239,7 @@ import { branchCtx } from '../utils/branchContext'
 import FontPicker from '../components/FontPicker.vue'
 import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
-import { formatLifeDates } from '../utils/dateFormat'
+import { formatLifeDates, concreteLifeDates } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
@@ -252,6 +257,7 @@ import { loadTreeColorSettings } from '../utils/treeColorSettings'
 const router = useRouter()
 
 const members = ref([])
+const search = ref('')
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const branches = ref([])
 const branchFilter = ref('all') // 'all' = 全部，'unassigned' = 未分房，数字 = 房支 id
@@ -269,7 +275,6 @@ const branchPromptVisible = ref(false)
 const unassignedDesc = ref([])
 const pendingBranchId = ref(null)
 const pendingBranchName = ref('')
-const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
 const viewportG = ref(null)
@@ -563,7 +568,8 @@ const tree = computed(() => {
     let txt = ''
     let color = ''
     let dots = []
-    if (n.lost_contact) txt = lostContactText(memberKnown(n), !noKids, false)
+    if (n.direct_ancestor) txt = '直系祖先'
+    else if (n.lost_contact) txt = lostContactText(memberKnown(n), !noKids, false)
     else if (n._adoptOut) { txt = n._outMark; color = n._outColor || ''; dots = n._adoptDots || [] }
     else if (n._outMark) txt = n._outMark
     else if (n._inMark) { txt = n._inMark; color = n._inColor || ''; dots = n._adoptDots || [] }

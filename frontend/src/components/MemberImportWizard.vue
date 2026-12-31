@@ -322,7 +322,7 @@
              append-to-body :show-close="false">
     <p class="death-tip">
       下列成员原记录已经有具体卒年，本次导入填的是「已故 / 已逝」这类写法。
-      勾选的会改成「已故」（原卒年会被清空，谱书显示「卒年未詳」）；不勾选的保持原卒年不变。
+      勾选的会改成「已故」（原卒年会被清空，谱书不再写卒年）；不勾选的保持原卒年不变。
     </p>
     <el-table :data="deathConflicts" size="small" border max-height="320" style="width: 100%">
       <el-table-column width="46" align="center">

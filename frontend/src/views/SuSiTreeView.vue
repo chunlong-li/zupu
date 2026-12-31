@@ -36,6 +36,7 @@
       <span class="hint">長子居右主幹 · 父子豎線、兄弟橫線 · 滾輪/雙指縮放 · 拖拽平移 · 點擊看詳情</span>
       <span v-if="hasAdoptMark" class="adopt-legend" title="出繼/入繼、嗣孫文字與圓點顏色相同 = 同一次過繼；兼祧在生父與每位嗣父下各掛一份，多條關係各用不同顏色">同色 = 同一次過繼</span>
     </div>
+    <BirthDeathSwitch @change="v => showBirthDeath = v" />
 
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
       <svg :width="svgW" :height="svgH" ref="svg" class="susi-svg" :class="{ 'tf-on': treeFontActive }" :style="treeFontStyle">
@@ -71,7 +72,7 @@
                 fill="none" stroke="#409eff" stroke-width="2.5" vector-effect="non-scaling-stroke" />
               <!-- 主成員框：底色按性別 + 生死（utils/treePalette） -->
               <rect class="s-node-box" :x="n.x" :y="n.y" :width="NODE_W" :height="NODE_H" rx="4"
-                :fill="n.nodeFill"
+                :fill="nodeColors(n.gender, showBirthDeath && n.dead).fill"
                 :stroke="n.highlight ? '#d9534f' : n.nodeStroke"
                 :stroke-width="n.highlight ? 2 : 1.2"
                 :stroke-dasharray="n.isDaughter ? '4,3' : undefined" />
@@ -84,8 +85,9 @@
                 font-family="Songti SC, SimSun, serif" :fill="n.isDaughter ? '#c08a8a' : '#7a6858'" font-size="11">
                 {{ n.subLabel }}
               </text>
-              <!-- 已逝：主框左下角「卒」标（与性别底色正交；不参与分页避让） -->
-              <g v-if="n.dead" class="node-dead-badge" pointer-events="none"
+              <text v-if="showBirthDeath && concreteLifeDates(n)" :x="n.x + NODE_W / 2" :y="n.y + NODE_H + 13" text-anchor="middle" font-size="9" fill="#8c5a3c" class="node-life">{{ concreteLifeDates(n) }}</text>
+              <!-- 已逝：主框左下角「卒」标（生卒开关控制：关时标与压暗色一起隐藏；不参与分页避让） -->
+              <g v-if="showBirthDeath && n.dead" class="node-dead-badge" pointer-events="none"
                  :transform="`translate(${n.deadBadge.x}, ${n.deadBadge.y})`">
                 <rect x="0" y="0" :width="DEAD_MARK.size" :height="DEAD_MARK.size" rx="3" :fill="DEAD_MARK.fill" />
                 <text :x="DEAD_MARK.size / 2" :y="DEAD_MARK.size / 2 + 4" text-anchor="middle"
@@ -208,6 +210,10 @@ import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
+import { concreteLifeDates } from '../utils/dateFormat'
+import { showBirthDeathState } from '../utils/birthDeathSetting'
+const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF, exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
@@ -234,12 +240,12 @@ import { loadTreeColorSettings } from '../utils/treeColorSettings'
 const router = useRouter()
 
 const members = ref([])
+const search = ref('')
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const branches = ref([])
 const branchFilter = ref('all') // 'all' | 'unassigned' | 数字
 const recordFilter = ref('all') // 'all' | '内纪' | '外纪'
 const includeDaughters = ref(false)
-const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
 const zoom = ref(1)
@@ -487,6 +493,7 @@ const tree = computed(() => {
   // 失考 / 無嗣 / 出繼·入繼 等「框右側豎排標注」文本，先算好列（佈局時要把標注寬度計入右延伸）
   function annotTextOf(n) {
     const noKids = !(n.children && n.children.length)
+    if (n.direct_ancestor) return '直系祖先'
     if (n.lost_contact) return lostContactText(memberKnown(n), !noKids, false)
     if (n._outMark) return n._outMark
     if (n._inMark) return n._inMark

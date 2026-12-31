@@ -491,7 +491,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import { canEdit, canUseAI, canRollback, canViewDNA } from '../utils/auth'
-import { formatLifeDates, normalizeDeathFields, isDeathMark } from '../utils/dateFormat'
+import { formatLifeDates, normalizeDeathFields, isDeathMark, hasConcreteDeath } from '../utils/dateFormat'
 import { SOURCE_KINDS } from '../utils/memberSources'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
@@ -676,14 +676,14 @@ const familySurname = ref('')
 const allowForeignSurname = ref(false)
 // 复姓表（后端下发，供新增/编辑弹窗本地检测）
 const compoundSurnames = ref([])
-// 资料页生卒一行：已故但无具体卒年时，明确写「已故（卒年未詳）」，
-// 不能只显示「卒年未詳」——列表里写着「已故」，这里却看不出来，属主会以为没生效。
+// 资料页生卒一行：标记型已故（无具体卒年）谱面不写卒年空标记，
+// 但资料页要看得出已故状态——在生年后补标记原词（如「生於1950年　已故」）。
 const lifeDatesText = computed(() => {
   const m = member || {}
   const txt = formatLifeDates(m)
-  if (isDeathMark(m.death_era) && !String(m.death_gregorian || '').trim()) {
-    return txt.replace('卒年未詳', `${String(m.death_era).trim()}（卒年未詳）`)
-  }
+  const mark = isDeathMark(m.death_era) ? String(m.death_era).trim()
+    : (isDeathMark(m.death_gregorian) ? String(m.death_gregorian).trim() : '')
+  if (mark && !hasConcreteDeath(m)) return txt ? `${txt}　${mark}` : mark
   return txt
 })
 

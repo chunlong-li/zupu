@@ -50,6 +50,7 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '../api'
 import { formatBirth, formatDeath } from '../utils/dateFormat'
+import { loadShowBirthDeath, showBirthDeathState } from '../utils/birthDeathSetting'
 
 const router = useRouter()
 const visible = ref(false)
@@ -62,6 +63,7 @@ function strip(s) {
   return String(s || '').replace(/^生於/, '生').replace(/^卒於/, '殁').replace(/^生/, '生')
 }
 function lifeLine(b) {
+  if (!showBirthDeathState.value) return '' // 生卒开关关：传记弹窗也不显示生卒
   const bd = formatBirth({ birth_era: b.birth_era, birth_lunar: b.birth_lunar, birth_gregorian: b.birth_gregorian })
   const dd = formatDeath({ birth_era: b.death_era, death_lunar: b.death_lunar, death_gregorian: b.death_gregorian })
   const parts = []
@@ -71,6 +73,7 @@ function lifeLine(b) {
 }
 
 async function open(o = {}) {
+  loadShowBirthDeath() // 打开时复核服务器开关值（别处刚关了生卒，这里也要隐藏）
   linked.value = { member: o.member_id || '', spouse: o.spouse_id || '' }
   title.value = (o.name ? o.name + ' 的' : '') + '名人传记'
   items.value = []

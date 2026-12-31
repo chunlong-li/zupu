@@ -264,13 +264,15 @@ func TestFormatSpouseOldWithSonInLaw(t *testing.T) {
 	nv := base
 	nv.sonInLawType = "女婿"
 	nv.death = "1990"
-	if got := formatSpouseOld([]chuiZhuSpouse{nv}, 1); got != "配王氏（女婿·卒）" {
-		t.Fatalf("男性配偶女婿+卒文案 = %q, want 配王氏（女婿·卒）", got)
+	// （卒）括注不显示口径：丧偶不补「卒」，只留女婿标记
+	if got := formatSpouseOld([]chuiZhuSpouse{nv}, 1); got != "配王氏（女婿）" {
+		t.Fatalf("男性配偶女婿+卒文案 = %q, want 配王氏（女婿）", got)
 	}
 	dead := base
 	dead.death = "1990"
-	if got := formatSpouseOld([]chuiZhuSpouse{dead}, 1); got != "配王氏（卒）" {
-		t.Fatalf("老数据（只有卒）男性配偶文案变了：%q, want 配王氏（卒）", got)
+	// （卒）括注不显示口径：只有卒年也不补「卒」括注
+	if got := formatSpouseOld([]chuiZhuSpouse{dead}, 1); got != "配王氏" {
+		t.Fatalf("老数据（只有卒）男性配偶文案 = %q, want 配王氏", got)
 	}
 	// 女儿（女性成员）的配偶：入赘/女婿（未标=女婿）
 	if got := formatSpouseOld([]chuiZhuSpouse{base}, 2); got != "女婿王氏" {
@@ -279,11 +281,12 @@ func TestFormatSpouseOldWithSonInLaw(t *testing.T) {
 	if got := formatSpouseOld([]chuiZhuSpouse{rz}, 2); got != "入赘王氏" {
 		t.Fatalf("女儿配偶入赘文案 = %q, want 入赘王氏", got)
 	}
-	if got := formatSpouseOld([]chuiZhuSpouse{nv}, 2); got != "女婿王氏（卒）" {
-		t.Fatalf("女儿配偶女婿+卒文案 = %q, want 女婿王氏（卒）", got)
+	// （卒）括注不显示口径：女儿配偶同样不补「卒」
+	if got := formatSpouseOld([]chuiZhuSpouse{nv}, 2); got != "女婿王氏" {
+		t.Fatalf("女儿配偶女婿+卒文案 = %q, want 女婿王氏", got)
 	}
-	if got := formatSpouseOld([]chuiZhuSpouse{dead}, 2); got != "女婿王氏（卒）" {
-		t.Fatalf("女儿配偶只有卒文案 = %q, want 女婿王氏（卒）", got)
+	if got := formatSpouseOld([]chuiZhuSpouse{dead}, 2); got != "女婿王氏" {
+		t.Fatalf("女儿配偶只有卒文案 = %q, want 女婿王氏", got)
 	}
 }
 

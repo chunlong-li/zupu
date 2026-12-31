@@ -31,6 +31,9 @@
       <el-button v-if="currentFontCustom" class="no-print" size="small" type="danger" plain @click="deleteCurrentFont">删除</el-button>
       <input ref="fontInput" type="file" accept=".ttf,.otf,.woff,.woff2"
              class="font-file-input" @change="onFontFile" />
+      <BirthDeathSwitch :dated-count="countDatedMembers(members)" @change="v => showBirthDeath = v" />
+      <span class="mult-label no-print">配偶名稱</span>
+      <el-switch v-model="spouseShowName" class="no-print" size="small" @change="onSpouseShowNameChange" />
       <span class="mult-label no-print">无母归正配</span>
       <el-switch v-model="inferMother" class="no-print" size="small" @change="onMotherDefaultChange" />
       <span class="mult-label no-print">装订</span>
@@ -317,7 +320,7 @@
     <!-- 五世一提 · 书页版（垂珠体，A3 横版）：独立分页视图，不改动现有打印/导出逻辑 -->
     <el-dialog v-model="bookVisible" title="五世一提 · 书页版（A3 横版）" fullscreen append-to-body
                destroy-on-close modal-class="dieji-book-modal" @open="onBookOpen" @closed="onBookClosed">
-      <DiejiBookPages :tanghao="tanghao || familyTitle" />
+      <DiejiBookPages :tanghao="tanghao || familyTitle" :spouse-show-name="spouseShowName" :compound-surnames="compoundSurnames" />
     </el-dialog>
   </div>
 </template>
@@ -329,13 +332,14 @@ import { ElMessage } from 'element-plus'
 import api from '../api'
 import { readDiejiPreviewScale, saveDiejiPreviewScale, hasUserZoomPref, DIEJI_SCALE_KEY } from '../utils/viewZoomPrefs'
 import { uploadFontWithRecovery } from '../utils/fontUpload'
-import { formatLifeDates, displayBirthRaw, displayDeathRaw } from '../utils/dateFormat'
+import { formatLifeDates, displayBirthRaw, displayDeathRaw, isDeathMark } from '../utils/dateFormat'
 import { dateDisplayMode } from '../utils/dateDisplay'
 import { lostContactText, memberKnown, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { fosterRows, fosterNames, isJiantiao, zuRows, zuNames } from '../utils/adoptInfo'
 import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
+import { spouseDisplayName } from '../utils/spouseDisplay'
 import { motherSpouseOf } from '../utils/spouseGroups'
 import { lineageParentId } from '../utils/lineage'
 import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife, decorateRuzhuiHang } from '../utils/ruzhui'
@@ -343,6 +347,9 @@ import { pickMainRootIds } from '../utils/mainRoot'
 import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import InnerTitlePage from '../components/book/InnerTitlePage.vue'
+import BirthDeathSwitch from '../components/BirthDeathSwitch.vue'
+import { countDatedMembers, showBirthDeathState } from '../utils/birthDeathSetting'
+const showBirthDeath = showBirthDeathState // 共享状态，各视图即时同步
 import { branchCtx } from '../utils/branchContext'
 import ColophonPage from '../components/book/ColophonPage.vue'
 import FiveFuChart from '../components/book/FiveFuChart.vue'
@@ -447,6 +454,8 @@ const junwang = ref('')
 const zuji = ref('')
 const diejiShowSisters = ref(true)   // 牒记式本支条目显示姐妹/女儿（家族设置，默认开）
 const inferMother = ref(false)       // 无母归正配（家族设置 mother_default，默认关，保持旧外观）
+const spouseShowName = ref(false)    // 谱书配偶名稱（家族设置 spouse_show_name，默认关=王氏；与垂珠同一键）
+const compoundSurnames = ref([])
 const bind = ref(false)               // 装订：true=打印时左侧预留装订线/活页孔栏
 
 // ===== 五世一提 · 书页版（垂珠体，A3 横版）：全屏弹窗里挂独立分页视图 =====
@@ -932,11 +941,11 @@ function bioMeta(b) {
     ? [b.birth_era, b.birth_lunar, b.birth_gregorian].filter(Boolean).join(' ')
     : displayBirthRaw(b)
   const dt = dateDisplayMode.value === 'auto'
-    ? [b.death_era, b.death_lunar, b.death_gregorian].filter(Boolean).join(' ')
+    ? [b.death_era, b.death_lunar, b.death_gregorian].filter(v => v && !isDeathMark(v)).join(' ')
     : displayDeathRaw(b)
-  if (bt) parts.push('生 ' + bt)
-  if (dt) parts.push('卒 ' + dt)
-  if (!dt && bt) parts.push('在世')
+  if (showBirthDeath.value && bt) parts.push('生 ' + bt)
+  if (showBirthDeath.value && dt) parts.push('卒 ' + dt) // 标记型已故不写「卒 已故」空标记，也不误标在世
+  if (!dt && bt && !isDeathMark(b.death_era) && !isDeathMark(b.death_gregorian)) parts.push('在世')
   if (b.native_place) parts.push('籍貫 ' + b.native_place)
   if (b.current_place) parts.push('現居 ' + b.current_place)
   if (b.title) parts.push(b.title)
@@ -1266,13 +1275,13 @@ const people = computed(() => {
       // tag = 女儿配偶的「入赘 / 女婿」显示（未标=女婿；资料格括注：配偶某（入赘·卒））；
       // 男性成员的配偶不显示该标签（仍按原样只写配偶姓名 + 婚姻状态）
       const spouses = (node.spouses || []).map(s => ({
-        id: s.id, name: fullName(s), mark: spouseMaritalMark(s),
+        id: s.id, name: spouseDisplayName(s, spouseShowName.value, compoundSurnames.value), mark: spouseMaritalMark(s),
         tag: Number(node.gender) === 2 ? daughterSpouseLabel(s) : '', children: []
       }))
       // 入赘者没有配偶条目、但子女的生母是本谱女性 → 把推断出的妻补进配偶列，子女归到她名下
       if (!spouses.length && kids.length && isRuzhui(node)) {
         const w = ruzhuiWife(node, list)
-        if (w) spouses.push({ id: -1, name: fullName(w), mark: '', tag: '', children: [] })
+        if (w) spouses.push({ id: -1, name: spouseDisplayName(w, spouseShowName.value, compoundSurnames.value), mark: '', tag: '', children: [] })
       }
       if (kids.length) {
         if (!spouses.length) {
@@ -1323,6 +1332,8 @@ const people = computed(() => {
         // 入赘/赘婿：资料格里注明「入赘某氏（妻某某）」，与关系格分工（关系格只写短标签）
         ruzhui: isRuzhui(node) ? ruzhuiText(node, list) : '',
         rel: (() => {
+          // 房支外补的直系祖先：关系格标「直系祖先」（真主根始祖保留原标）
+          if (node.direct_ancestor && !mainRootIds.has(Number(node.id))) return '直系祖先'
           const myType = node.record_type === '外纪' ? '外纪' : '内纪'
           // 入赘挂岳父（显示层）：仍是「入赘 / 入赘某氏」，不写成岳父的第几子
           if (node._ruzhui_attach) return ruzhuiShortLabel(node, list)
@@ -1428,8 +1439,8 @@ function detailText(p) {
     }
   }
   if (p.marriedOut) parts.push(`適${p.marriedOut}`)
-  if (p.lifeDates && p.lifeDates !== '生卒未詳') parts.push(p.lifeDates + (p.lifespan ? ` 享年${p.lifespan}歲` : ''))
-  else if (p.lifespan) parts.push(`享年${p.lifespan}歲`)
+  if (showBirthDeath.value && p.lifeDates && p.lifeDates !== '生卒未詳') parts.push(p.lifeDates + (p.lifespan ? ` 享年${p.lifespan}歲` : ''))
+  else if (showBirthDeath.value && p.lifespan) parts.push(`享年${p.lifespan}歲`)
   if (p.burial) parts.push(`葬${p.burial}`)
   if (p.detail) parts.push(p.detail)
   // 无嗣：名下无子女者，资料格末尾注「無嗣」
@@ -1809,6 +1820,17 @@ async function onMotherDefaultChange(v) {
 
 
 
+// 谱书「配偶名稱」：与垂珠同一服务器键，切换即存并重排本页（people 依赖 spouseShowName）
+async function onSpouseShowNameChange(v) {
+  const on = !!v
+  try {
+    await api.put('/settings/family-surname', { spouse_show_name: on })
+    ElMessage.success(on ? '谱书配偶已显示本人姓名' : '谱书配偶已恢复「王氏」写法')
+  } catch (e) {
+    ElMessage.error('配偶名稱设定保存失败：' + (e?.response?.data?.error || e?.message || e))
+  }
+}
+
 // ===== 回到頂部（右下角懸浮按鈕）=====
 // 本視圖的滾動容器是 .book（overflow:auto，見 book ref），不是 window
 const showTopBtn = ref(false)
@@ -1864,6 +1886,9 @@ async function load() {
     xiuci.value = fs.xiuci || '重修'                          // 修次（服务器设置，默认「重修」）
     diejiShowSisters.value = fs.dieji_show_sisters !== false  // 默认开
     inferMother.value = !!fs.mother_default                   // 无母归正配（服务器设置，默认关）
+    spouseShowName.value = !!fs.spouse_show_name              // 配偶名稱（服务器设置，默认关=王氏）
+    compoundSurnames.value = fs.compound_surnames || []
+    ruzhuiHangOn.value = fs.ruzhui_hang_father_in_law !== false // 入赘挂岳父（默认开）
   } catch (e) { /* ignore */ }
   // 谱头文化：谱序/凡例/祖训/族规 + 字辈派语
   try {

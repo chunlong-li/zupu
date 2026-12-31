@@ -6,7 +6,7 @@
 //   lunar：所有成员/配偶的生卒日期一律按农历口径显示。
 // 只影响显示口径，不修改数据库里的任何日期值。设置项保存后页面会刷新，本模块重新读取。
 import { computed, ref } from 'vue'
-import api from '../api'
+import api from '../api/index.js' // 带扩展名：node 单测可直接加载
 
 export const DATE_DISPLAY_MODES = ['auto', 'solar', 'lunar']
 export const dateDisplayMode = ref('auto')

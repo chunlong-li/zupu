@@ -6,20 +6,28 @@
            工具列只留這一個入口，綁定仍是原有的 v-model（xiuci / tanghao），預覽即時生效。 -->
       <el-button size="small" class="no-print" @click="customOpen = true">✏️ 自定義</el-button>
 
-            <span class="hint">世系圖</span>
-      <el-switch v-model="showWushi" size="small" class="no-print" />
-      <span class="hint">目錄排序</span>
-      <el-switch v-model="tocEditing" size="small" class="no-print" />
-      <span class="hint">配偶名稱</span>
-      <el-switch v-model="spouseShowName" size="small" class="no-print" @change="onSpouseShowNameChange" />
-      <span class="hint">無母歸正配</span>
-      <el-switch v-model="motherDefault" size="small" class="no-print" @change="onMotherDefaultChange" />
-      <span class="hint">裝訂</span>
-      <el-switch v-model="bind" size="small" />
-      <span class="hint">邊距</span>
+            <span class="toolbar-group"><span class="hint">五服圖</span>
+      <el-switch v-model="showFivefu" size="small" class="no-print" @change="v => onSectionSwitch('chuizhu_show_fivefu', v, '五服圖')" /></span>
+      <span class="toolbar-group"><span class="hint">五世一圖</span>
+      <el-switch v-model="showChart" size="small" class="no-print" @change="v => onSectionSwitch('chuizhu_show_chart', v, '五世一圖')" /></span>
+      <span class="toolbar-group"><span class="hint">世系圖</span>
+      <el-switch v-model="showWushi" size="small" class="no-print" @change="v => onSectionSwitch('chuizhu_show_wushi', v, '世系圖')" /></span>
+      <span class="toolbar-group"><span class="hint">行傳</span>
+      <el-switch v-model="showBio" size="small" class="no-print" @change="v => onSectionSwitch('chuizhu_show_bio', v, '行傳')" /></span>
+      <span class="toolbar-group"><span class="hint">目錄排序</span>
+      <el-switch v-model="tocEditing" size="small" class="no-print" /></span>
+      <span class="toolbar-group"><span class="hint">配偶名稱</span>
+      <el-switch v-model="spouseShowName" size="small" class="no-print" @change="onSpouseShowNameChange" /></span>
+      <span class="toolbar-group" :title="showBirthDeath ? '生卒显示中：生时、卒时（含时辰）与已故者「卒」标都显示' : '生卒已隐藏：图/行传/配偶格生时、卒时与「卒」标都不显示'"><span class="hint">生卒</span>
+      <el-switch v-model="showBirthDeath" size="small" class="no-print" @change="onShowBirthDeathChange" /><span class="hint">{{ birthDeathStatusText(showBirthDeath) }}</span></span>
+      <span class="toolbar-group"><span class="hint">無母歸正配</span>
+      <el-switch v-model="motherDefault" size="small" class="no-print" @change="onMotherDefaultChange" /></span>
+      <span class="toolbar-group"><span class="hint">裝訂</span>
+      <el-switch v-model="bind" size="small" /></span>
+      <span class="toolbar-group"><span class="hint">邊距</span>
       <el-input-number v-model="printMargin" :min="0" :max="60" :step="1" size="small" controls-position="right"
                        style="width: 120px" />
-      <span class="hint">mm（0 = 滿版）</span>
+      <span class="hint">mm（0 = 滿版）</span></span>
       <span class="hint">縮放</span>
       <el-button size="small" @click="zoomOut">－</el-button>
       <el-button size="small" @click="zoomReset" :title="explicitManual ? '點擊回到自動適合寬度（自動值不超過記住的 ' + rememberedPct + '%）' : '目前為自動適合寬度（記住上限 ' + rememberedPct + '%）'">{{ zoomLabel }}</el-button>
@@ -105,7 +113,7 @@
                       </div>
                       <div class="members">
                         <div v-for="m in g.members" :key="m.id" class="memb" :data-mid="m.id">
-                          <div class="m-name">{{ m.name }}</div>
+                          <div class="m-name">{{ m.name }}<span v-if="showBirthDeath && m.deceased" class="dead-badge">卒</span></div>
                           <div class="m-detail">
                             <template v-for="(d, di) in detailColsOf(m)" :key="di">
                               <div v-if="d.t === 'text'" class="d-col"><TcyText :text="d.v" /></div>
@@ -212,6 +220,7 @@
         <template v-for="(sh, si) in sheets" :key="'s' + si">
         <div v-if="si === wushiPos && showWushi && sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
           <DiejiBookPages embedded :compact="true" :tanghao="tanghao" :spouse-show-name="spouseShowName"
+                              :compound-surnames="compoundSurnames" :show-birth-death="showBirthDeath"
                               :infer-mother="motherDefault"
                               :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
                               @pages="wushiCount = $event" />
@@ -230,7 +239,7 @@
                   <div class="part left">
                     <div class="members">
                       <div v-for="(c, ci) in r.left" :key="'left' + ci" class="memb" :class="{ cont: !c.showName }">
-                        <div v-if="c.showName" class="m-name">{{ c.m.name }}</div>
+                        <div v-if="c.showName" class="m-name">{{ c.m.name }}<span v-if="showBirthDeath && c.m.deceased" class="dead-badge">卒</span></div>
                         <div class="m-detail">
                           <template v-for="(d, di) in c.cols" :key="di">
                             <div v-if="d.t === 'text'" class="d-col"><TcyText :text="d.v" /></div>
@@ -256,7 +265,7 @@
                     </div>
                     <div class="members">
                       <div v-for="(c, ci) in r.right" :key="'right' + ci" class="memb" :class="{ cont: !c.showName }">
-                        <div v-if="c.showName" class="m-name">{{ c.m.name }}</div>
+                        <div v-if="c.showName" class="m-name">{{ c.m.name }}<span v-if="showBirthDeath && c.m.deceased" class="dead-badge">卒</span></div>
                         <div class="m-detail">
                           <template v-for="(d, di) in c.cols" :key="di">
                             <div v-if="d.t === 'text'" class="d-col"><TcyText :text="d.v" /></div>
@@ -304,7 +313,7 @@
                          :data-spouse="p.spouse ? '1' : null">
                       <div class="p-gen" :class="{ filled: p.gen }">{{ p.gen ? cnNum(p.gen) + '世' : '' }}</div>
                       <div class="p-rel"><span class="rel2" v-if="relParts(p.rel).f" :style="{ fontSize: relFs(p.rel) }"><span class="rel2-f">{{ relParts(p.rel).f }}</span><span class="rel2-r" v-if="relParts(p.rel).r">{{ relParts(p.rel).r }}</span></span></div>
-                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span></div>
+                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span><span v-if="showBirthDeath && p.dead" class="dead-badge">卒</span></div>
                       <div class="p-text"><TcyText :text="p.text" /><span v-if="p.src" class="p-src"><TcyText :text="p.src" /></span></div>
                     </div>
                     <div v-for="b in sh.leftBlank" :key="'blb' + b" class="p-col blank">
@@ -319,7 +328,7 @@
                          :data-spouse="p.spouse ? '1' : null">
                       <div class="p-gen" :class="{ filled: p.gen }">{{ p.gen ? cnNum(p.gen) + '世' : '' }}</div>
                       <div class="p-rel"><span class="rel2" v-if="relParts(p.rel).f" :style="{ fontSize: relFs(p.rel) }"><span class="rel2-f">{{ relParts(p.rel).f }}</span><span class="rel2-r" v-if="relParts(p.rel).r">{{ relParts(p.rel).r }}</span></span></div>
-                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span></div>
+                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span><span v-if="showBirthDeath && p.dead" class="dead-badge">卒</span></div>
                       <div class="p-text"><TcyText :text="p.text" /><span v-if="p.src" class="p-src"><TcyText :text="p.src" /></span></div>
                     </div>
                     <div v-for="b in sh.rightBlank" :key="'brb' + b" class="p-col blank">
@@ -461,7 +470,7 @@
                         <div v-else class="bd-ph">{{ (sh.bio.name || '傳').slice(0, 1) }}</div>
                       </div>
                       <div class="bd-name">
-                        {{ sh.bio.name }}
+                        {{ sh.bio.name }}<span v-if="showBirthDeath && bioDeceased(sh.bio)" class="dead-badge">卒</span>
                         <span class="bd-zihao" v-if="bioZiHao(sh.bio)">{{ bioZiHao(sh.bio) }}</span>
                       </div>
                       <div class="bd-meta" v-if="bioInfoLine(sh.bio)">{{ bioInfoLine(sh.bio) }}</div>
@@ -530,6 +539,7 @@
         <!-- 世系圖（五世一提）排在最後一章時，插在 sheets 之後 -->
         <div v-if="showWushi && sheets.length && wushiPos >= sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
           <DiejiBookPages embedded :compact="true" :tanghao="tanghao" :spouse-show-name="spouseShowName"
+                              :compound-surnames="compoundSurnames" :show-birth-death="showBirthDeath"
                               :infer-mother="motherDefault"
                               :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
                               @pages="wushiCount = $event" />
@@ -576,7 +586,7 @@ import { lostContactText } from '../utils/memberFlags'
 import { displayBirthRaw, displayDeathRaw } from '../utils/dateFormat'
 import { relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark, spouseStatusLabel, spouseOrderNo } from '../utils/spouseStatus'
-import { spouseMaritalSuffix } from '../utils/sonInLaw'
+import { spouseMaritalSuffix, sonInLawLabel } from '../utils/sonInLaw'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import ShrinePage from '../components/book/ShrinePage.vue'
 import GravePage from '../components/book/GravePage.vue'
@@ -584,6 +594,8 @@ import { fetchShrineGrave } from '../utils/shrineGrave'
 import EventsPage from '../components/book/EventsPage.vue'
 import TcyText from '../components/TcyText.vue'
 import { sliceVerticalText } from '../utils/verticalText'
+import { birthDeathStatusText, parseSwitchValue, saveShowBirthDeath, loadShowBirthDeath, showBirthDeathState } from '../utils/birthDeathSetting'
+import { renumberSheetsForWushi } from '../utils/wushiRenumber'
 
 // 條首小字「某公第幾子」→ 固定兩段：{ f: 父名＋公, r: 行第 }（缓存，模板每格只解析一次）
 const relPartCache = new Map()
@@ -674,6 +686,7 @@ import FiveFuChart from '../components/book/FiveFuChart.vue'
 
 // 迁居失联标注：生/殁/葬 缺啥补啥 + 失考，再缀子嗣失考
 function lostTxt(m, showKnown = true) {
+  // 生卒开关关时失联标注也不写生/殁年与生殁失考（omitBirth+omitDeath）
   return lostContactText(
     {
       birth: m.birth_str || '',
@@ -681,7 +694,9 @@ function lostTxt(m, showKnown = true) {
       burial: String(m.burial || '').replace(/^葬/, '')
     },
     !!(m.sons && m.sons.length),
-    showKnown
+    showKnown,
+    !showBirthDeath.value,
+    !showBirthDeath.value
   )
 }
 
@@ -798,6 +813,9 @@ const zoomScale = computed(() => effPct.value / 100)
 const renderCount = ref(3)
 const sheetH = ref(1123)
 const exportOpen = ref(false)
+const showFivefu = ref(true)   // 五服圖板块开关（服务器 chuizhu_show_fivefu，默认开；关=不生成、目录页码重算）
+const showChart = ref(true)    // 五世一圖板块开关（服务器 chuizhu_show_chart，默认开）
+const showBio = ref(true)      // 行傳板块开关（服务器 chuizhu_show_bio，默认开）
 const showWushi = ref(true)    // 五世一提（緊湊）版塊：工具列開關。2026-11-24 版式重做达标后默认开（属主发布 1.4.1.1124.6）
 const wushiCount = ref(0)     // 五世一提書頁數（由書頁版組件排版後回報）
 const wushiStartPage = ref(1)  // 世系圖起始頁（由章節順序算出，不再固定放最後）
@@ -809,6 +827,8 @@ const tocEditing = ref(false)  // 目錄排序模式（此模式下點條目不�
 // 譜書「配偶名稱」開關（伺服器設定，預設關）：關 = 傳統「王氏」；開 = 配偶本人姓名「王秀兰」。
 // 只影響譜書渲染（垂珠體圖上配偶列 / 行傳配偶列 / 世系圖配偶列），不影響成員管理與世系圖頁。
 const spouseShowName = ref(false)
+const showBirthDeath = showBirthDeathState // 垂珠「生卒」开关直接绑全视图共享状态（键 chuizhu_show_death_year，默认开；开 = 五世一图/世系图/行传生时、卒时（含时辰）与已故「卒」标都显示，关 = 都不显示；不再自存一份与别处分叉）
+const compoundSurnames = ref([])
 // 無母歸正配（伺服器設定，預設關）：子女沒填生母時，單配偶自動歸她 / 多配偶歸正配。只影響連線分組。
 const motherDefault = ref(false)
 const dragUnit = ref('')
@@ -1164,24 +1184,41 @@ const DETAIL_PER_COL = 8    // 字号保持 24px，一列 8 字（行高 0.95、
 function splitCol(text) {
   return sliceVerticalText(text, DETAIL_PER_COL)
 }
+// 生卒文本兜底：后端 birth_death 已含生时/卒时（含时辰），标记型已故只写裸「卒」；
+// 若拿到旧后端文本（只有生年、deceased 已下发），前端补「卒」标，不让开关开也看不出已故。
+// 调用处一律先过 showBirthDeath 开关：关时整段不取，生时/卒时/卒标都不显示。
+function withDeadMark(text, deceased) {
+  const t = String(text || '')
+  if (!deceased || t.includes('卒')) return t
+  return t ? t + '。卒' : '卒'
+}
 // 圖上配偶列文案：關 = 後端既有「配王氏 / 女婿王氏」；開 = 「配王秀兰」。
 // 關係字由後端下發：女性成員（女兒）的配偶是 入赘/女婿（未標=女婿），男性配偶沿用配/繼配/側室；
-// 括注只補婚姻狀態（入赘/女婿 已在關係字裡，不重複）。
+// 括注補婚姻狀態（入赘/女婿 已在關係字裡，不重複）；生卒开关开且配偶已故再补「卒」标
+// （后端 m.spouse 不带卒标、开关关时原样用它，不会泄漏已故信息）。
 // 用後端同時下發的 personal_name，切換開關時不必重新請求接口，直接重排即可。
 function spouseBookText(m) {
-  if (!spouseShowName.value) return m.spouse
   const sps = Array.isArray(m.spouses) ? m.spouses : []
+  const needDead = showBirthDeath.value && sps.some((x) => x.deceased)
+  if (!spouseShowName.value && !needDead) return m.spouse
   if (!sps.length) return m.spouse
   return sps.map((s) => {
-    const n = s.personal_name || s.name || ''
+    const n = spouseShowName.value ? (s.personal_name || s.name || '') : (s.name || '')
+    if (!n) return ''
+    const tags = []
+    // 男性成员配偶的入赘/女婿括注后端 m.spouse 里有、重构时保留；女儿配偶关系字已含，不重复
+    if (s.rel !== '入赘' && s.rel !== '女婿' && sonInLawLabel(s)) tags.push(sonInLawLabel(s))
     const mark = spouseMaritalMark(s)
-    return n ? (s.rel || '配') + n + spouseMaritalSuffix(s, mark) : ''
+    if (mark) tags.push(mark)
+    if (showBirthDeath.value && s.deceased) tags.push('卒')
+    return (s.rel || '配') + n + (tags.length ? '（' + tags.join('·') + '）' : '')
   }).join('')
 }
 function fields(m) {
   const raw = []
   if (m.zihao) raw.push(m.zihao)
-  if (m.birth_death_short || m.birth_death) raw.push(m.birth_death_short || m.birth_death)
+  const bdShort = showBirthDeath.value ? withDeadMark(m.birth_death || m.birth_death_short, m.deceased) : '' // 开：完整生时/卒时含月日时辰 + 卒标；关：整段不显示
+  if (bdShort) raw.push(bdShort)
   const spText = spouseBookText(m)
   if (spText) raw.push(spText)
   if (m.burial) raw.push(m.burial)
@@ -1196,7 +1233,7 @@ function bioText(m) {
   if (m.zihao) a.push(m.zihao)
   // 遷居外地失聯：生殁葬「缺啥補啥 + 失考」（確知項不重複列）；其餘照常
   if (m.lost_contact) a.push(lostTxt(m))
-  else if (m.birth_death) a.push(m.birth_death)
+  else if (showBirthDeath.value) { const bd = withDeadMark(m.birth_death, m.deceased); if (bd) a.push(bd) }
   if (m.burial) a.push(m.burial)
   // 出繼/入繼/養子（嗣父、養父）
   if (m.adopt) a.push(m.adopt)
@@ -1218,7 +1255,9 @@ function childText(m) {
 // 行傳配偶格正文：生卒。生平
 function spouseText(s) {
   const a = []
-  if (s.birth_death) a.push(s.birth_death)
+  if (showBirthDeath.value) { const bd = withDeadMark(s.birth_death, s.deceased); if (bd) a.push(bd) }
+  if (showBirthDeath.value && s.birth_death) a.push(s.birth_death)
+  if (s.burial) a.push(s.burial) // 葬地独立于生卒开关，关闭生卒不连带隐藏
   if (s.bio) a.push(s.bio)
   return a.join('。')
 }
@@ -1423,13 +1462,18 @@ function bioZiHao(b) {
   return [b.zi ? '字' + b.zi : '', b.hao ? '號' + b.hao : ''].filter(Boolean).join('　')
 }
 
+// 傳記人物是否已故：卒三列任一非空（含已故/失考标记）
+function bioDeceased(b) {
+  return !!(b && (String(b.death_gregorian || '').trim() || String(b.death_lunar || '').trim() || String(b.death_era || '').trim()))
+}
 // 傳記小字履歷行：性別 / 生卒 / 籍貫現居 / 身份職銜 / 職業 / 榮譽（只列有值的）
 function bioInfoLine(b) {
   const a = []
   if (b.gender) a.push(b.gender)
   const bt = displayBirthRaw(b)
   const dt = displayDeathRaw(b)
-  if (bt || dt) a.push((bt ? '生 ' + bt : '生年未詳') + '　' + (dt ? '殁 ' + dt : '卒年未詳'))
+  // 开：生时/卒时照写，标记型已故补裸「卒」（不写「卒年未詳」）；关：整段不写
+  if (showBirthDeath.value && (bt || dt || bioDeceased(b))) a.push([bt ? '生 ' + bt : (dt ? '生年未詳' : ''), dt ? '殁 ' + dt : (bioDeceased(b) ? '卒' : '')].filter(Boolean).join('　'))
   if (b.native_place) a.push('籍貫 ' + b.native_place)
   if (b.current_place) a.push('現居 ' + b.current_place)
   if (b.title) a.push(b.title)
@@ -1629,14 +1673,14 @@ const bioCols = computed(() => {
   const out = []
   ;[...gens.keys()].sort((a, b) => a - b).forEach((gen) => {
     gens.get(gen).forEach((m) => {
-      out.push({ key: 'm' + (m.uid || m.id), id: m.id, gen, rel: m.rel || '', name: m.name, text: bioText(m),
+      out.push({ key: 'm' + (m.uid || m.id), id: m.id, gen, rel: m.rel || '', name: m.name, text: bioText(m), dead: !!m.deceased,
                  foot: sourceFoot(sourceMap.value, m.id, '據：') })
       ;(m.spouses || []).forEach((s, i) => {
         const spName = spouseShowName.value ? (s.personal_name || s.name) : s.name
         const spMark = spouseMaritalMark(s)
         // 关系字由后端按所属成员性别给：女儿配偶 = 入赘/女婿（未标=女婿）；男性配偶 = 配/繼配/側室；
         // 这里只补婚姻状态括注（入赘/女婿 不重复括注）
-        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: (s.rel || '配') + spouseMaritalSuffix(s, spMark), name: spName, text: spouseText(s), foot: '', spouse: true, maritalLabel: spouseStatusLabel(s), orderNo: spouseOrderNo(s, i) })
+        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: (s.rel || '配') + spouseMaritalSuffix(s, spMark), name: spName, text: spouseText(s), foot: '', spouse: true, dead: !!s.deceased, maritalLabel: spouseStatusLabel(s), orderNo: spouseOrderNo(s, i) })
       })
       const ct = childText(m)
       if (ct) out.push({ key: 'c' + m.id, id: 0, gen: 0, rel: '', name: '', text: ct, foot: '' })
@@ -1771,7 +1815,7 @@ function buildSheets() {
 
   // 五服圖（服制圖）：譜頭文化之後、五世一圖之前 —— 整頁一幅 SVG 矢量圖，不依賴成員量測，
   // 固定佔一頁（進目錄、佔正文頁碼；其後各頁頁碼自動順延）。
-  model.push({ kind: 'fivefu', pageNo: pageNo++ })
+  if (showFivefu.value) model.push({ kind: 'fivefu', pageNo: pageNo++ })
 
   // 家族大事记（谱头文化/五服之后、祠宇/五世之前）
   for (const ep of eventPages.value) model.push({ kind: 'events', pageNo: pageNo++, items: ep.items, part: ep.part, total: ep.total })
@@ -1782,7 +1826,7 @@ function buildSheets() {
 
   const mr = root.querySelector('.measure .part.right > .members')
   const ml = root.querySelector('.measure .part.left > .members')
-  if (mr && ml) {
+  if (showChart.value && mr && ml) {
     // 成员字号加大后，行内容易顶到纸右缘/被裁：按实测宽度再留 12% 余量，
     // 每行少放 1~2 人，宁多翻页，不裁字、不越界。
     const CHART_FIT = 0.98   // 原来留 12% 余量，导致右半明明有空位却排不进人
@@ -1867,7 +1911,7 @@ function buildSheets() {
         key: it.key + '#' + ci, cid: it.key, chunk: ci, cont: ci > 0,
         id: ci === 0 ? it.id : 0, gen: ci === 0 ? it.gen : 0,
         rel: ci === 0 ? it.rel : '', name: ci === 0 ? it.name : '',
-        spouse: ci === 0 ? it.spouse : false,
+        spouse: ci === 0 ? it.spouse : false, dead: ci === 0 ? !!it.dead : false,
         text: c.text, src: c.src,
       })
     })
@@ -1880,7 +1924,7 @@ function buildSheets() {
     cur.units += 1
   })
   halves.push(cur)
-  for (let i = 0; i < halves.length; i += 2) {
+  for (let i = 0; showBio.value && i < halves.length; i += 2) {
     const r = halves[i]
     const l = halves[i + 1] || { cells: [], units: 0 }
     const pno = pageNo++
@@ -2110,7 +2154,15 @@ async function loadAll() {
     tanghao.value = (b.data && b.data.tanghao) || ''
     xiuci.value = (b.data && b.data.xiuci) || '重修'   // 修次（服务器设置，默认「重修」）
     // 譜書配偶顯示名稱（服务器设置，默认关；旧库没有该键 → false，行为不变）
-    spouseShowName.value = !!(b.data && b.data.spouse_show_name)
+    // 开关值布尔/字符串（"1"/"0"）都认（parseSwitchValue）；生卒同步进共享状态，
+    // 切到牒记/树图时 BirthDeathSwitch 读到的就是这里的最新值（问题3）
+    spouseShowName.value = parseSwitchValue(b.data && b.data.spouse_show_name, false)
+    showBirthDeath.value = await loadShowBirthDeath()
+    showFivefu.value = parseSwitchValue(b.data && b.data.chuizhu_show_fivefu, true)
+    showChart.value = parseSwitchValue(b.data && b.data.chuizhu_show_chart, true)
+    showWushi.value = parseSwitchValue(b.data && b.data.chuizhu_show_wushi, true)
+    showBio.value = parseSwitchValue(b.data && b.data.chuizhu_show_bio, true)
+    compoundSurnames.value = (b.data && b.data.compound_surnames) || []
     motherDefault.value = !!(b.data && b.data.mother_default)
     // 內封面標題（服务器设置）：空串 = 用預設 coverTitle（舊版沒有這個鍵 → 也是空串，行為不變）
     innerCoverTitle.value = (b.data && b.data.inner_cover_title) || ''
@@ -2144,8 +2196,7 @@ async function loadAll() {
   }
 }
 
-// 世系圖佔幾頁是子組件排完才回報的：回報數變了、或開關切換 → 重排一次，讓後面的章節頁碼順延
-let reorderRebuildLock = false
+// 世系圖佔幾頁是子組件排完才回報的：回報數變了、或開關切換 → 原地重排頁碼，讓後面的章節頁碼順延
 // 縮放後紙頁高度變了 → 更新懶加載占位頁高度（否則縮放後占位頁與真實頁高度不一致）
 watch(zoomScale, async () => {
   await nextTick()
@@ -2156,13 +2207,16 @@ watch(zoomScale, async () => {
   }
 })
 watch([wushiCount, showWushi], () => {
-  if (reorderRebuildLock || !sheets.value.length) return
+  if (!sheets.value.length) return // 其它重排进行中：buildSheets 会按最新开关/页数算页码
   const used = showWushi.value ? wushiCount.value : 0
-  // 重排时子组件会短暂卸载/重挂，会先报 0 再报真实页数 → 忽略这个 0，避免无限重排
+  // 子组件重挂时会先报 0 再报真实页数 → 忽略这个 0，避免页码先塌后涨
   if (used === 0 && showWushi.value && wushiPagesUsed.value > 0) return
   if (used === wushiPagesUsed.value) return
-  reorderRebuildLock = true
-  Promise.resolve(rebuildAfterReorder()).finally(() => { reorderRebuildLock = false })
+  // 只原地重排页码（utils/wushiRenumber），不清空 sheets：旧做法 rebuild 会把
+  // 世系圖子组件卸载、重挂后重新取数，开关开启迟迟不见世系圖（问题2）
+  bioPageMap.value = renumberSheetsForWushi(sheets.value, wushiPos.value, used)
+  wushiStartPage.value = wushiPos.value + 1
+  wushiPagesUsed.value = used
 })
 
 // 裝訂邊會擠窄版心 → 重新量測分頁（先清空讓量測區重出，再分頁；並重跑量測與溢出校正）
@@ -2407,9 +2461,44 @@ async function onSpouseShowNameChange(v) {
     await api.put('/settings/family-surname', { spouse_show_name: on })
     ElMessage.success(on ? '譜書配偶已顯示本人姓名' : '譜書配偶已恢復「王氏」寫法')
   } catch (e) {
+    spouseShowName.value = !on // 保存失败回滚，不留界面与服务器不一致
     ElMessage.error('配偶名稱設定保存失敗：' + (e?.response?.data?.error || e?.message || e))
   }
   await rebuildAfterReorder()
+}
+
+// 垂珠「生卒」开关：切换 → 经共享保存（sync 进全视图状态，切视图同口径）+ 立即重排
+// （图简式/行传/配偶格/失联标注同口径，打印/PDF 随之）
+async function onShowBirthDeathChange(v) {
+  const on = !!v
+  try {
+    await saveShowBirthDeath(on)
+    ElMessage.success(on ? '垂珠已显示生卒（生时、卒时与卒标）' : '垂珠已隐藏生卒（生时、卒时与卒标都不显示）')
+  } catch (e) {
+    showBirthDeath.value = on // 本地生效，不回滚
+    ElMessage.warning((on ? '垂珠已显示生卒' : '垂珠已隐藏生卒') + '（本地生效，服务器保存失败）')
+  }
+  await rebuildAfterReorder()
+}
+
+// 垂珠板块开关（五服圖/五世一圖/世系圖/行傳）：切换 → 存服务器 + 立即重排
+// （关后不生成该板块，目录页码由 sheets 模型重算；打印/PDF 同口径）
+// 世系圖例外：不整书重排——子组件靠 v-if 挂载/卸载、页码靠 watch 原地重排，
+// 整书重排清空 sheets 会把它刚挂上又卸载、重新取数，开启迟迟不见（问题2）。
+async function onSectionSwitch(key, v, label) {
+  const on = !!v
+  const refOf = {
+    chuizhu_show_fivefu: showFivefu, chuizhu_show_chart: showChart,
+    chuizhu_show_wushi: showWushi, chuizhu_show_bio: showBio
+  }[key]
+  try {
+    await api.put('/settings/family-surname', { [key]: on })
+    ElMessage.success(on ? `垂珠已显示${label}` : `垂珠已隐藏${label}（不生成该板块）`)
+  } catch (e) {
+    if (refOf) refOf.value = !on // 保存失败回滚开关（世系圖 watch 随之把页码排回去）
+    ElMessage.error(label + '开关设定保存失败：' + (e?.response?.data?.error || e?.message || e))
+  }
+  if (key !== 'chuizhu_show_wushi') await rebuildAfterReorder()
 }
 
 // 無母歸正配：切換 → 存伺服器（全域設定，其他世系視圖刷新後同樣生效）；世系圖子組件靠 prop 即時重排。
@@ -2510,6 +2599,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .chuizhu { display: flex; flex-direction: column; height: 100%; }
 .toolbar { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+.toolbar-group { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; flex: none; } /* 标签与控件不换行分离 */
 .title { font-size: 20px; font-family: "Songti SC", "SimSun", "STSong", serif; color: #3a2a18; }
 .hint { color: #8c5a3c; font-size: 12px; }
 /* 自定義彈窗內的小字說明（內封面標題/牌記的回落規則） */
@@ -2707,6 +2797,14 @@ onBeforeUnmount(() => {
 .m-name { writing-mode: vertical-rl; text-orientation: upright;
           font-family: "KaiTi", "STKaiti", "Kaiti SC", "楷体", serif; font-size: 28px; font-weight: 700;
           line-height: 1; letter-spacing: 2px; padding: 0 3px; }
+/* 已故「卒」标：生卒开关开时姓名旁小方块（与树图 DEAD_MARK 同色 #6f6251/#fffdf6）；
+   竖排姓名内横排小标，只占姓名列纵向一格、不撑宽（量测/分页宽度口径不变），关时不渲染。 */
+.dead-badge { display: inline-block; writing-mode: horizontal-tb; text-orientation: mixed;
+              background: #6f6251; color: #fffdf6; border-radius: 3px;
+              font-size: 13px; font-weight: 700; line-height: 1; letter-spacing: 0;
+              padding: 2px 3px; margin: 3px 0 0 4px; vertical-align: middle; }
+.p-name .dead-badge { margin: 0 0 0 2px; flex: 0 0 auto; font-size: 11px; padding: 2px; }
+.bd-name .dead-badge { font-size: 18px; margin: 0 0 0 8px; }
 
 /* 詳情：每字段一豎列，列由右往左排 */
 .m-detail { display: flex; flex-direction: row-reverse; align-items: stretch; gap: 2px;
