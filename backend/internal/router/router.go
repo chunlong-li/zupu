@@ -293,6 +293,7 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			authGroup.DELETE("/branches/:id", handler.RequirePriv("member_edit"), branch.Delete)
 			authGroup.POST("/branches/set-members", handler.RequirePriv("member_edit"), branch.SetMemberBranch)
 			authGroup.POST("/branches/backfill", handler.RequireRole(handler.RoleChief), branch.Backfill)
+			authGroup.POST("/branches/:id/merge", handler.RequireRole(handler.RoleChief), branch.Merge)
 
 			// 家族大事记 / 谱序 / 祠墓（查询：族员；增改删：理事）
 			ev := &handler.EventHandler{DB: db}

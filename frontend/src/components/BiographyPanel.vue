@@ -362,7 +362,8 @@ async function loadRefs() {
     members.value = ms || []
     const flat = []
     ;(ws || []).forEach(m => {
-      (m.spouses || []).forEach(s => {
+      // is_self_record 为双向派生记录（与原配偶行同 id），下拉只列真实配偶记录
+      ;(m.spouses || []).filter(s => !s.is_self_record).forEach(s => {
         flat.push({ id: s.id, name: s.name || s.given_name || '', type: s.type || '', portrait: s.portrait || '',
           label: `${s.name || ''}${s.type ? '（' + s.type + '）' : ''} — ${m.name || ''} 之配偶` })
       })

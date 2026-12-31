@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"database/sql"
 	"net/http"
+
+	dbpkg "familytree/internal/db"
 
 	"github.com/gin-gonic/gin"
 )
@@ -39,7 +42,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		birth_calendar, birth_gregorian, birth_lunar, birth_ganzhi, birth_era,
 		death_gregorian, death_lunar, death_ganzhi, death_era,
 		COALESCE(birth_hour,''), COALESCE(death_hour,''), COALESCE(death_calendar,'lunar'),
-		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,''), COALESCE(burial_place,''), COALESCE(burial_lng,0), COALESCE(burial_lat,0)
+		COALESCE(occupation,''), COALESCE(education,''), COALESCE(biography,''), COALESCE(remark,''), COALESCE(portrait,''), COALESCE(phone,''), COALESCE(dna_haploid,''), COALESCE(dna_diploid,''), COALESCE(dna_mito,''), COALESCE(marital_status,''), COALESCE(sort_order,0), COALESCE(son_in_law_type,''), COALESCE(burial_place,''), COALESCE(burial_lng,0), COALESCE(burial_lat,0), COALESCE(linked_member_id,0)
 		FROM spouses ORDER BY member_id, ` + spouseOrderColumns); spErr == nil {
 		for spRows.Next() {
 			var s Spouse
@@ -48,7 +51,7 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 				&s.DeathGregorian, &s.DeathLunar, &s.DeathGanzhi, &s.DeathEra,
 				&s.BirthHour, &s.DeathHour, &s.DeathCalendar,
 				&s.Occupation, &s.Education, &s.Biography, &s.Remark, &s.Portrait, &s.Phone, &s.DNAHaploid, &s.DNADiploid, &s.DNAMito,
-				&s.MaritalStatus, &s.SortOrder, &s.SonInLawType, &s.BurialPlace, &s.BurialLng, &s.BurialLat) == nil {
+				&s.MaritalStatus, &s.SortOrder, &s.SonInLawType, &s.BurialPlace, &s.BurialLng, &s.BurialLat, &s.LinkedMemberID) == nil {
 				s.fillMaritalDerived()
 				allSpouses[s.MemberID] = append(allSpouses[s.MemberID], s)
 			}
@@ -75,6 +78,11 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		}
 		members = append(members, MemberWithSpouseList{Member: m, Spouses: spouses})
 	}
+	rows.Close()
+
+	// PR #8 后续：linked/partner 读时归一 + 双向去重 + children_count。
+	// 必须在脱敏/解密之前做：派生反向记录与真实记录走同一套脱敏。
+	normalizeWithSpousesLinks(h.DB, members)
 
 	// 只读生父名（下拉/候选标签区分同名同辈用）
 	ptrs := make([]*Member, len(members))
@@ -138,4 +146,161 @@ func (h *MemberHandler) ListWithSpouses(c *gin.Context) {
 		SanitizeMember(&members[i].Member, &members[i].Spouses, c.GetString("role"), viewerID, c.GetString("branch"), h.DB)
 	}
 	c.JSON(http.StatusOK, members)
+}
+
+// normalizeWithSpousesLinks 给 with-spouses 列表做配偶关联归一（只读不写库）：
+//
+//   - linked_member_id：按互证规则读时归一（ResolveSpouseLinkedMembers 只解析
+//     一次，复用给 children_count，不逐成员/逐配偶查库——规模回归见
+//     member_with_spouses_scale_test.go）；
+//   - partner_member_id/name/generation：对方成员（本人名下记录时对方是
+//     linked 成员；派生反向记录时对方是原记录所属成员），前端据此认同谱
+//     夫妻、一人一页直达对方成员页；
+//   - 双向去重：夫妻只记一侧时给另一侧补一条派生记录（is_self_record=true，
+//     id 沿用原配偶记录 id）；两侧都已记录时不补；同一成员名下多条记录指向
+//     同一对方时只留第一条（与成员详情配偶栏口径一致）；
+//   - children_count：复用配偶列表的索引桶口径（fillSpouseChildrenCountsWithLinks），
+//     派生反向记录继承同一对夫妻的子女数。
+//
+// 派生记录的人物字段（姓名/生卒/字号/头像）取对方成员记录，不复制原配偶行
+// 的人物字段（那是另一人的）；电话/DNA/生平/备注不带入。名分/婚次/婚姻状态
+// 沿用原记录，son_in_law_type 清空（入赘标记是相对原所属成员的，反向不成立）。
+// 对方不在本次返回范围内（房支过滤）时不派生，但 linked/partner id 仍带出。
+func normalizeWithSpousesLinks(db *sql.DB, members []MemberWithSpouseList) {
+	resolved := dbpkg.ResolveSpouseLinkedMembers(db)
+
+	memberIdx := make(map[int64]int, len(members))
+	for i := range members {
+		memberIdx[members[i].ID] = i
+	}
+
+	// children_count：摊平后一次填充再写回（索引桶口径，见 spouse_linked_member.go）
+	{
+		flat := []Spouse{}
+		pos := [][2]int{} // flat 下标 -> (成员下标, 配偶下标)
+		for i := range members {
+			for j := range members[i].Spouses {
+				flat = append(flat, members[i].Spouses[j])
+				pos = append(pos, [2]int{i, j})
+			}
+		}
+		fillSpouseChildrenCountsWithLinks(db, flat, resolved)
+		for k, p := range pos {
+			members[p[0]].Spouses[p[1]].ChildrenCount = flat[k].ChildrenCount
+		}
+	}
+
+	// linked/partner 归一，并记录已有的「成员 -> 对方」方向
+	pairSeen := map[[2]int64]bool{}
+	partnerMissing := false
+	for i := range members {
+		for j := range members[i].Spouses {
+			sp := &members[i].Spouses[j]
+			sp.LinkedMemberID = resolved[sp.ID]
+			sp.PartnerMemberID = sp.LinkedMemberID
+			if sp.PartnerMemberID > 0 {
+				pairSeen[[2]int64{members[i].ID, sp.PartnerMemberID}] = true
+				if idx, ok := memberIdx[sp.PartnerMemberID]; ok {
+					pm := members[idx].Member
+					sp.PartnerName = personName(pm.Name, pm.Surname, pm.GivenName)
+					sp.PartnerGeneration = pm.Generation
+				} else {
+					partnerMissing = true
+				}
+			}
+		}
+	}
+	if partnerMissing {
+		// 房支过滤时对方不在列表内：一次扫描补 partner 姓名/世代（不逐条查）
+		if rows, err := db.Query(`SELECT id, COALESCE(name,''), COALESCE(surname,''),
+			COALESCE(given_name,''), COALESCE(generation,0) FROM members`); err == nil {
+			names := map[int64]string{}
+			gens := map[int64]int{}
+			for rows.Next() {
+				var mid int64
+				var name, surname, given string
+				var gen int
+				if rows.Scan(&mid, &name, &surname, &given, &gen) == nil {
+					names[mid] = personName(name, surname, given)
+					gens[mid] = gen
+				}
+			}
+			rows.Close()
+			for i := range members {
+				for j := range members[i].Spouses {
+					sp := &members[i].Spouses[j]
+					if sp.PartnerMemberID > 0 && sp.PartnerName == "" {
+						sp.PartnerName = names[sp.PartnerMemberID]
+						sp.PartnerGeneration = gens[sp.PartnerMemberID]
+					}
+				}
+			}
+		}
+	}
+
+	// 双向补齐：只记一侧时给另一侧补派生记录（已有反向不重复补）
+	for i := range members {
+		orig := append([]Spouse{}, members[i].Spouses...)
+		for _, sp := range orig {
+			linked := sp.LinkedMemberID
+			if linked <= 0 || pairSeen[[2]int64{linked, members[i].ID}] {
+				continue
+			}
+			idx, ok := memberIdx[linked]
+			if !ok {
+				continue
+			}
+			owner := members[i].Member
+			rev := Spouse{
+				ID:                sp.ID,
+				MemberID:          linked,
+				LinkedMemberID:    members[i].ID,
+				Surname:           owner.Surname,
+				GivenName:         owner.GivenName,
+				Name:              owner.Name,
+				Type:              sp.Type,
+				MaritalStatus:     sp.MaritalStatus,
+				SortOrder:         sp.SortOrder,
+				BirthCalendar:     owner.BirthCalendar,
+				BirthGregorian:    owner.BirthGregorian,
+				BirthLunar:        owner.BirthLunar,
+				BirthGanzhi:       owner.BirthGanzhi,
+				BirthEra:          owner.BirthEra,
+				BirthHour:         owner.BirthHour,
+				DeathCalendar:     owner.DeathCalendar,
+				DeathGregorian:    owner.DeathGregorian,
+				DeathLunar:        owner.DeathLunar,
+				DeathGanzhi:       owner.DeathGanzhi,
+				DeathEra:          owner.DeathEra,
+				DeathHour:         owner.DeathHour,
+				Zi:                owner.Zi,
+				Hao:               owner.Hao,
+				Portrait:          owner.Portrait,
+				ChildrenCount:     sp.ChildrenCount,
+				PartnerMemberID:   members[i].ID,
+				PartnerName:       personName(owner.Name, owner.Surname, owner.GivenName),
+				PartnerGeneration: owner.Generation,
+				IsSelfRecord:      true,
+			}
+			rev.fillMaritalDerived()
+			members[idx].Spouses = append(members[idx].Spouses, rev)
+			pairSeen[[2]int64{linked, members[i].ID}] = true
+		}
+	}
+
+	// 同一成员名下多条记录指向同一对方：只留第一条（真实记录排在派生之前）
+	for i := range members {
+		seen := map[int64]bool{}
+		kept := members[i].Spouses[:0]
+		for _, sp := range members[i].Spouses {
+			if sp.PartnerMemberID > 0 {
+				if seen[sp.PartnerMemberID] {
+					continue
+				}
+				seen[sp.PartnerMemberID] = true
+			}
+			kept = append(kept, sp)
+		}
+		members[i].Spouses = kept
+	}
 }

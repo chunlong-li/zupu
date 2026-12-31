@@ -64,7 +64,9 @@ async function load() {
     const allSpouses = []
     for (const m of data) {
       if (m.spouses && m.spouses.length) {
-        allSpouses.push(...m.spouses)
+        // is_self_record 是 with-spouses 双向补齐的派生记录（与原配偶行同 id），
+        // 不是独立配偶资料，列表里只列真实记录，避免重复行
+        allSpouses.push(...m.spouses.filter(s => !s.is_self_record))
       }
     }
     spouses.value = allSpouses
