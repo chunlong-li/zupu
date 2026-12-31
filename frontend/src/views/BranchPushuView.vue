@@ -5,6 +5,7 @@
       <el-button class="no-print" size="small" @click="$router.push('/branches')">← 返回房支管理</el-button>
       <span class="serif title">支谱 · 竖排牒记式</span>
       <el-tag size="small" effect="plain" class="scope-tag">{{ branchCtx.includeChildren ? '含下级支' : '仅本支' }}</el-tag>
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info" class="scope-tag">含直系祖先链（单线到始祖）</el-tag>
       <span class="lbl">修次</span>
       <el-select v-model="xiuci" size="small" class="no-print" style="width:130px" filterable allow-create default-first-option @change="saveXiuci">
         <el-option v-for="o in XIUCI_OPTS" :key="o" :label="o" :value="o" />
@@ -277,6 +278,7 @@ import { spouseMaritalMark } from '../utils/spouseStatus'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
 import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife, decorateRuzhuiHang } from '../utils/ruzhui'
+import { withDirectAncestors, hasDirectAncestors } from '../utils/directAncestors'
 import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import { branchCtx } from '../utils/branchContext'
@@ -316,6 +318,8 @@ const scopeBranchIds = computed(() => {
 })
 const members = computed(() =>
   (membersRaw.value || []).filter(m => scopeBranchIds.value.has(String(m.branch_id))))
+const hasAncestors = computed(() =>
+  hasDirectAncestors(withDirectAncestors(membersRaw.value, members.value)))
 const sourceMap = ref({})   // memberId → 資料來源腳注（'据：…；…'；無來源則無此鍵）
 const familyName = ref('')
 const surname = ref('')
@@ -938,7 +942,8 @@ const familyTitle = computed(() => {
 // 谱序：世代升序，代内 DFS 先根序（长房先、男先女后、兄弟按排行长幼）
 const people = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
-  const list = decorateRuzhuiHang(members.value)
+  const withAnc = withDirectAncestors(membersRaw.value, members.value)
+  const list = decorateRuzhuiHang(withAnc)
   if (!list.length) return []
 
   // 建索引：挂父子、区分儿女

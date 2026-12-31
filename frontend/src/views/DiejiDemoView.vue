@@ -3,6 +3,7 @@
     <!-- 工具栏（打印时隐藏） -->
     <div class="toolbar no-print">
       <span class="serif title">{{ isLand ? '横版牒记式' : '竖排牒记式' }}</span>
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
       <span class="lbl">修次</span>
       <el-select v-model="xiuci" size="small" class="no-print" style="width:130px" filterable allow-create default-first-option @change="saveXiuci">
         <el-option v-for="o in XIUCI_OPTS" :key="o" :label="o" :value="o" />
@@ -416,6 +417,7 @@ const isLand = computed(() => props.orient === 'landscape')
 
 const book = ref(null)
 const members = ref([])
+const hasAncestors = computed(() => (members.value || []).some(m => m.direct_ancestor)) // 房支筛选带直系祖先链时界面注明
 const familyName = ref('')
 const branchList = ref([])
 const surname = ref('')
@@ -1847,7 +1849,7 @@ async function exportPDF() {
 
 async function load() {
   const [mv, srcList] = await Promise.all([
-    api.get('/members/with-spouses'),
+    api.get('/members/with-spouses', { params: { include_ancestors: 1 } }),
     fetchAllSources(),   // 資料來源（行傳頁「据：…」小字腳注；失败返回空数组，不影响谱书主体）
   ])
   const data = mv.data

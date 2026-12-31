@@ -7,6 +7,7 @@
       分层图渲染出错：{{ layoutError }}
     </div>
     <div class="toolbar">
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
       <span class="serif title">世代分层图</span>
 
       <span class="hint-inline">房支</span>
@@ -234,6 +235,7 @@ const MARK_TEXT = {
 }
 
 const members = ref([])
+const hasAncestors = computed(() => (members.value || []).some(m => m.direct_ancestor)) // 房支筛选带直系祖先链时界面注明
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const loading = ref(false)
 const exporting = ref(false)
@@ -1187,7 +1189,7 @@ function openQuickProfile(raw) {
 }
 // 局部刷新：只重新拉成员/配偶数据，保留当前缩放与平移（不 fitToView 重置视图）
 async function refreshTree() {
-  const { data } = await api.get('/members/with-spouses')
+  const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
   members.value = data || []
   await nextTick()
   await measureTextBoxes()
@@ -1219,7 +1221,7 @@ async function load() {
   try {
     // 房支参数由 api 拦截器按 branchCtx 自动附加（/members 前缀的 GET 接口）
     const [mr, mg] = await Promise.all([
-      api.get('/members/with-spouses'),
+      api.get('/members/with-spouses', { params: { include_ancestors: 1 } }),
       api.get('/migrations').catch(() => ({ data: [] })),      // 迁徙记录（失败不影响主图）
     ])
     members.value = mr.data || []

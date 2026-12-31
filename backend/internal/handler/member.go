@@ -52,6 +52,7 @@ type Member struct {
 	SonID             int64              `json:"son_id"`                           // 外纪：选儿子联动，非DB字段
 	AccountPassword   string             `json:"account_password,omitempty"`       // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
 	BirthCalendar     string             `json:"birth_calendar"`                   // "solar" or "lunar"：录入/显示口径
+	DirectAncestor    bool               `json:"direct_ancestor,omitempty"`
 	BirthGregorian    string             `json:"birth_gregorian"`
 	BirthLunar        string             `json:"birth_lunar"`
 	BirthGanzhi       string             `json:"birth_ganzhi"`

@@ -1,6 +1,7 @@
 <template>
   <div class="tree-view">
     <div class="toolbar">
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
       <el-input v-model="search" placeholder="搜索姓名/字号" clearable style="width: 220px" @keyup.enter="doSearch" />
       <el-button type="primary" @click="doSearch">定位</el-button>
       <el-button @click="zoomIn">放大</el-button>
@@ -289,6 +290,7 @@ import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput }
 import { memberKnown, lostContactText, NO_HEIR } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
 import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
+import { withDirectAncestors, hasDirectAncestors } from '../utils/directAncestors'
 import AccountPwDialog from '../components/AccountPwDialog.vue'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
 import QuickAddAround from '../components/QuickAddAround.vue'
@@ -614,11 +616,13 @@ function spouseLineBaseMetrics(n, lineData) {
   return { topY, wantBaseBarY, maxBaseBarY, fx, fyBottom, extraGaps }
 }
 
+const hasAncestors = computed(() => hasDirectAncestors(withDirectAncestors(members.value, visibleMembers.value))) // 本地房支筛选补的直系祖先链时界面注明
 const hasAdoptMark = computed(() => visibleMembers.value.some(m => Array.isArray(m.adoptions) && m.adoptions.length > 0))
 
 const nodes = computed(() => {
   // 入赘挂岳父（显示层，不改库）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const list = decorateRuzhuiHang(visibleMembers.value, members.value)
+  const withAnc = withDirectAncestors(members.value, visibleMembers.value)
+  const list = decorateRuzhuiHang(withAnc, members.value)
   if (!list.length) return []
 
   // 1. 建索引 + 挂父子
@@ -1455,7 +1459,7 @@ async function onQuickAddToggle(val) {
 
 // 局部刷新：只重新拉成员/配偶数据，保留当前缩放与平移（不再 fitToView 重置视图）
 async function refreshTree() {
-  const { data } = await api.get('/members/with-spouses')
+  const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
   members.value = data || []
   await nextTick()
 }
@@ -1471,7 +1475,7 @@ function onEditDialogClosed(info) {
 }
 
 async function load() {
-  const { data } = await api.get('/members/with-spouses')
+  const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
   members.value = data
   try {
     const fsData = await quickSetting.load()
@@ -1531,7 +1535,7 @@ async function joinUnassigned() {
   try {
     await api.post('/branches/set-members', { branch_id: bid, member_ids: ids, replace: false })
     ElMessage.success(`已将 ${ids.length} 名后代归入房支`)
-    const { data } = await api.get('/members/with-spouses')
+    const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
     members.value = data || []
   } catch (e) {
     ElMessage.error('归入房支失败：' + (e.response?.data?.error || e.message))
