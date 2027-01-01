@@ -7,12 +7,23 @@
         <el-option v-for="b in flatBranchOptions" :key="b.id" :label="b.label" :value="b.id" />
       </el-select>
       <el-checkbox v-model="branchCtx.includeChildren">含下级</el-checkbox>
+      <el-select v-model="genFilter" clearable placeholder="只看第几世" class="gen-filter">
+        <el-option v-for="g in generationOptions" :key="g" :value="g" :label="`第${g}世`" />
+      </el-select>
+      <el-select v-model="wordFilter" clearable placeholder="只看字辈" class="word-filter">
+        <el-option v-for="w in wordOptions" :key="w" :value="w" :label="`${w}字辈`" />
+      </el-select>
       <el-button type="primary" @click="load">查询</el-button>
       <el-button v-if="canRollback()" @click="openExport">导出</el-button>
       <el-button v-if="canRollback()" @click="importVisible = true">导入</el-button>
       <el-button v-if="canEdit()" @click="openAdd">新增成员</el-button>
       <el-button v-if="canViewDNA()" @click="openExternalDNAMatch">DNA 认亲比对</el-button>
       <el-button @click="load" :icon="'Refresh'">刷新</el-button>
+    </div>
+    <div v-if="canEdit()" class="toolbar batch-deceased">
+      <el-input-number v-model="beforeGen" :min="2" :max="99" size="small" style="width:110px" />
+      <span>世之前全部已故（不含该世）</span>
+      <el-button size="small" type="warning" plain :loading="batchBusy" @click="markBeforeGeneration">执行</el-button>
     </div>
 
     <div class="table-responsive">
@@ -99,7 +110,7 @@
         <el-form-item label="导出范围">
           <el-radio-group v-model="exportForm.scope" class="export-scope">
             <el-radio value="branch">当前房支：{{ currentBranchLabel }}</el-radio>
-            <el-radio value="filter">当前筛选（房支 + 关键词「{{ kw || '无' }}」）</el-radio>
+            <el-radio value="filter">当前筛选（房支 + 关键词「{{ kw || '无' }}」{{ genFilter ? ` + 第${genFilter}世` : '' }}{{ wordFilter ? ` + ${wordFilter}字辈` : '' }}{{ (genFilter || wordFilter) ? '，导出不含世/辈筛选' : '' }}）</el-radio>
             <el-radio value="all">全部成员（不受房支限制）</el-radio>
           </el-radio-group>
         </el-form-item>
@@ -148,7 +159,8 @@ import MemberEditDialog from '../components/MemberEditDialog.vue'
 import { createMemberLabeler } from '../utils/memberLabel'
 import { branchCtx, branchParams, setCurrent, loadBranches, buildFlatOptions } from '../utils/branchContext'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
-import { isRuzhui, ruzhuiSuspectIds } from '../utils/ruzhui'
+import { isRuzhui, isChuzhui, ruzhuiKindLabel, ruzhuiSuspectIds } from '../utils/ruzhui'
+import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
 
 const router = useRouter()
 const members = ref([])
@@ -163,12 +175,33 @@ const compoundSurnames = ref([])
 const branches = ref([])
 const flatBranchOptions = computed(() => buildFlatOptions())
 // 关键词过滤（姓名/字/号/字辈/籍贯/现居地/曾用名）；「当前筛选」导出用的就是这份结果
+// 「只看第几世 / 字辈」筛选：选项取自现有成员去重，与关键词、房支叠加；清空=全部
+const genFilter = ref(null)
+const wordFilter = ref('')
+const generationOptions = computed(() =>
+  [...new Set(members.value.map(m => Number(m.generation)).filter(g => g > 0))].sort((a, b) => a - b))
+const wordOptions = computed(() => {
+  const minGen = new Map()
+  for (const m of members.value) {
+    const w = String(m.generation_word || '').trim()
+    if (!w) continue
+    const g = Number(m.generation) || 9999
+    if (!minGen.has(w) || g < minGen.get(w)) minGen.set(w, g)
+  }
+  return [...minGen.keys()].sort((a, b) => minGen.get(a) - minGen.get(b) || a.localeCompare(b, 'zh'))
+})
+// 关键词过滤（姓名/字/号/字辈/籍贯/现居地/曾用名）；「当前筛选」导出用的就是这份结果
+// （导出接口只认关键词，世/辈筛选不进导出，见 exportCount 说明）
 const shownMembers = computed(() => {
   const q = (kw.value || '').trim()
-  if (!q) return members.value
-  return members.value.filter(m => [
-    m.name, m.zi, m.hao, m.generation_word, m.native_place, m.current_place, m.former_name
-  ].some(v => String(v || '').includes(q)))
+  return members.value.filter(m => {
+    if (genFilter.value && Number(m.generation) !== genFilter.value) return false
+    if (wordFilter.value && String(m.generation_word || '').trim() !== wordFilter.value) return false
+    if (!q) return true
+    return [
+      m.name, m.zi, m.hao, m.generation_word, m.native_place, m.current_place, m.former_name
+    ].some(v => String(v || '').includes(q))
+  })
 })
 // 疑似入赘（赘婿）未标入赘：男 + 无生父 + 子女母亲为本谱女性 + clan_type 未标入赘（见 utils/ruzhui.js）
 const ruzhuiSuspectSet = computed(() => ruzhuiSuspectIds(members.value))
@@ -219,10 +252,12 @@ const memberColumns = computed(() => {
       h('span', { class: 'c-name', title: memberLabel(rowData), onClick: () => goMember(rowData.id) },
         rowData.name || ((rowData.surname || '') + (rowData.given_name || ''))),
       ...(isRuzhui(rowData)
-        ? [h('span', { class: 'c-ruzhui', title: '入赘/赘婿（宗法=入赘）' }, '赘婿')]
-        : (ruzhuiSuspectSet.value.has(Number(rowData.id))
-          ? [h('span', { class: 'c-ruzhui c-ruzhui-suspect', title: '疑似入赘（赘婿）：无生父、子女母亲为本谱女性，宗法未标「入赘」；点编辑可一键标记' }, '疑赘婿')]
-          : []))
+        ? [h('span', { class: 'c-ruzhui', title: '入赘/招赘（宗法）' }, ruzhuiKindLabel(rowData) === '入赘' ? '赘婿' : ruzhuiKindLabel(rowData))]
+        : (isChuzhui(rowData)
+          ? [h('span', { class: 'c-ruzhui', title: '出赘（宗法=出赘）：本姓男子出赘外族，妻儿子女不再入本姓谱' }, '出赘')]
+          : (ruzhuiSuspectSet.value.has(Number(rowData.id))
+            ? [h('span', { class: 'c-ruzhui c-ruzhui-suspect', title: '疑似入赘（赘婿）：无生父、子女母亲为本谱女性，宗法未标「入赘」；点编辑可一键标记' }, '疑赘婿')]
+            : [])))
     ]) },
     { key: 'generation', title: '世代', width: 92, cellRenderer: ({ rowData }) => cellSpan(genLabel2(rowData)) },
     { key: 'generation_word', title: '字辈', width: 76, cellRenderer: ({ rowData }) => cellSpan(rowData.generation_word) },
@@ -245,8 +280,9 @@ const memberColumns = computed(() => {
     { key: 'current_place', title: '现居地', width: 130, cellRenderer: ({ rowData }) => cellSpan(rowData.current_place) },
   ]
   if (canEdit()) {
-    cols.push({ key: 'ops', title: '操作', width: 176, fixed: 'right', align: 'center', cellRenderer: ({ rowData }) => h('div', { class: 'c-ops' }, [
+    cols.push({ key: 'ops', title: '操作', width: 232, fixed: 'right', align: 'center', cellRenderer: ({ rowData }) => h('div', { class: 'c-ops' }, [
       h(resolveComponent('el-button'), { size: 'small', onClick: () => goMember(rowData.id) }, () => '详情'),
+      h(resolveComponent('el-button'), { size: 'small', type: 'warning', plain: true, onClick: () => toggleDeceased(rowData) }, () => isDeceased(rowData) ? '撤销已故' : '设已故'),
       h(resolveComponent('el-button'), { size: 'small', type: 'primary', onClick: () => openEdit(rowData) }, () => '编辑'),
       h(resolveComponent('el-button'), { size: 'small', type: 'danger', onClick: () => del(rowData) }, () => '删除'),
     ]) })
@@ -278,7 +314,7 @@ const kw = ref('')
 const editVisible = ref(false)
 const editForm = reactive({})
 const saving = ref(false)
-const clanTypes = ['本生', '嗣子', '兼祧', '入赘', '养子', '出继外姓']
+const clanTypes = ['本生', '嗣子', '兼祧', '入赘', '招赘', '出赘', '养子', '出继外姓']
 
 // 生僻字查字面板
 const hanziVisible = ref(false)
@@ -674,6 +710,49 @@ async function del(row) {
   load()
 }
 
+// 设已故 / 撤销已故（点错恢复在世）：只撤销标记型，有具体去世日期的去编辑里改
+async function toggleDeceased(row) {
+  if (isDeceased(row)) {
+    if (!isMarkerOnlyDeceased(row)) { ElMessage.warning('有具体去世日期/标记，不能直接撤销，请在编辑里修改'); return }
+    try {
+      await ElMessageBox.confirm(`确定撤销「${row.name}」的已故标记，恢复在世？`, '撤销已故', { type: 'warning' })
+    } catch { return }
+    try {
+      const { data } = await api.post(`/members/${row.id}/unmark-deceased`)
+      ElMessage.success(data.updated ? '已撤销已故，恢复在世' : '未改动')
+      load()
+    } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`确定把「${row.name}」设为已故（卒年不详）？已有具体卒年的不会被覆盖。`, '设为已故', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await api.post(`/members/${row.id}/mark-deceased`)
+    ElMessage.success(data.updated ? '已设为已故' : '已是已故，未改动')
+    load()
+  } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+}
+// 批量：N 世之前（世代数 < N，不含 N 世）全部已故，先 dry-run 计数确认
+const beforeGen = ref(18)
+const batchBusy = ref(false)
+async function markBeforeGeneration() {
+  const n = Number(beforeGen.value)
+  if (!Number.isInteger(n) || n < 2) { ElMessage.warning('请输入 ≥2 的世代数'); return }
+  batchBusy.value = true
+  try {
+    const { data: dry } = await api.post('/members/mark-deceased-before-generation', { generation: n, dry_run: true })
+    await ElMessageBox.confirm(
+      `将把第 ${n} 世之前（世代数 < ${n}，不含第 ${n} 世）设为已故（卒年不详，房支理事仅处理本房支）：成员 ${dry.members_updated} 人、配偶 ${dry.spouses_updated} 人将被设置；已故跳过成员 ${dry.members_skipped} 人、配偶 ${dry.spouses_skipped} 人（已有卒年不覆盖）${dry.excluded ? `；其他房支对应记录 ${dry.excluded} 人不会设置` : ''}。确定执行？`,
+      '批量设为已故', { type: 'warning', confirmButtonText: '确定执行' })
+    const { data } = await api.post('/members/mark-deceased-before-generation', { generation: n, dry_run: false })
+    ElMessage.success(`已设置：成员 ${data.members_updated} 人、配偶 ${data.spouses_updated} 人；跳过 ${data.skipped} 人${data.excluded ? `；其他房支未处理 ${data.excluded} 人` : ''}`)
+    load()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message))
+  } finally { batchBusy.value = false }
+}
+
 // DNA 认亲比对（手动输入外部编码，全库匹配）
 const extDnaVisible = ref(false)
 const extDnaLoading = ref(false)
@@ -722,7 +801,15 @@ const currentBranchLabel = computed(() => {
 })
 const exportCount = computed(() => {
   if (exportForm.scope === 'all') return members.value.length
-  if (exportForm.scope === 'filter') return shownMembers.value.length
+  if (exportForm.scope === 'filter') {
+    if (!genFilter.value && !wordFilter.value) return shownMembers.value.length
+    // 导出接口只认房支+关键词，世/辈筛选不进导出：计数按导出实际口径算
+    const q = (kw.value || '').trim()
+    if (!q) return members.value.length
+    return members.value.filter(m => [
+      m.name, m.zi, m.hao, m.generation_word, m.native_place, m.current_place, m.former_name
+    ].some(v => String(v || '').includes(q))).length
+  }
   return members.value.length
 })
 
@@ -783,12 +870,15 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.toolbar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.toolbar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
+.batch-deceased { color: #7a6a52; font-size: 13px; }
 .parent-link { color: #3a3226; cursor: pointer; text-decoration: underline; text-decoration-style: dotted; font-size: 12px; }
 .parent-link:hover { color: #8c5a3c; }
 .table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .search-input { max-width: 240px; width: 100%; }
 .branch-filter { width: 160px; }
+.gen-filter { width: 130px; }
+.word-filter { width: 130px; }
 .hz-inline { display: flex; align-items: center; gap: 4px; width: 100%; }
 .export-scope { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .export-tips { margin: 4px 0 0; padding-left: 18px; line-height: 1.8; font-size: 13px; }

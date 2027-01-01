@@ -24,6 +24,7 @@ type Config struct {
 	UpdateDirHost  string // 宿主机上的更新包目录路径（仅用于前端展示提示，默认空）
 	UpdateURL      string // 在线更新清单 URL（latest.json），为空则禁用「在线更新」
 	UpdateInsecure bool   // 跳过更新源 TLS 证书校验（自签名证书场景，默认 false）
+	SponsorURL     string // 「关于我们」赞助/感谢名单接口（完整 URL）；为空时按更新源推导 <源>/api/sponsors
 
 	// 传承服务器（家族知识库）反代
 	KBURL       string // 传承服务器地址，如 http://knowledge:8090；为空则隐藏知识库入口
@@ -82,6 +83,7 @@ func Load() *Config {
 		UpdateDirHost:  getEnv("FAMILY_TREE_UPDATE_DIR_HOST", ""),
 		UpdateURL:      getEnv("FAMILY_TREE_UPDATE_URL", "https://zupu-update.lijiacore.com:4440"),
 		UpdateInsecure: getEnvBool("FAMILY_TREE_UPDATE_INSECURE", true),
+		SponsorURL:     getEnv("FAMILY_TREE_SPONSORS_URL", ""),
 
 		KBURL:       getEnv("FAMILY_TREE_KB_URL", ""),
 		KBSSOSecret: getEnv("FAMILY_TREE_KB_SSO_SECRET", "zupu-kb-sso-dev"),

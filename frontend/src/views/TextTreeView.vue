@@ -1,8 +1,14 @@
 <template>
   <div class="text-tree-page">
     <div class="toolbar">
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
       <span class="title">纯文字世系图</span>
-      <el-checkbox v-model="showGenLabel" label="世代/字辈" size="small" />
+      <!-- 显示设置（5 项开关：卒角标 / 已逝加框 / 已逝加框底色（已逝加框的子项） / 世代 / 字辈；点按钮弹 el-dialog，改动即时生效） -->
+      <el-button size="small" type="primary" plain class="tt-settings-btn"
+                 title="显示设置：显示「卒」角标 / 已逝加框 / 已逝加框底色 / 世代 / 字辈（即时生效，记在本机浏览器）"
+                 @click="settingsDialog = true">
+        <el-icon class="el-icon--left"><Setting /></el-icon>设置
+      </el-button>
       <el-button size="small" @click="zoomIn">放大</el-button>
       <el-button size="small" @click="zoomOut">缩小</el-button>
       <el-button size="small" @click="zoomReset">复位</el-button>
@@ -23,6 +29,7 @@
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
     <div class="canvas-outer">
+    <LineageFilterBar :members="members" :ruzhui-hang-on="ruzhuiHangOn" @change="onLineageFilter" />
       <div ref="wrapRef" class="canvas-wrap"
            @wheel.prevent="onWheel"
            @mousedown="onDown"
@@ -34,9 +41,14 @@
           <g v-for="(n, i) in visibleNodes" :key="n.id" :data-mid="n.mid" :data-copy="(n.outCopy || n.isCopy) ? 1 : 0" :data-nid="n.id" :data-parent-id="n.parentId"
              :data-gender="n.gender" :data-dead="n.dead ? 1 : 0"
              class="t-node" :class="{ 'quick-selectable': quickMode, 'is-dead': n.dead, 'is-daughter': n.isFemale }" @click.stop="onNodeClick(n)">
-            <!-- 纯文字连线：姓名不加底色/描边，只按性别/生死改文字颜色（utils/treePalette.nameColors） -->
+            <!-- 纯文字连线：姓名默认不加底色/描边，只按性别/生死改文字颜色（utils/treePalette.nameColors）；
+                 「已逝加框」开关打开时，给已逝姓名加回框（性别描边，颜色随当前配色），在世的不加；
+                 「已逝加框底色」打开 = 淡底 + 描边，关闭 = 纯框线（fill=none，仍保留描边）。放在最底层，不挡排行/过继标记/卒标/姓名 -->
+            <rect v-if="deadFrame && n.dead" class="t-node-box" :x="n.frame.x" :y="n.frame.y" :width="n.frame.w" :height="n.frame.h" rx="4"
+                  :fill="deadFrameFill ? n.nodeFill : 'none'" :stroke="n.nodeStroke" stroke-width="1.2" pointer-events="none" />
             <!-- 点击命中区（触屏/鼠标都好点；透明不改变外观，也不超出姓名墨迹范围，避免影响导出/PDF 内容盒） -->
             <rect class="t-node-hit" :x="n.x - 22" :y="n.top + 3" :width="44" :height="Math.max(1, (n.chars || []).length) * NAME_LH - 3" fill="transparent" />
+            <rect v-if="lineageWufuIds.has(n.mid) || lineageJiuzuIds.has(n.mid) || lineageHighlightIds.has(n.mid)" :x="n.x - 26" :y="n.top - 8" :width="52" :height="Math.max(1, (n.chars || []).length) * NAME_LH + 24" rx="8" :fill="lineageJiuzuIds.has(n.mid) ? '#7fc8a9' : (lineageWufuIds.has(n.mid) ? '#f7c873' : 'none')" :fill-opacity="lineageWufuIds.has(n.mid) || lineageJiuzuIds.has(n.mid) ? 0.55 : 0" :stroke="lineageHighlightIds.has(n.mid) ? '#d9534f' : 'none'" stroke-width="2.5" pointer-events="none" />
             <!-- 方位快捷添加：选中态高亮框（同人多份副本都框出） -->
             <rect v-if="isQuickSelected(n)" class="quick-selected-ring"
                   :x="n.x - 26" :y="n.top - 8" :width="52" :height="Math.max(1, (n.chars || []).length) * NAME_LH + 24"
@@ -58,8 +70,8 @@
             <!-- 女儿：在排行列下方加「女」 -->
             <text v-if="n.isFemale" :x="n.x - 16" :y="n.top + 14 + n.rankChars.length * 15"
                   text-anchor="middle" font-size="12" fill="#8a7f6d">女</text>
-            <!-- 已逝：「卒」角标（不占布局，不改变姓名无底色样式） -->
-            <g v-if="n.dead" class="node-dead-badge" pointer-events="none"
+            <!-- 已逝：「卒」角标（可开关，默认开；不占布局，不改变姓名无底色样式） -->
+            <g v-if="showDeadBadge && n.dead" class="node-dead-badge" pointer-events="none"
                :transform="`translate(${n.box.x + n.box.w - 2}, ${n.box.y + n.box.h - 1 - DEAD_MARK.size})`">
               <rect x="0" y="0" :width="DEAD_MARK.size" :height="DEAD_MARK.size" rx="3" :fill="DEAD_MARK.fill" />
               <text :x="DEAD_MARK.size / 2" :y="DEAD_MARK.size / 2 + 4" text-anchor="middle"
@@ -79,9 +91,12 @@
             <path v-for="(d, i) in visibleLines" :key="'l' + i" :d="d" fill="none" stroke="#6b6152" stroke-width="1.1" />
           </g>
           <!-- 右侧世代标签（可开关） -->
-          <g v-if="showGenLabel">
+          <g v-if="showGeneration" class="tt-gen-labels">
             <text v-for="(g, i) in layout.gens" :key="'g' + i" :x="width - 40" :y="g.y" font-size="11"
                   fill="#8a7f6d" text-anchor="start">{{ g.label }}</text>
+          </g>
+          <!-- 右侧字辈标签（可开关） -->
+          <g v-if="showWord" class="tt-word-labels">
             <text v-for="(w, i) in layout.words" :key="'w' + i" :x="width - 12" :y="w.y" font-size="11"
                   fill="#b9b0a0" text-anchor="start">{{ w.word }}</text>
           </g>
@@ -98,15 +113,67 @@
         :open-profile="openQuickProfile"
         :refresh="refreshTree" />
     </div>
+    <!-- 显示设置弹窗（原工具栏「世代/字辈」「已逝加框」checkbox 收进这里；另加「卒」角标开关）。
+         改动即时生效并写入本机 localStorage；点右上角 X / 底部「关闭」/ 遮罩 / Esc 都可关闭。 -->
+    <el-dialog v-model="settingsDialog" title="纯文字连线设置" width="min(520px, 94vw)"
+               append-to-body class="texttree-settings-dialog">
+      <div class="tt-settings">
+        <div class="tt-settings-sub">只影响「纯文字连线」；改动即时生效，记在本机浏览器。</div>
+        <div class="tt-set-item" data-setting="deadBadge">
+          <div class="tt-set-head">
+            <span class="tt-set-label">显示「卒」角标</span>
+            <el-switch v-model="showDeadBadge" size="small" aria-label="显示「卒」角标" />
+          </div>
+          <div class="tt-set-desc">已逝（卒）姓名右上角显示「卒」小标；关闭后姓名文字与导出文件都不再带它。</div>
+        </div>
+        <div class="tt-set-item" data-setting="deadFrame">
+          <div class="tt-set-head">
+            <span class="tt-set-label">已逝加框</span>
+            <el-switch v-model="deadFrame" size="small" aria-label="已逝加框" />
+          </div>
+          <div class="tt-set-desc">已逝姓名加框（性别描边，颜色随世系图配色）；在世的不加。框内是否有底色由下面「已逝加框底色」决定。</div>
+          <!-- 子选项：缩进 + 左侧竖线；「已逝加框」关时禁用置灰（保留用户已选的底色设置，重新打开加框即恢复生效） -->
+          <div class="tt-set-item tt-set-child" :class="{ 'is-disabled': !deadFrame }"
+               data-setting="deadFrameFill" data-parent="deadFrame">
+            <div class="tt-set-head">
+              <span class="tt-set-label">已逝加框底色</span>
+              <el-switch v-model="deadFrameFill" size="small" :disabled="!deadFrame" aria-label="已逝加框底色" />
+            </div>
+            <div class="tt-set-desc">关闭为纯框线，打开带底色；仅在「已逝加框」打开时可改（关掉加框时保留本项设置，不会被重置）。</div>
+          </div>
+        </div>
+        <div class="tt-set-item" data-setting="showGeneration">
+          <div class="tt-set-head">
+            <span class="tt-set-label">世代</span>
+            <el-switch v-model="showGeneration" size="small" aria-label="世代" />
+          </div>
+          <div class="tt-set-desc">图右侧显示「N世」世代标签。</div>
+        </div>
+        <div class="tt-set-item" data-setting="showWord">
+          <div class="tt-set-head">
+            <span class="tt-set-label">字辈</span>
+            <el-switch v-model="showWord" size="small" aria-label="字辈" />
+          </div>
+          <div class="tt-set-desc">图右侧显示该世代的字辈单字（如「文」）。</div>
+        </div>
+        <div class="tt-settings-foot">导出 PNG / SVG / 打印 PDF / 无限画布 PDF 跟随当前设置。</div>
+      </div>
+      <template #footer>
+        <el-button class="tt-settings-reset" title="五项开关都回到默认：卒标开 / 已逝加框关 / 已逝加框底色开（子项，随加框关而禁用置灰）/ 世代开 / 字辈开"
+                   @click="resetTextTreeSettings">恢复默认</el-button>
+        <el-button type="primary" class="tt-settings-close" @click="settingsDialog = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import api from '../api'
+import LineageFilterBar from '../components/LineageFilterBar.vue'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
+import { isRuzhui, isChuzhui, ruzhuiMark, chuzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { spouseTypeText } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
@@ -114,21 +181,67 @@ import { rankNum, compareSiblings } from '../utils/rank'
 import { exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom, baseBarMinYForExtras } from '../utils/spouseGroups'
 import { ElMessage } from 'element-plus'
-import { ArrowDown } from '@element-plus/icons-vue'
+import { ArrowDown, Setting } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import QuickAddAround from '../components/QuickAddAround.vue'
 import TreeColorLegend from '../components/TreeColorLegend.vue'
 import { useQuickAddSetting } from '../utils/quickAdd'
 import { pathBounds, boundsHitRect } from '../utils/svgBounds'
 import { canEdit } from '../utils/auth'
-import { DEAD_MARK, nameColors, isDeceased } from '../utils/treePalette'
+import { DEAD_MARK, nameColors, nodeColors, isDeceased } from '../utils/treePalette'
 import { loadTreeColorSettings } from '../utils/treeColorSettings'
+import {
+  TEXT_TREE_TOGGLE_KEYS as TT_KEYS,
+  TEXT_TREE_TOGGLE_DEFAULTS as TT_DEFAULTS,
+  readTextTreeToggle,
+  writeTextTreeToggle
+} from '../utils/textTreeSettings'
 
 const router = useRouter()
 
 const members = ref([])
+const hasAncestors = computed(() => (members.value || []).some(m => m.direct_ancestor)) // 房支筛选带直系祖先链时界面注明
+
+// 世系筛选四块 + 入赘/过继显示开关（后台设置，默认开）
+const ruzhuiHangOn = ref(true)
+const adoptionDualHangOn = ref(true)
+const lineageVisibleIds = ref(null) // null=不过滤
+const lineageHighlightIds = ref(new Set())
+const lineageWufuIds = ref(new Set())
+const lineageJiuzuIds = ref(new Set())
+function onLineageFilter(st) {
+  lineageVisibleIds.value = st.visibleIds
+  lineageHighlightIds.value = st.highlightIds || new Set()
+  lineageWufuIds.value = st.wufuIds || new Set()
+  lineageJiuzuIds.value = st.jiuzuIds || new Set()
+}
+function applyLineageFilter(list) {
+  const ids = lineageVisibleIds.value
+  return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || [])
+}
 const zoom = ref(1)
-const showGenLabel = ref(true)
+// 显示开关（「⚙ 设置」弹窗）：只存本机 localStorage，只影响纯文字连线，不进后台 settings。
+// 默认：卒角标开 / 已逝加框关 / 加框底色开 / 世代开 / 字辈开；导出克隆当前 SVG，自动跟随。键/默认值见 utils/textTreeSettings.js。
+const showDeadBadge = ref(readTextTreeToggle(TT_KEYS.deadBadge, TT_DEFAULTS.deadBadge))
+const deadFrame = ref(readTextTreeToggle(TT_KEYS.deadFrame, TT_DEFAULTS.deadFrame))
+const deadFrameFill = ref(readTextTreeToggle(TT_KEYS.deadFrameFill, TT_DEFAULTS.deadFrameFill))
+const showGeneration = ref(readTextTreeToggle(TT_KEYS.showGeneration, TT_DEFAULTS.showGeneration))
+const showWord = ref(readTextTreeToggle(TT_KEYS.showWord, TT_DEFAULTS.showWord))
+watch(showDeadBadge, (v) => writeTextTreeToggle(TT_KEYS.deadBadge, v))
+watch(deadFrame, (v) => writeTextTreeToggle(TT_KEYS.deadFrame, v))
+watch(deadFrameFill, (v) => writeTextTreeToggle(TT_KEYS.deadFrameFill, v))
+watch(showGeneration, (v) => writeTextTreeToggle(TT_KEYS.showGeneration, v))
+watch(showWord, (v) => writeTextTreeToggle(TT_KEYS.showWord, v))
+const settingsDialog = ref(false)
+// 「恢复默认」：只把五项开关拨回默认（同样即时生效并写 localStorage），不动其它设置/成员数据。
+// 已逝加框（默认关）与其子项已逝加框底色（默认开）各管各的键：恢复默认后加框关、底色开（子项禁用置灰但值保留）。
+function resetTextTreeSettings() {
+  showDeadBadge.value = TT_DEFAULTS.deadBadge
+  deadFrame.value = TT_DEFAULTS.deadFrame
+  deadFrameFill.value = TT_DEFAULTS.deadFrameFill
+  showGeneration.value = TT_DEFAULTS.showGeneration
+  showWord.value = TT_DEFAULTS.showWord
+}
 const exporting = ref(false)
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 
@@ -458,7 +571,7 @@ const hasAdoptMark = computed(() => (members.value || []).some(m => Array.isArra
 
 const layout = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const list = decorateRuzhuiHang(members.value || [])
+  const list = applyLineageFilter(ruzhuiHangOn.value ? decorateRuzhuiHang(members.value || [], members.value || [], { mergeWife: true }) : (members.value || []))
   const empty = { nodes: [], lines: [], gens: [], words: [], width: 800, height: 400 }
   if (!list.length) return empty
 
@@ -479,6 +592,7 @@ const layout = computed(() => {
     const pos = { self: m.id, bio: null, rooms: new Map() }
     posOf.set(m.id, pos)
     hang.slots.forEach(s => {
+      if (!adoptionDualHangOn.value && s.slot !== 'self') return // 过继双挂关：只挂主承嗣父一份
       if (s.slot === 'self') {
         if (plan.primary) {
           // 配对颜色：出继副本与承嗣父下本人共用同一条成员过继关系的颜色
@@ -580,6 +694,8 @@ const layout = computed(() => {
       markDots = marks.dots
     } else if (isRuzhui(n)) {
       mark = ruzhuiMark(n)
+    } else if (isChuzhui(n)) {
+      mark = chuzhuiMark(n)
     } else if (n.no_heir && noKids) {
       mark = '无嗣'
     }
@@ -594,10 +710,15 @@ const layout = computed(() => {
     })()
     const dotY = top + 14 + (markCols[0] ? markCols[0].length : 0) * 14 + 3
     // 姓名文字色：按性别 + 生死（女儿=女儿色系深色 / 已逝更暗；儿子沿用原深墨/已逝灰；见 utils/treePalette）
-    // 纯文字连线不加底色；box 只用于「卒」角标定位，不再渲染色块。
+    // 纯文字连线默认不加底色（只有文字色）；「已逝加框」开关打开时已逝姓名才加框（旧色块框同款淡底+描边）。
     const dead = isDeceased(n)
     const nameColor = nameColors(n.gender, dead)
-    const box = { x: x - 17, y: top - 5, w: 34, h: Math.max(1, chars.length) * NAME_LH + 10 }
+    // 已逝加框用旧色块框的同款颜色（已逝淡底 + 性别描边，随当前配色设置；淡底是否绘制由 deadFrameFill 开关决定），在世节点不取色
+    const frameColors = dead ? nodeColors(n.gender, true) : null
+    const nameH = Math.max(1, chars.length) * NAME_LH
+    const box = { x: x - 17, y: top - 5, w: 34, h: nameH + 10 } // 仍只用于「卒」角标定位（位置与改前一致）
+    // 已逝加框：只包竖排姓名这一列（x±10），左侧留出排行列（排在 x-16）、右侧留出「卒」标（x+15 起），不压字
+    const frame = { x: x - 10, y: top - 5, w: 20, h: nameH + 10 }
     const node = {
       id: n.id, parentId: parentIdOf.has(n.id) ? parentIdOf.get(n.id) : null, mid: n._realId || Math.abs(n.id), x, top, chars,
       rankChars: Array.from(rankLabel(n.rank || '')),
@@ -605,7 +726,10 @@ const layout = computed(() => {
       gender: n.gender,
       dead,
       nameColor,
+      nodeFill: frameColors ? frameColors.fill : '',
+      nodeStroke: frameColors ? frameColors.stroke : '',
       box,
+      frame,
       spouses: (n.spouses || []).map(sp => ({
         id: sp.id,
         chars: Array.from(sp.name || ((sp.surname || '') + (sp.given_name || '')) || '氏'),
@@ -890,7 +1014,7 @@ function openQuickProfile(raw) {
 }
 // 局部刷新：只重新拉成员，保留当前滚动位置与缩放（不重置视图）
 async function refreshTree() {
-  const { data } = await api.get('/members/with-spouses')
+  const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
   members.value = data || []
   await nextTick()
 }
@@ -899,7 +1023,7 @@ onMounted(async () => {
   // 节点配色（settings.tree_male_color / tree_female_color；响应式，拿到后自动重绘）
   loadTreeColorSettings()
   try {
-    const { data } = await api.get('/members/with-spouses')
+    const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
     members.value = data || []
   } catch (e) {
     members.value = []
@@ -907,6 +1031,8 @@ onMounted(async () => {
   try {
     const st = await quickSetting.load()
     inferMother.value = !!(st && st.mother_default)
+    ruzhuiHangOn.value = !st || st.ruzhui_hang_father_in_law !== false
+    adoptionDualHangOn.value = !st || st.adoption_dual_hang !== false
   } catch (e) { /* ignore */ }
   await nextTick()
   syncView()
@@ -930,6 +1056,39 @@ onBeforeUnmount(() => {
 .toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .toolbar .title { font-weight: 600; }
 .toolbar .hint { color: #999; font-size: 12px; }
+/* 「⚙ 设置」按钮与设置弹窗（弹窗 append-to-body 到 body，但仍是本组件模板 → scoped 生效） */
+.tt-settings-btn { margin-left: 0; }
+.tt-settings { display: flex; flex-direction: column; gap: 10px; }
+.tt-settings-sub { font-size: 12px; color: #909399; line-height: 1.45; }
+.tt-set-item { border: 1px solid #ebeef5; border-radius: 8px; padding: 8px 10px; background: #fafafa; }
+.tt-set-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.tt-set-label { font-size: 13px; font-weight: 600; color: #303133; }
+.tt-set-desc { margin-top: 4px; font-size: 12px; color: #909399; line-height: 1.45; }
+.tt-settings-foot { font-size: 12px; color: #b0b3b8; line-height: 1.45; }
+@media (max-width: 600px) {
+  .tt-settings { gap: 8px; }
+  .tt-set-item { padding: 7px 9px; }
+  .tt-set-label { font-size: 14px; }
+  .tt-set-desc { font-size: 12px; }
+}
+/* 「已逝加框底色」是「已逝加框」的子选项：左缩进 + 竖线 + 略小字号；加框关时整块置灰（禁用但保留开关值） */
+.tt-set-item.tt-set-child {
+  margin: 8px 0 0 16px;
+  padding: 7px 9px 7px 11px;
+  border: 1px solid #ebeef5;
+  border-left: 3px solid #c0c4cc;
+  border-radius: 0 6px 6px 0;
+  background: #fff;
+}
+.tt-set-child .tt-set-label { font-size: 12.5px; font-weight: 500; }
+.tt-set-child .tt-set-desc { margin-top: 3px; }
+.tt-set-child.is-disabled { background: #f5f6f7; border-color: #ebeef5; border-left-color: #dcdfe6; }
+.tt-set-child.is-disabled .tt-set-label { color: #a8abb2; }
+.tt-set-child.is-disabled .tt-set-desc { color: #c0c4cc; }
+@media (max-width: 600px) {
+  .tt-set-item.tt-set-child { margin-left: 12px; padding: 6px 8px 6px 10px; }
+  .tt-set-child .tt-set-label { font-size: 13px; }
+}
 .canvas-outer { position: relative; height: calc(100vh - 150px); }
 .canvas-wrap { height: 100%; overflow: auto; border: 1px solid #eee; background: #fff; touch-action: none; cursor: grab; }
 .canvas-wrap.is-panning { cursor: grabbing; }

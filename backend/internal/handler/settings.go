@@ -427,12 +427,61 @@ func (h *SettingsHandler) GetVersion(c *gin.Context) {
 	var val string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'version'`).Scan(&val)
 	if val == "" {
-		val = "1.4.8"
+		val = "1.4.9"
 	}
 	var sinceStr string
 	h.DB.QueryRow(`SELECT value FROM settings WHERE key = 'deployed_at'`).Scan(&sinceStr)
 	since, _ := strconv.ParseInt(sinceStr, 10, 64)
 	c.JSON(http.StatusOK, gin.H{"version": val, "since": since})
+}
+
+// settingDefaultOn 默认开的显示开关：settings 里没存过或存的不是 0/false 都算开。
+func settingDefaultOn(db *sql.DB, key string) bool {
+	var v string
+	db.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = ?), '1')`, key).Scan(&v)
+	return v != "0" && v != "false"
+}
+
+// parseStoredSwitch 解析 settings 里存的开关字符串：'1'/'true' 为开、'0'/'false'
+// 为关，其余（空串/没存过）用默认值。GET 回前端一律布尔，不让旧数据里的
+// 'false' 被 != "0" 误读成开（垂珠世系圖/生卒开关问题2+3）。
+func parseStoredSwitch(v string, defaultOn bool) bool {
+	switch strings.TrimSpace(v) {
+	case "1", "true":
+		return true
+	case "0", "false":
+		return false
+	}
+	return defaultOn
+}
+
+// flexBool 开关字段的宽容布尔：PUT 既认 JSON 布尔 true/false，也认字符串
+// "1"/"0"/"true"/"false" 与数字 1/0（旧客户端/脚本传字符串时以前直接 400，
+// 开关看起来开启不了）。存库仍统一写 '1'/'0'。
+type flexBool bool
+
+func (b *flexBool) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	switch s {
+	case "true", "1", `"1"`, `"true"`:
+		*b = true
+	case "false", "0", `"0"`, `"false"`:
+		*b = false
+	default:
+		return errors.New("开关值需为布尔或 \"1\"/\"0\"，实际 " + s)
+	}
+	return nil
+}
+
+// RuzhuiHangFatherInLaw 入赘挂岳父显示开关，默认开。只影响显示（复用作者 decorateRuzhuiHang）。
+func RuzhuiHangFatherInLaw(db *sql.DB) bool {
+	return settingDefaultOn(db, "ruzhui_hang_father_in_law")
+}
+
+// AdoptionDualHang 过继双挂显示开关，默认开。
+// 开=本人挂承嗣父、生父下另挂「出继」副本（兼祧每位嗣父下都挂）；关=只挂承嗣父一边。只影响显示。
+func AdoptionDualHang(db *sql.DB) bool {
+	return settingDefaultOn(db, "adoption_dual_hang")
 }
 
 // AllowForeignSurname 外姓入谱（外姓同宗）开关，默认关。
@@ -564,6 +613,12 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	var diejiShowSisters string
 	var chuizhuShowDaughters string
 	var spouseShowName string
+	var bookHuigong string
+	var chuizhuShowDeathYear string
+	var chuizhuShowFivefu string
+	var chuizhuShowChart string
+	var chuizhuShowWushi string
+	var chuizhuShowBio string
 	var motherDefault string
 	var dateDisplayMode string
 	var xiuci, titleWithXiuci string
@@ -588,6 +643,18 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_daughters'), '1')`).Scan(&chuizhuShowDaughters)
 	// 谱书配偶是否显示本人姓名：默认关（值是 '0' 或没有该键 → 仍写「王氏」）
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'spouse_show_name'), '0')`).Scan(&spouseShowName)
+	// 谱书已故者姓名是否写「公諱/諱」：默认开（老库没有该键 → 开；关掉恢复旧外观）
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'book_huigong'), '1')`).Scan(&bookHuigong)
+	// 苏氏垂珠体生卒开关（键沿用 chuizhu_show_death_year）：默认开，关时生年卒年都不显示
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_death_year'), '1')`).Scan(&chuizhuShowDeathYear)
+	// 苏氏垂珠体板块开关「五服圖」：默认开，关时不生成该板块、目录页码重算
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_fivefu'), '1')`).Scan(&chuizhuShowFivefu)
+	// 苏氏垂珠体板块开关「五世一圖」：默认开，关时不生成该板块、目录页码重算
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_chart'), '1')`).Scan(&chuizhuShowChart)
+	// 苏氏垂珠体板块开关「世系圖」：默认开，关时不生成该板块、目录页码重算
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_wushi'), '1')`).Scan(&chuizhuShowWushi)
+	// 苏氏垂珠体板块开关「行傳」：默认开，关时不生成该板块、目录页码重算
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'chuizhu_show_bio'), (SELECT value FROM settings WHERE key = 'chuizhu_show_xingzhuan'), '1')`).Scan(&chuizhuShowBio)
 	// 子女未填生母时是否按「单配偶自动 / 多配偶归正配」推断分组：默认关（不猜母亲，保持旧外观）
 	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'mother_default'), '0')`).Scan(&motherDefault)
 	// 日期显示口径：三态（auto 按各自记录 / solar 全部公历 / lunar 全部农历），默认 auto
@@ -612,15 +679,23 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		"shizu_name": shizuName, "shizu_bio": shizuBio,
 		"shiqianzu_name": shiqianzuName, "shiqianzu_place": shiqianzuPlace,
 		"totem_image": totemImage, "totem_style": totemStyle,
-		"totem_font_size":        totemFontSize,
-		"dieji_show_sisters":     diejiShowSisters != "0",
-		"chuizhu_show_daughters": chuizhuShowDaughters != "0",
-		"spouse_show_name":       spouseShowName == "1" || spouseShowName == "true",
-		"mother_default":         motherDefault == "1" || motherDefault == "true",
-		"date_display_mode":      dateDisplayMode,
+		"totem_font_size":         totemFontSize,
+		"dieji_show_sisters":      parseStoredSwitch(diejiShowSisters, true),
+		"chuizhu_show_daughters":  parseStoredSwitch(chuizhuShowDaughters, true),
+		"spouse_show_name":        parseStoredSwitch(spouseShowName, false),
+		"book_huigong":            parseStoredSwitch(bookHuigong, true),
+		"chuizhu_show_death_year": parseStoredSwitch(chuizhuShowDeathYear, true),
+		"chuizhu_show_fivefu":     parseStoredSwitch(chuizhuShowFivefu, true),
+		"chuizhu_show_chart":      parseStoredSwitch(chuizhuShowChart, true),
+		"chuizhu_show_wushi":      parseStoredSwitch(chuizhuShowWushi, true),
+		"chuizhu_show_bio":        parseStoredSwitch(chuizhuShowBio, true),
+		"mother_default":          parseStoredSwitch(motherDefault, false),
+		"date_display_mode":       dateDisplayMode,
 		// 兼容旧前端/旧脚本：布尔值表示是否「全部按农历」
-		"date_display_lunar":    dateDisplayMode == dbpkg.DateDisplayLunar,
-		"allow_foreign_surname": AllowForeignSurname(h.DB),
+		"date_display_lunar":        dateDisplayMode == dbpkg.DateDisplayLunar,
+		"allow_foreign_surname":     AllowForeignSurname(h.DB),
+		"ruzhui_hang_father_in_law": RuzhuiHangFatherInLaw(h.DB),
+		"adoption_dual_hang":        AdoptionDualHang(h.DB),
 		// 宝塔式方位快捷添加开关（默认关）：开=点选人物后四周出现 上父/左兄妹/右配偶/下子女
 		"tree_quick_add": TreeQuickAdd(h.DB),
 		// 世系图节点主色（宝塔/纯文字/垂吊/垂丝共用；已逝色/描边由前端按主色自动推导）
@@ -632,7 +707,7 @@ func (h *SettingsHandler) GetFamilySurname(c *gin.Context) {
 		// 复姓表：前端新增/编辑成员时本地判定「疑似复姓」并弹一次提示（与导入预览共用同一份清单）
 		"compound_surnames": CompoundSurnames(),
 		"xiuci":             xiuci,
-		"title_with_xiuci":  titleWithXiuci == "1",
+		"title_with_xiuci":  parseStoredSwitch(titleWithXiuci, false),
 		"inner_cover_title": innerCoverTitle,
 		"colophon_tanghao":  coloTanghao,
 		"colophon_xiuci":    coloXiuci,
@@ -646,27 +721,35 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 	// 全部字段用指针：区分「未提交该字段」（保持原值）与「提交空串」（显式清空）。
 	// 这样部分更新（如谱书封面页只提交 xiuci / title_with_xiuci）不会把堂号/郡望/祖籍等清空。
 	var body struct {
-		Surname              *string `json:"surname"`
-		FamilyName           *string `json:"family_name"`
-		Tanghao              *string `json:"tanghao"`
-		Junwang              *string `json:"junwang"`
-		BranchDesignation    *string `json:"branch_designation"`
-		Zuji                 *string `json:"zuji"`
-		ShizuName            *string `json:"shizu_name"`
-		ShizuBio             *string `json:"shizu_bio"`
-		ShiqianzuName        *string `json:"shiqianzu_name"`
-		ShiqianzuPlace       *string `json:"shiqianzu_place"`
-		TotemImage           *string `json:"totem_image"`
-		TotemStyle           *string `json:"totem_style"`
-		TotemFontSize        *int    `json:"totem_font_size"`
-		DiejiShowSisters     *bool   `json:"dieji_show_sisters"`
-		ChuizhuShowDaughters *bool   `json:"chuizhu_show_daughters"`
-		SpouseShowName       *bool   `json:"spouse_show_name"`
-		MotherDefault        *bool   `json:"mother_default"`
-		DateDisplayMode      *string `json:"date_display_mode"`
-		DateDisplayLunar     *bool   `json:"date_display_lunar"` // 兼容旧客户端（true→lunar，false→auto）
-		AllowForeignSurname  *bool   `json:"allow_foreign_surname"`
-		TreeQuickAdd         *bool   `json:"tree_quick_add"` // 宝塔式方位快捷添加（默认关）
+		Surname               *string   `json:"surname"`
+		FamilyName            *string   `json:"family_name"`
+		Tanghao               *string   `json:"tanghao"`
+		Junwang               *string   `json:"junwang"`
+		BranchDesignation     *string   `json:"branch_designation"`
+		Zuji                  *string   `json:"zuji"`
+		ShizuName             *string   `json:"shizu_name"`
+		ShizuBio              *string   `json:"shizu_bio"`
+		ShiqianzuName         *string   `json:"shiqianzu_name"`
+		ShiqianzuPlace        *string   `json:"shiqianzu_place"`
+		TotemImage            *string   `json:"totem_image"`
+		TotemStyle            *string   `json:"totem_style"`
+		TotemFontSize         *int      `json:"totem_font_size"`
+		DiejiShowSisters      *bool     `json:"dieji_show_sisters"`
+		ChuizhuShowDaughters  *bool     `json:"chuizhu_show_daughters"`
+		SpouseShowName        *flexBool `json:"spouse_show_name"`
+		BookHuigong           *flexBool `json:"book_huigong"` // 谱书已故者写「公諱/諱」（默认开）
+		ChuizhuShowDeathYear  *flexBool `json:"chuizhu_show_death_year"`
+		ChuizhuShowFivefu     *flexBool `json:"chuizhu_show_fivefu"` // 垂珠板块开关「五服圖」（默认开）
+		ChuizhuShowChart      *flexBool `json:"chuizhu_show_chart"`  // 垂珠板块开关「五世一圖」（默认开）
+		ChuizhuShowWushi      *flexBool `json:"chuizhu_show_wushi"`  // 垂珠板块开关「世系圖」（默认开）
+		ChuizhuShowBio        *flexBool `json:"chuizhu_show_bio"`    // 垂珠板块开关「行傳」（默认开）
+		MotherDefault         *bool     `json:"mother_default"`
+		DateDisplayMode       *string   `json:"date_display_mode"`
+		DateDisplayLunar      *bool     `json:"date_display_lunar"` // 兼容旧客户端（true→lunar，false→auto）
+		AllowForeignSurname   *bool     `json:"allow_foreign_surname"`
+		RuzhuiHangFatherInLaw *bool     `json:"ruzhui_hang_father_in_law"`
+		AdoptionDualHang      *bool     `json:"adoption_dual_hang"`
+		TreeQuickAdd          *bool     `json:"tree_quick_add"` // 宝塔式方位快捷添加（默认关）
 		// 世系图节点主色（#rrggbb；不传=保持原值，空串=恢复默认；已逝色/描边由前端推导）
 		TreeMaleColor   *string `json:"tree_male_color"`
 		TreeFemaleColor *string `json:"tree_female_color"`
@@ -773,10 +856,58 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 	// 谱书配偶显示本人姓名开关（不传则保持原值）；0/1 存库，与其它开关一致
 	if body.SpouseShowName != nil {
 		v := "0"
-		if *body.SpouseShowName {
+		if bool(*body.SpouseShowName) {
 			v = "1"
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('spouse_show_name', ?)`, v)
+	}
+	// 谱书已故者写「公諱/諱」开关（不传则保持原值）；默认开：老库/新库缺键时返回 true
+	if body.BookHuigong != nil {
+		v := "0"
+		if bool(*body.BookHuigong) {
+			v = "1"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('book_huigong', ?)`, v)
+	}
+	// 苏氏垂珠体生卒开关（键沿用 chuizhu_show_death_year，不传则保持原值）；默认开，关时垂珠图/行传生年卒年都不显示
+	if body.ChuizhuShowDeathYear != nil {
+		v := "1"
+		if !bool(*body.ChuizhuShowDeathYear) {
+			v = "0"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_death_year', ?)`, v)
+	}
+	// 垂珠板块开关「五服圖」（不传则保持原值）；默认开，关时不生成该板块
+	if body.ChuizhuShowFivefu != nil {
+		v := "1"
+		if !bool(*body.ChuizhuShowFivefu) {
+			v = "0"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_fivefu', ?)`, v)
+	}
+	// 垂珠板块开关「五世一圖」（不传则保持原值）；默认开，关时不生成该板块
+	if body.ChuizhuShowChart != nil {
+		v := "1"
+		if !bool(*body.ChuizhuShowChart) {
+			v = "0"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_chart', ?)`, v)
+	}
+	// 垂珠板块开关「世系圖」（不传则保持原值）；默认开，关时不生成该板块
+	if body.ChuizhuShowWushi != nil {
+		v := "1"
+		if !bool(*body.ChuizhuShowWushi) {
+			v = "0"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_wushi', ?)`, v)
+	}
+	// 垂珠板块开关「行傳」（不传则保持原值）；默认开，关时不生成该板块
+	if body.ChuizhuShowBio != nil {
+		v := "1"
+		if !bool(*body.ChuizhuShowBio) {
+			v = "0"
+		}
+		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('chuizhu_show_bio', ?)`, v)
 	}
 	// 子女未填生母时按正配归组开关（不传则保持原值）；默认关，打开后老库也能按母亲分开连线
 	if body.MotherDefault != nil {
@@ -818,6 +949,22 @@ func (h *SettingsHandler) UpdateFamilySurname(c *gin.Context) {
 			v = "1"
 		}
 		h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('allow_foreign_surname', ?)`, v)
+	}
+	// 入赘挂岳父 / 过继双挂显示开关（不传则保持原值，默认开）
+	for _, sw := range []struct {
+		key string
+		val *bool
+	}{
+		{"ruzhui_hang_father_in_law", body.RuzhuiHangFatherInLaw},
+		{"adoption_dual_hang", body.AdoptionDualHang},
+	} {
+		if sw.val != nil {
+			v := "0"
+			if *sw.val {
+				v = "1"
+			}
+			h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`, sw.key, v)
+		}
 	}
 	// 宝塔式方位快捷添加开关（不传则保持原值）；默认关，0/1 存库
 	if body.TreeQuickAdd != nil {
@@ -1040,6 +1187,136 @@ func (h *SettingsHandler) UpdateBookOrder(c *gin.Context) {
 	}
 	h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('book_order', ?)`, body.Order)
 	c.JSON(http.StatusOK, gin.H{"order": body.Order})
+}
+
+// ======================== 垂珠体「目录显示」：隐藏章节 ========================
+// 存 settings.suzhu_hidden_units，当前格式为 JSON 字符串数组（如 ["bio","wushi"]）；
+// 同时兼容逗号分隔串（手工改库/旧格式）——读取时两种都认。
+// 未知 unit key 原样保留（前端忽略），章节改名/增删不会把已存的设置搞坏。
+
+const (
+	suzhuHiddenUnitKeyMax   = 64
+	suzhuHiddenUnitsMax     = 200
+	suzhuHiddenUnitsBodyMax = 4096
+)
+
+// parseSuzhuHiddenUnits 解析已存储的值：JSON 字符串数组 → 逗号串（含双重编码的 JSON 串）。
+// 空项/超长项/重复项丢弃，保持首次出现的顺序；未知 key 不在这里过滤。
+func parseSuzhuHiddenUnits(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return []string{}
+	}
+	var items []string
+	var arr []interface{}
+	var quoted string
+	if err := json.Unmarshal([]byte(raw), &items); err == nil {
+		// JSON 字符串数组
+	} else if err := json.Unmarshal([]byte(raw), &quoted); err == nil {
+		return parseSuzhuHiddenUnits(quoted)
+	} else if err := json.Unmarshal([]byte(raw), &arr); err == nil {
+		for _, v := range arr {
+			if s, ok := v.(string); ok {
+				items = append(items, s)
+			}
+		}
+	} else {
+		items = strings.Split(raw, ",")
+	}
+	return normalizeSuzhuHiddenUnits(items)
+}
+
+// normalizeSuzhuHiddenUnits 归一化一组 unit key（去空白/引号、去空、去重、截断，保持顺序）。
+func normalizeSuzhuHiddenUnits(items []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, it := range items {
+		it = strings.TrimSpace(strings.Trim(strings.TrimSpace(it), "\"'"))
+		if it == "" || len(it) > suzhuHiddenUnitKeyMax || seen[it] {
+			continue
+		}
+		seen[it] = true
+		out = append(out, it)
+		if len(out) >= suzhuHiddenUnitsMax {
+			break
+		}
+	}
+	return out
+}
+
+// GetSuzhuHiddenUnits 读取垂珠体要隐藏的章节（空数组 = 全部显示，老库默认）
+// GET /api/settings/suzhu-hidden-units
+func (h *SettingsHandler) GetSuzhuHiddenUnits(c *gin.Context) {
+	var raw string
+	h.DB.QueryRow(`SELECT COALESCE((SELECT value FROM settings WHERE key = 'suzhu_hidden_units'), '')`).Scan(&raw)
+	c.JSON(http.StatusOK, gin.H{"units": parseSuzhuHiddenUnits(raw)})
+}
+
+// UpdateSuzhuHiddenUnits 保存垂珠体要隐藏的章节（JSON 数组；也接受字符串包裹的数组或逗号串）
+// PUT /api/settings/suzhu-hidden-units  {"units":["bio","wushi"]}
+func (h *SettingsHandler) UpdateSuzhuHiddenUnits(c *gin.Context) {
+	var body struct {
+		Units json.RawMessage `json:"units"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if len(body.Units) > suzhuHiddenUnitsBodyMax {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "units 过长"})
+		return
+	}
+	raw := strings.TrimSpace(string(body.Units))
+	var items []string
+	switch {
+	case raw == "" || raw == "null":
+		items = []string{}
+	case strings.HasPrefix(raw, "["):
+		// 严格校验：必须是字符串数组（GET 那边可以宽容忽略脏项，写入不该悄悄丢数据）
+		var arr []interface{}
+		if err := json.Unmarshal(body.Units, &arr); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "units 需为字符串数组"})
+			return
+		}
+		for _, v := range arr {
+			s, ok := v.(string)
+			if !ok {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "units 需为字符串数组"})
+				return
+			}
+			items = append(items, s)
+		}
+	case strings.HasPrefix(raw, "\""):
+		var s string
+		if err := json.Unmarshal(body.Units, &s); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "units 需为字符串数组"})
+			return
+		}
+		h.saveSuzhuHiddenUnits(c, parseSuzhuHiddenUnits(s))
+		return
+	default:
+		// 逗号串（如 bio,wushi）——兼容手工调用
+		if strings.ContainsAny(raw, "{}[]") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "units 需为字符串数组"})
+			return
+		}
+		items = parseSuzhuHiddenUnits(raw)
+	}
+	h.saveSuzhuHiddenUnits(c, normalizeSuzhuHiddenUnits(items))
+}
+
+func mustMarshalStrings(items []string) string {
+	b, _ := json.Marshal(items)
+	return string(b)
+}
+
+func (h *SettingsHandler) saveSuzhuHiddenUnits(c *gin.Context, units []string) {
+	raw := mustMarshalStrings(units)
+	if _, err := h.DB.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES ('suzhu_hidden_units', ?)`, raw); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"units": units})
 }
 
 // GetMenu 读取「左侧菜单」：<WebDir>/menu.json —— 随更新包一起下发，多端共用同一份。

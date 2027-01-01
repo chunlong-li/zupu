@@ -140,6 +140,12 @@
                     <el-option label="侧室" value="侧室" />
                   </el-select>
                 </el-form-item>
+                <el-form-item v-if="Number(form.gender) === 2" label="婚配类型">
+                  <el-select v-model="s.son_in_law_type" style="width:100%">
+                    <el-option label="未标（按普通出嫁）" value="" />
+                    <el-option v-for="o in SON_IN_LAW_OPTIONS" :key="'csil' + o.value" :label="o.label" :value="o.value" />
+                  </el-select>
+                </el-form-item>
                 <el-form-item label="出生年"><el-input v-model.trim="s.birth" placeholder="如 1955 / 失考" /></el-form-item>
                 <el-form-item label="卒年"><el-input v-model.trim="s.death" placeholder="在世留空 / 失考" /></el-form-item>
                 <el-form-item label="备注"><el-input v-model.trim="s.remark" placeholder="选填" maxlength="200" /></el-form-item>
@@ -307,6 +313,7 @@ import { reactive, ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import { SON_IN_LAW_OPTIONS } from '../utils/sonInLaw'
 
 const route = useRoute()
 const token = computed(() => String(route.params.token || route.query.t || '').trim())
@@ -379,7 +386,7 @@ function currentBranch() {
 }
 
 function addSpouse() {
-  form.spouses.push({ surname: '', given_name: '', type: '正配', birth: '', death: '', remark: '' })
+  form.spouses.push({ surname: '', given_name: '', type: '正配', son_in_law_type: '', birth: '', death: '', remark: '' })
 }
 function addChild() {
   form.children.push({ surname: '', given_name: '', gender: 1, rank: '', birth: '', death: '' })

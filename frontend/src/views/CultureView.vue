@@ -104,6 +104,14 @@
         <el-form-item label="作者"><el-input v-model="articleForm.author" /></el-form-item>
         <el-form-item label="年代"><el-input v-model="articleForm.year" /></el-form-item>
         <el-form-item label="内容"><el-input type="textarea" v-model="articleForm.content" :rows="8" /></el-form-item>
+        <!-- 凡例用字说明模板：谱书凡例没有写用字口径时，可一键插入后自行修改（不覆盖已有文字） -->
+        <div v-if="articleForm.category === '凡例'" class="article-usage-tip">
+          <div class="article-usage-head">
+            <span>用字說明（讳/名、配/繼配、適/再適/未字）：</span>
+            <el-button size="small" type="primary" plain @click="insertUsageNote">插入模板</el-button>
+          </div>
+          <div class="article-usage-text">{{ USAGE_NOTE_TEXT }}</div>
+        </div>
 
         <!-- AI 优化（病句排查 + 美化）-->
         <div class="ai-polish-box" v-if="canUseAI()">
@@ -148,6 +156,14 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import { canEdit, canUseAI } from '../utils/auth'
 import BiographyPanel from '../components/BiographyPanel.vue'
+
+// 谱书凡例用字说明模板（与垂珠体谱书自动附的「用字說明」同文；可插入后自行修改）
+const USAGE_NOTE_TEXT = '生曰名，歿曰諱；已故者行傳書「公諱某某」（女書「諱某某」），在世者只書名，不加諱、公。名之下以字、號、行第為序。娶妻書「配」不書「娶」：初娶書「配」，繼娶書「繼配」，再繼書「再繼配」、三繼書「三繼配」；側室別書「側室」，不入配列。女適書「適」，再嫁書「再適」，未嫁而卒書「未字」。本譜正配即元配，不另立「元配」「原配」之名。'
+function insertUsageNote() {
+  const cur = String(articleForm.content || '').trim()
+  if (!cur) articleForm.content = USAGE_NOTE_TEXT
+  else if (!/生曰名/.test(cur)) articleForm.content = cur + '\n' + USAGE_NOTE_TEXT
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -355,4 +371,8 @@ onMounted(() => {
 .ai-level-label { font-size: 12px; color: #8c5a3c; font-weight: 500; min-width: 56px; }
 .ai-use-row { display: flex; justify-content: flex-end; margin-top: 8px; }
 .ai-polish-tip { font-size: 12px; color: #8c5a3c; }
+
+.article-usage-tip { margin: -4px 0 12px 60px; padding: 8px 10px; border: 1px dashed #d8c9a8; border-radius: 4px; background: #fbf7ee; font-size: 12px; color: #6b5a3c; line-height: 1.7; }
+.article-usage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.article-usage-text { margin-top: 4px; color: #4a4137; }
 </style>

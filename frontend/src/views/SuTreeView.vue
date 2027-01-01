@@ -1,9 +1,9 @@
 <template>
   <div class="su-tree">
     <div class="toolbar">
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
       <span class="serif title">蘇式垂吊圖</span>
-      <el-input v-model="search" placeholder="搜索姓名/字号" clearable style="width: 200px" @keyup.enter="doSearch" />
-      <el-button type="primary" @click="doSearch">定位</el-button>
+      <MemberSearchLocate :members="visibleMembers" :all-members="members" :branches="branches" width="200px" @select="locateMember" />
       <el-button @click="zoomIn">放大</el-button>
       <el-button @click="zoomOut">缩小</el-button>
       <el-button @click="resetView">重置</el-button>
@@ -35,6 +35,7 @@
       <span class="hint">垂珠吊线 · 父子竖线、兄弟横线 · 滚轮/双指缩放 · 拖拽平移 · 点击看详情</span>
       <span v-if="hasAdoptMark" class="adopt-legend" title="出继/入继、嗣孙文字与圆点颜色相同 = 同一次过继；兼祧在生父与每位嗣父下各挂一份，多条关系各用不同颜色">同色 = 同一次过继</span>
     </div>
+    <LineageFilterBar :members="members" :ruzhui-hang-on="ruzhuiHangOn" @change="onLineageFilter" />
 
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
       <!-- 视口变换走外层 HTML stage 的 CSS transform（拖动/缩放不触发整棵 SVG 重排） -->
@@ -64,6 +65,7 @@
              :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0"
              :data-parent-mid="n._parentMid || 0" :data-gender="n.gender" :data-dead="n.dead ? 1 : 0">
             <g class="s-node" @click.stop="onNodeClick(n)">
+              <rect v-if="lineageWufuIds.has(n.id) || lineageJiuzuIds.has(n.id) || lineageHighlightIds.has(n.id)" :x="n.x - 4" :y="n.y - 4" :width="NODE_W + 8" :height="NODE_H + 8" rx="6" :fill="lineageJiuzuIds.has(n.id) ? '#7fc8a9' : (lineageWufuIds.has(n.id) ? '#f7c873' : 'none')" :fill-opacity="lineageWufuIds.has(n.id) || lineageJiuzuIds.has(n.id) ? 0.55 : 0" :stroke="lineageHighlightIds.has(n.id) ? '#d9534f' : 'none'" stroke-width="2.5" pointer-events="none" />
               <!-- 方位快捷添加：选中态高亮框（同人多份副本都框出） -->
               <rect v-if="isQuickSelected(n)" class="quick-selected-ring"
                 :x="n.x - 4" :y="n.y - 4" :width="NODE_W + 8" :height="NODE_H + 8" rx="6"
@@ -223,6 +225,8 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } 
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import MemberSearchLocate from '../components/MemberSearchLocate.vue'
+import LineageFilterBar from '../components/LineageFilterBar.vue'
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
@@ -237,7 +241,8 @@ import { ArrowDown } from '@element-plus/icons-vue'
 import { formatLifeDates } from '../utils/dateFormat'
 import { memberKnown, lostContactText, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
+import { isRuzhui, isChuzhui, ruzhuiMark, chuzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
+import { withDirectAncestors, hasDirectAncestors } from '../utils/directAncestors'
 import { groupChildrenByMother, motherGroupIndex, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive, sortSpousesByOrder } from '../utils/spouseGroups'
 import { spouseMaritalMark, spouseStatusLabel } from '../utils/spouseStatus'
 import { spouseDisplayType, spouseTypeText } from '../utils/sonInLaw'
@@ -252,6 +257,24 @@ import { loadTreeColorSettings } from '../utils/treeColorSettings'
 const router = useRouter()
 
 const members = ref([])
+
+// 世系筛选四块 + 入赘/过继显示开关（后台设置，默认开）
+const ruzhuiHangOn = ref(true)
+const adoptionDualHangOn = ref(true)
+const lineageVisibleIds = ref(null) // null=不过滤
+const lineageHighlightIds = ref(new Set())
+const lineageWufuIds = ref(new Set())
+const lineageJiuzuIds = ref(new Set())
+function onLineageFilter(st) {
+  lineageVisibleIds.value = st.visibleIds
+  lineageHighlightIds.value = st.highlightIds || new Set()
+  lineageWufuIds.value = st.wufuIds || new Set()
+  lineageJiuzuIds.value = st.jiuzuIds || new Set()
+}
+function applyLineageFilter(list) {
+  const ids = lineageVisibleIds.value
+  return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || [])
+}
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const branches = ref([])
 const branchFilter = ref('all') // 'all' = 全部，'unassigned' = 未分房，数字 = 房支 id
@@ -269,7 +292,6 @@ const branchPromptVisible = ref(false)
 const unassignedDesc = ref([])
 const pendingBranchId = ref(null)
 const pendingBranchName = ref('')
-const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
 const viewportG = ref(null)
@@ -320,9 +342,11 @@ const WAIGI_GAP = 80   // 外纪/内纪分界间距
  *  - layoutNodes: 带 x/y 坐标的节点
  *  - connections: 垂珠连线路径
  */
+const hasAncestors = computed(() => hasDirectAncestors(withDirectAncestors(members.value, visibleMembers.value, { ruzhuiHangOn: ruzhuiHangOn.value, dualHang: adoptionDualHangOn.value }))) // 本地房支筛选补的直系祖先链时界面注明
 const tree = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const list = decorateRuzhuiHang(visibleMembers.value, members.value)
+  const withAnc = withDirectAncestors(members.value, visibleMembers.value, { ruzhuiHangOn: ruzhuiHangOn.value, dualHang: adoptionDualHangOn.value })
+  const list = applyLineageFilter(ruzhuiHangOn.value ? decorateRuzhuiHang(withAnc, members.value, { mergeWife: true }) : withAnc)
   if (!list.length) return { layoutNodes: [], connections: [] }
 
   // 1. 建索引
@@ -355,6 +379,7 @@ const tree = computed(() => {
     posOf.set(node.id, pos)
     holders.push(node)
     hang.slots.forEach(s => {
+      if (!adoptionDualHangOn.value && s.slot !== 'self') return // 过继双挂关：只挂主承嗣父一份
       if (s.slot === 'self') {
         if (s.point) Object.assign(node, inFields(s.point))
         else if (!hang.plan.primary && hasZu(node)) Object.assign(node, inFields(null), { _inMark: zuMark(node), _inColor: adoptMarks.color })
@@ -568,6 +593,7 @@ const tree = computed(() => {
     else if (n._outMark) txt = n._outMark
     else if (n._inMark) { txt = n._inMark; color = n._inColor || ''; dots = n._adoptDots || [] }
     else if (isRuzhui(n)) txt = ruzhuiMark(n)
+    else if (isChuzhui(n)) txt = chuzhuiMark(n)
     else if (n.no_heir && noKids) txt = NO_HEIR_TRAD
     if (!txt) return
     n.subAnnot = true
@@ -978,7 +1004,7 @@ function onNodeClick(n) {
 }
 // 局部刷新：只重新拉成员/配偶数据，保留当前缩放与平移（不 fitToView 重置视图）
 async function refreshTree() {
-  const { data } = await api.get('/members/with-spouses')
+  const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
   members.value = data || []
   await nextTick()
 }
@@ -991,7 +1017,7 @@ function spouseList(m) {
 }
 
 async function load() {
-  const { data } = await api.get('/members/with-spouses')
+  const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
   members.value = data
   try {
     const { data: brData } = await api.get('/branches')
@@ -1000,6 +1026,8 @@ async function load() {
   try {
     const st = await quickSetting.load()
     inferMother.value = !!(st && st.mother_default)
+    ruzhuiHangOn.value = !st || st.ruzhui_hang_father_in_law !== false
+    adoptionDualHangOn.value = !st || st.adoption_dual_hang !== false
   } catch (e) { /* ignore */ }
   await nextTick()
   fitToView()
@@ -1048,7 +1076,7 @@ async function joinUnassigned() {
   try {
     await api.post('/branches/set-members', { branch_id: bid, member_ids: ids, replace: false })
     ElMessage.success(`已将 ${ids.length} 名后代归入房支`)
-    const { data } = await api.get('/members/with-spouses')
+    const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
     members.value = data || []
   } catch (e) {
     ElMessage.error('归入房支失败：' + (e.response?.data?.error || e.message))
@@ -1085,22 +1113,17 @@ function calcAge(o) {
   return `周岁 ${zhousui} · 虚岁 ${xusui}`
 }
 
-function doSearch() {
+// 搜索定位：候选下拉点选（或唯一候选回车/定位）才进来，同名不再取第一个乱选
+function locateMember(target) {
   // 手机端：先失焦收起键盘，避免键盘压缩可视区 + 收起时 resize 把定位重置
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
-  const kw = search.value.trim()
-  if (!kw) return
-  const target = visibleMembers.value.find(m => {
-    const name = m.name || (m.surname || '') + (m.given_name || '')
-    return name.includes(kw) || m.zi?.includes(kw) || m.hao?.includes(kw)
-  })
-  if (!target) { ElMessage.warning('未找到匹配成员'); return }
+  if (!target) return
   const node = (layoutNodes.value.find(n => n.id === target.id && !n._adoptOut && !n._adoptCopy) || layoutNodes.value.find(n => n.id === target.id))
   if (node) {
     // 定位：放大并把对应人物居中（不再直接打开资料卡）。
     // 苏氏 node.x 是单元左边缘，中心要加 unitW/2；zoom 与 pan 同步计算，避免要点两下。
     centerOnPoint(node.x + (node.unitW || NODE_W) / 2, node.y + NODE_H / 2)
-  }
+  } else ElMessage.warning('该成员在当前筛选下未显示，无法定位')
 }
 
 // 把内容坐标点 (cx,cy) 居中到可视区并放大；zoom 与 pan 同步，保证一次到位

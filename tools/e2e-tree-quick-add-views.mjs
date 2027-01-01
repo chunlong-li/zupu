@@ -148,6 +148,18 @@ async function gotoView(page, view) {
 async function searchLocate(page, name) {
   await page.fill('.toolbar input[placeholder="搜索姓名/字号"]', name)
   await page.click('.toolbar button:has-text("定位")')
+  await sleep(500)
+  // 搜索候选带直系关系后：多候选（如「快测吊幼」也命中「快测吊幼孙」）不再自动取第一个，
+  // 点下拉里姓名完全一致的那条。
+  const items = page.locator('.member-search-popper:visible li')
+  const n = await items.count()
+  for (let i = 0; i < n; i++) {
+    const nm = clean(await items.nth(i).locator('.ms-name').innerText().catch(() => ''))
+    if (nm === name || nm.startsWith(name + '（')) {
+      await items.nth(i).click().catch(() => {})
+      break
+    }
+  }
   await sleep(800)
 }
 // 纯文字图无搜索框且虚拟滚动：缩到 0.3 后在横向滚动范围内扫描，直到目标节点被渲染

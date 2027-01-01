@@ -53,10 +53,13 @@
       </el-table-column>
       <el-table-column prop="summary" label="摘要" min-width="160" show-overflow-tooltip />
       <el-table-column prop="handler" label="经手人" width="90" />
-      <el-table-column label="关联成员" width="120">
+      <el-table-column label="捐款人 / 关联成员" width="160">
         <template #default="s">
           <template v-if="s.row.member_id">
             {{ s.row.member_name }}<span v-if="!s.row.donor_public" class="anon">（匿名）</span>
+          </template>
+          <template v-else-if="s.row.donor">
+            {{ s.row.donor }}<span class="donor-tag">自定义</span>
           </template>
           <span v-else class="muted">—</span>
         </template>
@@ -125,21 +128,50 @@
           <el-input v-model="entryForm.handler" maxlength="20" placeholder="收款 / 付款经手人" />
         </el-form-item>
         <el-form-item :label="entryForm.kind === 'in' ? '捐款人' : '关联成员'">
-          <el-select
-            v-model="entryForm.member_id"
-            filterable
-            remote
-            clearable
-            reserve-keyword
-            placeholder="输入姓名搜索族员（可留空）"
-            :remote-method="searchMembers"
-            :loading="memberLoading"
-            style="width: 100%"
-          >
-            <el-option v-for="m in memberOptions" :key="m.id" :label="memberLabel(m)" :value="m.id" />
-          </el-select>
+          <div class="donor-picker">
+            <!-- 一个框两用：打字匹配族内成员（有就显示候选）；不选候选/失焦也不清空，输入文字直接当名称保存 -->
+            <el-autocomplete
+              v-model="entryForm.donor"
+              class="donor-input"
+              style="width: 100%"
+              :fetch-suggestions="fetchMemberSuggestions"
+              :trigger-on-focus="true"
+              :debounce="200"
+              clearable
+              maxlength="64"
+              :placeholder="entryForm.kind === 'in'
+                ? '输入姓名：匹配族内成员可点选；无匹配则直接按此名称保存（重名可加括号备注）'
+                : '输入姓名：匹配族内成员可点选；无匹配则直接按此名称保存'"
+              @input="onDonorInput"
+              @select="onDonorSelect"
+              @clear="onDonorClear"
+            >
+              <template #default="{ item }">
+                <span class="donor-opt-name">{{ item.name }}</span>
+                <span v-if="item.tag" class="donor-opt-tag">{{ item.tag }}</span>
+              </template>
+              <template #loading>
+                <span class="donor-opt-loading">搜索族内成员…</span>
+              </template>
+            </el-autocomplete>
+            <div class="donor-hint">
+              <template v-if="Number(entryForm.member_id) > 0">
+                已关联族内成员「{{ entryForm.donor }}」：统计/功德碑按成员合并，可实名或匿名公示
+              </template>
+              <template v-else-if="donorNoMatch">
+                无数据：未匹配到族内成员，将以输入文字「{{ donorText }}」作为名称保存（不关联成员）
+              </template>
+              <template v-else>
+                输入姓名搜索族内成员；不选候选则直接以输入文字作为名称保存（不关联成员）
+              </template>
+              <el-tooltip :content="DONOR_HELP" placement="top" :trigger="['hover', 'focus']"
+                          :popper-style="{ maxWidth: '340px', lineHeight: '1.6', fontSize: '12px' }">
+                <span class="donor-help" tabindex="0" role="button" aria-label="捐款人填写说明">?</span>
+              </el-tooltip>
+            </div>
+          </div>
         </el-form-item>
-        <el-form-item v-if="entryForm.member_id" label="公示姓名">
+        <el-form-item v-if="Number(entryForm.member_id) > 0" label="公示姓名">
           <el-switch v-model="entryForm.donor_public" active-text="实名公示" inactive-text="匿名（隐去姓名）" />
         </el-form-item>
         <el-form-item label="凭证">
@@ -211,7 +243,7 @@ const bookDialog = ref(false)
 const entryForm = ref({})
 const bookForm = ref({})
 const memberOptions = ref([])
-const memberLoading = ref(false)
+const donorNoMatch = ref(false)   // 输入有内容但没匹配到族内成员 → 提示「无数据，按名称保存」
 const uploading = ref(false)
 const voucherVisible = ref(false)
 const voucherList = ref([])
@@ -229,6 +261,11 @@ function fmt(n) { return Number(n || 0).toFixed(2) }
 function fmtTime(t) { return t && String(t).length >= 16 ? String(t).slice(11, 16) : (t || '—') }
 function window_open(u) { window.open(u, '_blank') }
 const memberLabel = computed(() => createMemberLabeler(memberOptions.value))
+// 候选标签：正常用重名标签（父名/世代/房支）；成员已删除时用姓名快照原样显示
+function memberOptionLabel(m) { return (m && m.__fallback) ? (m.name || ('成员#' + m.id)) : memberLabel.value(m) }
+const donorText = computed(() => String((entryForm.value && entryForm.value.donor) || '').trim())
+// 捐款人单框两用（2026-12-31 属主定）：匹配成员 → 可选；不选候选/失焦不清空，输入文字即名称。
+const DONOR_HELP = '输入姓名会搜索族内成员：有匹配就显示可选项（重名带父名/世代/房支标签），点选 = 关联成员（统计/功德碑按成员合并，可实名或匿名公示）。没有匹配就显示「无数据」；不选候选项、失去焦点也不会清空——输入的文字直接作为名称保存（member_id=0，统计/功德碑按姓名文本汇总）。同名同姓的成员请点选候选区分；非成员同名/重名请自行加括号备注（如「张三（二房）」）或写在摘要里。'
 function canEditEntry(row) { return row.status === 'pending' && row.submitted_by === userId }
 
 async function loadCfg() {
@@ -240,18 +277,84 @@ async function load() {
   try { const { data } = await api.get('/accounts/books/' + bookId + '/entries'); entries.value = data || [] } catch (e) { entries.value = [] }
 }
 
-async function searchMembers(q) {
-  if (!q) { memberOptions.value = []; return }
-  memberLoading.value = true
-  try { const { data } = await api.get('/members/search', { params: { q } }); memberOptions.value = data || [] }
-  catch (e) { memberOptions.value = [] } finally { memberLoading.value = false }
+// 输入即搜族内成员（el-autocomplete）：有匹配 → 候选（重名带父名/世代/房支标签）；
+// 无匹配 → donorNoMatch=true（提示「无数据」，输入文字仍留在框里，失焦不清空）。
+async function fetchMemberSuggestions(query, cb) {
+  const q = String(query || '').trim()
+  if (!q) { donorNoMatch.value = false; cb([]); return }
+  let list = []
+  try {
+    const { data } = await api.get('/members/search', { params: { q } })
+    list = Array.isArray(data) ? data : []
+  } catch (e) { list = [] }
+  // 输入已变（竞态）：这次结果作废，避免旧候选/旧提示盖到新输入上
+  if (String((entryForm.value && entryForm.value.donor) || '').trim() !== q) { cb([]); return }
+  memberOptions.value = list
+  const opts = list.map((m) => {
+    const label = memberOptionLabel(m)
+    const name = String(m.name || '').trim() || label
+    const tag = label.startsWith(name) ? label.slice(name.length) : label
+    return { value: label, label, tag, name, id: Number(m.id), __member: true }
+  })
+  donorNoMatch.value = opts.length === 0
+  cb(opts)
+}
+
+// 手动输入 = 不再关联成员（之后点选候选会重新关联）；失焦/清空都不改输入文字
+function onDonorInput(v) {
+  if (Number((entryForm.value && entryForm.value.member_id) || 0) > 0) entryForm.value.member_id = 0
+  if (!String(v || '').trim()) donorNoMatch.value = false
+}
+function onDonorSelect(item) {
+  if (!item || !item.id) return
+  entryForm.value.member_id = Number(item.id)
+  entryForm.value.donor = item.label || item.name || entryForm.value.donor
+  entryForm.value.donor_public = entryForm.value.donor_public !== false
+  donorNoMatch.value = false
+}
+function onDonorClear() {
+  if (entryForm.value) {
+    entryForm.value.member_id = 0
+    entryForm.value.donor = ''
+  }
+  donorNoMatch.value = false
 }
 
 function openEntryDialog(row) {
-  entryForm.value = row
+  const base = row
     ? { ...row, vouchers: [...(row.vouchers || [])] }
-    : { kind: 'in', amount: 0, category: '', entry_date: new Date().toISOString().slice(0, 10), summary: '', handler: '', member_id: null, donor_public: true, vouchers: [] }
+    : { kind: 'in', amount: 0, category: '', entry_date: new Date().toISOString().slice(0, 10), summary: '', handler: '', member_id: 0, donor: '', donor_public: true, vouchers: [] }
+  const hasMember = Number(base.member_id || 0) > 0
+  const snap = String(base.donor || '').trim()
+  base.member_id = hasMember ? Number(base.member_id) : 0
+  // 回显：成员先显示姓名快照，异步搜回成员后换成带重名标签的显示；非成员直接用文本
+  base.donor = snap || (hasMember ? String(base.member_name || '').trim() : '')
+  entryForm.value = base
+  donorNoMatch.value = false
   entryDialog.value = true
+  memberOptions.value = []
+  if (hasMember) seedMemberOption(base.member_id, base.member_name || snap)
+}
+
+// 编辑回显（成员）：按姓名搜回成员，显示重名标签（不触发 input，member_id 保持）；
+// 成员已删除或搜不到 → 保留姓名快照，仍带 member_id（与旧口径一致）。
+async function seedMemberOption(id, snapshotName) {
+  const mid = Number(id) || 0
+  if (!mid) return
+  const name = String(snapshotName || '').trim()
+  let list = []
+  if (name) {
+    try {
+      const { data } = await api.get('/members/search', { params: { q: name } })
+      list = Array.isArray(data) ? data : []
+    } catch (e) { list = [] }
+  }
+  // 异步回来时用户可能已改选别的成员/改了文字/关了弹窗 → 只在仍指向同一成员时替换显示
+  if (!entryForm.value || Number(entryForm.value.member_id || 0) !== mid) return
+  const found = list.find(m => Number(m.id) === mid)
+  if (!found) return
+  memberOptions.value = list
+  entryForm.value.donor = memberOptionLabel(found)
 }
 async function uploadVoucher(file) {
   uploading.value = true
@@ -267,7 +370,15 @@ async function saveEntry() {
   const f = entryForm.value
   if (!f.amount || f.amount <= 0) { ElMessage.warning('请填写金额'); return }
   if (!f.summary) { ElMessage.warning('请填写摘要'); return }
-  const payload = { ...f, member_id: f.member_id || 0 }
+  // 一框两用口径：选了成员 → member_id（后端按成员姓名写 donor 快照，可实名/匿名）；
+  // 没选成员 → member_id=0，输入文字直接作为 donor 名称保存（同名同姓按用户输入/摘要区分）
+  const memberId = Number(f.member_id) || 0
+  const payload = {
+    ...f,
+    member_id: memberId,
+    donor: memberId > 0 ? '' : String(f.donor || '').trim(),
+    donor_public: memberId > 0 ? f.donor_public !== false : true
+  }
   try {
     if (f.id) await api.put('/accounts/entries/' + f.id, payload)
     else {
@@ -347,6 +458,19 @@ onMounted(load)
 .amt-in { color: #0a7d3c; font-weight: 600; }
 .amt-out { color: #c0392b; font-weight: 600; }
 .anon { color: #97a0ab; font-size: 12px; }
+.donor-tag { margin-left: 6px; padding: 0 5px; border: 1px solid #e6ded1; border-radius: 8px; font-size: 11px; color: #97a0ab; }
+.donor-picker { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.donor-hint { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: #97a0ab; font-size: 12px; line-height: 1.4; }
+.donor-hint b { color: #5a4632; font-weight: 600; }
+.donor-opt-name { color: #3a2a18; }
+.donor-opt-tag { margin-left: 2px; color: #97a0ab; font-size: 12px; }
+.donor-opt-loading { color: #97a0ab; font-size: 12px; }
+/* 问号帮助：hover/focus 才显示长说明（同名同姓加括号备注/写在摘要里等） */
+.donor-help { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
+              border-radius: 50%; border: 1px solid #c9b48d; color: #9a7b45; background: #fffdf8;
+              font-size: 11px; line-height: 1; font-weight: 700; cursor: help; user-select: none;
+              -webkit-user-select: none; outline: none; flex: 0 0 auto; }
+.donor-help:hover, .donor-help:focus { border-color: #b08840; color: #7a5a22; background: #f7efdf; }
 .muted { color: #c0c4cc; }
 .voucher-box { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .voucher-item { position: relative; }

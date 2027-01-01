@@ -49,7 +49,11 @@ const F = await addMember({ surname: '李', given_name: '快测赘女', generati
 const M = await addMember({ surname: '王', given_name: '快测赘婿', generation: 1, gender: 1, clan_type: '入赘' })
 const C = await addMember({ surname: '王', given_name: '快测赘子', generation: 2, gender: 1, father_id: M.id, mother_id: F.id, rank: '行一' })
 const C2 = await addMember({ surname: '王', given_name: '快测赘孙', generation: 3, gender: 1, father_id: C.id, rank: '行一' })
-console.log('测试数据：', JSON.stringify({ G: G.id, F: F.id, M: M.id, C: C.id, C2: C2.id }))
+// 招赘（不改姓）同样应挂女方线：M2 挂 G（岳父），子女 C3 顺 M2 线
+const F2 = await addMember({ surname: '李', given_name: '快测赘女二', generation: 6, gender: 2, father_id: G.id })
+const M2 = await addMember({ surname: '周', given_name: '快测赘招', generation: 1, gender: 1, clan_type: '招赘' })
+const C3 = await addMember({ surname: '周', given_name: '快测赘招子', generation: 2, gender: 1, father_id: M2.id, mother_id: F2.id, rank: '行一' })
+console.log('测试数据：', JSON.stringify({ G: G.id, F: F.id, M: M.id, C: C.id, C2: C2.id, F2: F2.id, M2: M2.id, C3: C3.id }))
 
 const b = await chromium.launch({ executablePath: CHROME })
 const ctx = await b.newContext({ viewport: { width: 1600, height: 1100 } })
@@ -128,6 +132,24 @@ try {
     const mark = await v.mark()
     const markOk = v.key === 'gentree' ? mark.includes('赘') : (mark.includes('入赘') || mark.includes('入贅'))
     ok(markOk, `${v.label}：入赘标注存在（「${mark}」）`)
+    // 招赘（不改姓）：同样挂女方线（岳父 G），关系标注写「招赘」
+    const m2Count = await page.locator(v.nodeSel(M2.id)).count()
+    ok(m2Count === 1, `${v.label}：招赘者只出现 1 个节点（实际 ${m2Count}）`)
+    const parentM2 = await page.locator(v.nodeSel(M2.id)).first().getAttribute(v.parentAttr).catch(() => null)
+    ok(String(parentM2) === String(G.id), `${v.label}：招赘者挂在岳父 G(${G.id}) 下（${v.parentAttr}=${parentM2}）`)
+    const parentC3 = await page.locator(v.nodeSel(C3.id)).first().getAttribute(v.parentAttr).catch(() => null)
+    ok(String(parentC3) === String(M2.id), `${v.label}：招赘子女挂在招赘者下（${v.parentAttr}=${parentC3}）`)
+    {
+      const sel = v.key === 'tree' ? `.node-mark[data-mid="${M2.id}"][data-type="ruzhui"]`
+        : v.key === 'texttree' ? `.t-node[data-mid="${M2.id}"]`
+          : v.key === 'gentree' ? `.p-node[data-real-mid="${M2.id}"] .p-mark`
+            : `.annot-group[data-mid="${M2.id}"]`
+      const m2mark = v.key === 'tree'
+        ? cleanText((await page.locator(sel).allTextContents().catch(() => [])).join(''))
+        : cleanText(await page.locator(sel).first().textContent().catch(() => ''))
+      const ok2 = v.key === 'gentree' ? m2mark.includes('赘') : (m2mark.includes('招赘') || m2mark.includes('招贅'))
+      ok(ok2, `${v.label}：招赘标注存在（「${m2mark.slice(0, 60)}」）`)
+    }
     // 世代显示：入赘者与妻子同世（岳父+1），子女/孙辈顺排在下（只看 y 坐标）
     const bbG = await box(v.nodeSel(G.id))
     const bbM = await box(v.nodeSel(M.id))
@@ -144,17 +166,20 @@ try {
   await page.goto(BASE + '/demo-dieji', { waitUntil: 'networkidle' })
   await page.waitForTimeout(2500)
   await closeSponsor()
+  // PR #13 书页窗口化：触发 beforeprint 展开全量（打印口径）再找条目
+  await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')))
+  await page.waitForTimeout(900)
   const mCol = page.locator(`.person-col[data-person-key^="${M.id}|"]`).first()
   const gCol = page.locator(`.person-col[data-person-key^="${G.id}|"]`).first()
   ok(await mCol.count() > 0, '牒记式：入赘者有条目')
   if (await mCol.count()) {
-    const rel = cleanText(await mCol.locator('.cell-rel').innerText().catch(() => ''))
-    const detail = cleanText(await mCol.locator('.cell-detail').innerText().catch(() => ''))
+    const rel = cleanText(await mCol.locator('.cell-rel').textContent().catch(() => ''))
+    const detail = cleanText(await mCol.locator('.cell-detail').textContent().catch(() => ''))
     ok(rel.includes('入赘') && !rel.includes('始祖') && !rel.includes('开基祖'), `牒记式：入赘者关系格标「入赘」且不作始祖（实际「${rel}」）`)
     ok(detail.includes('入赘') && detail.includes('快测赘女'), `牒记式：资料格写明入赘某氏（妻某某）（实际「${detail.slice(0, 80)}」）`)
   }
   if (await gCol.count()) {
-    const grel = cleanText(await gCol.locator('.cell-rel').innerText().catch(() => ''))
+    const grel = cleanText(await gCol.locator('.cell-rel').textContent().catch(() => ''))
     ok(grel.includes('始祖'), `牒记式：岳父仍是主根「始祖」（实际「${grel}」）`)
   }
   // 世系图书页（嵌在牒记式里的 DiejiBookPages，需打开「五世一提」弹窗）：入赘者节点存在且带入赘标注

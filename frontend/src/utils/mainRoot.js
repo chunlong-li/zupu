@@ -3,11 +3,11 @@
 // 候选根 = 在本纪（record_type 相同）内没有在册上辈的人：
 //   · 无父无母；
 //   · 或上辈在另一纪（例如内纪第一人，父亲在外纪）—— 传统上也算「本支开基」。
-// 入赘者不算根（不参与主根选择，也不标始祖，见 utils/ruzhui.js）。
+// 入赘/招赘者不算根；出赘者（本姓男出赘外族）也不算根（见 utils/ruzhui.js）。
 // 排序：世代最上（generation 最小）→ 支系后代最多（主支）→ id 最小。
 // 返回：每个纪别的主根 id 集合（大小 0~2）。
 import { lineageParentId } from './lineage.js'
-import { isRuzhui } from './ruzhui.js'
+import { isRuzhui, isChuzhui } from './ruzhui.js'
 
 function recordTypeOf(m) {
   return m && m.record_type === '外纪' ? '外纪' : '内纪'
@@ -44,7 +44,7 @@ export function pickMainRootIds(list) {
   }
   const best = new Map()
   for (const m of arr) {
-    if (!m || isRuzhui(m)) continue
+    if (!m || isRuzhui(m) || isChuzhui(m)) continue
     const id = Number(m.id)
     const pid = lineageParentId(m)
     const dad = pid ? idMap.get(pid) : null

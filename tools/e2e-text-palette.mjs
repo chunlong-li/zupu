@@ -203,7 +203,7 @@ ok(geom.every(x => x.nms.every(n => n.t))) // 姓名文字仍在
 // 配偶不染色：文字仍在、类型标签照旧
 const txtKeeper = await page.evaluate((ids) => ids.map(id => (document.querySelector(`.t-node[data-mid="${id}"]`)?.textContent || '').replace(/\s+/g, '')), [D1.id, S2.id])
 ok(txtKeeper[0].includes('入赘') && !/正配|继配|侧室/.test(txtKeeper[0]), `女儿配偶仍显示「入赘」（不随女儿配色变化）：${txtKeeper[0].slice(0, 40)}`)
-ok(txtKeeper[1].includes('正配') && txtKeeper[1].includes('卒'), `儿子已故配偶仍以「正配（卒）」括注：${txtKeeper[1].slice(0, 40)}`)
+ok(txtKeeper[1].includes('正配') && !txtKeeper[1].includes('正配（卒）') && !txtKeeper[1].includes('（卒）'), `儿子已故配偶不再出「（卒）」括注（PR #9 口径）：${txtKeeper[1].slice(0, 40)}`)
 await shot('text-color-01-four-nodes.png')
 
 // 放大一档近景

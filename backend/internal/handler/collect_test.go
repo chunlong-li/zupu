@@ -224,3 +224,66 @@ func TestCollectTokenExpiryAndLimit(t *testing.T) {
 		t.Fatalf("第 3 次应限流并返回等待秒数")
 	}
 }
+
+// 采集表单的配偶婚配类型（女儿配偶 son_in_law_type）：提交→审核→落库保留；
+// 男性成员提交的配偶按后端性别兜底清空（不落库）。
+func TestCollectSpouseSonInLawType(t *testing.T) {
+	_, database := newGenerationTestEnv(t)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("role", RoleSuperAdmin)
+		c.Set("user_id", 1)
+		c.Set("username", "tester")
+		c.Next()
+	})
+	h := &CollectHandler{DB: database}
+	d := &DraftHandler{DB: database}
+	r.POST("/api/collect-tokens", h.CreateToken)
+	r.POST("/api/collect/:token/submit", h.Submit)
+	r.POST("/api/drafts/:id/review", d.ReviewDraft)
+
+	w := collectJSON(t, r, http.MethodPost, "/api/collect-tokens", `{"note":"婚配","expires_days":30}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("生成 token 失败 %d: %s", w.Code, w.Body.String())
+	}
+	var tok CollectToken
+	_ = json.Unmarshal(w.Body.Bytes(), &tok)
+
+	payload := `{
+		"surname":"李","given_name":"采女","gender":2,"generation":21,
+		"spouses":[
+			{"surname":"王","given_name":"招","type":"正配","son_in_law_type":"招赘"},
+			{"surname":"周","given_name":"赘","type":"正配","son_in_law_type":"入赘"}
+		]
+	}`
+	w = collectJSON(t, r, http.MethodPost, "/api/collect/"+tok.Token+"/submit", payload)
+	if w.Code != http.StatusOK {
+		t.Fatalf("提交失败 %d: %s", w.Code, w.Body.String())
+	}
+	var draftID int64
+	database.QueryRow(`SELECT id FROM edit_drafts WHERE entity_type='member' AND status='pending' ORDER BY id DESC LIMIT 1`).Scan(&draftID)
+	if draftID == 0 {
+		t.Fatal("未生成草稿")
+	}
+	w = collectJSON(t, r, http.MethodPost, "/api/drafts/"+itoa(draftID)+"/review", `{"action":"approve"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("审核失败 %d: %s", w.Code, w.Body.String())
+	}
+	rows, err := database.Query(`SELECT COALESCE(s.name,''), COALESCE(s.type,''), COALESCE(s.son_in_law_type,'') FROM spouses s JOIN members m ON m.id=s.member_id WHERE m.name='李采女' ORDER BY s.sort_order, s.id`)
+	if err != nil {
+		t.Fatalf("查询配偶失败：%v", err)
+	}
+	defer rows.Close()
+	got := []string{}
+	for rows.Next() {
+		var name, typ, sil string
+		if err := rows.Scan(&name, &typ, &sil); err != nil {
+			t.Fatalf("扫描失败：%v", err)
+		}
+		got = append(got, name+":"+typ+":"+sil)
+	}
+	if len(got) != 2 || got[0] != "王招:正配:招赘" || got[1] != "周赘:正配:入赘" {
+		t.Fatalf("女儿配偶婚配类型落库不对：%v", got)
+	}
+}

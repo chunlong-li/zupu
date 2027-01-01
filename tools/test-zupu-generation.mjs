@@ -10,11 +10,20 @@ if (i0 < 0 || i1 < 0) { console.error('❌ 无法从 index.html 提取世代推�
 const src = html.slice(i0, i1)
 
 function run(tree, famSur = '') {
+  // PR #14 起字辈派语支持「起始世代」：抽取的 computeGenerations/genTitle 会调 zbStart()/ziAtGen()
+  const zbStart = () => {
+    const v = Math.trunc(Number(tree && tree.zibeiStart))
+    return (Number.isFinite(v) && v >= 1) ? v : 1
+  }
+  const ziAtGen = (gen, list) => {
+    const zb = Array.isArray(list) ? list : (Array.isArray(tree.zibei) ? tree.zibei : [])
+    return zb[gen - zbStart()] || ''
+  }
   const fn = new Function(
-    'treeData', 'FAM_SUR', 'genLabel', 'genOffset', 'findParent', 'dispName',
+    'treeData', 'FAM_SUR', 'genLabel', 'genOffset', 'findParent', 'dispName', 'zbStart', 'ziAtGen',
     src + '\nreturn { computeGenerations, genTitle };'
   )
-  return fn(tree, famSur, g => g + '代', () => 0, () => null, s => s)
+  return fn(tree, famSur, g => g + '代', () => 0, () => null, s => s, zbStart, ziAtGen)
 }
 
 let failed = 0
@@ -32,7 +41,7 @@ const ZB = ['高', '瞻', '祁', '见', '祐']
 {
   const tree = { id: 'root', name: '李氏', zibei: ZB, children: [
     node('a', '李大山', { gen: 1, children: [
-      node('b', '李见山', { gen: 2, children: [
+      node('b', '李见山', { gen: 2, gw: '见', children: [
         node('c', '李瞻山', { children: [node('d', '李祁远')] }),
       ] }),
     ] }),
@@ -91,7 +100,7 @@ const ZB = ['高', '瞻', '祁', '见', '祐']
 {
   const tree = { id: 'root', name: '李氏', zibei: ZB, children: [
     node('a', '李大山', { gen: 1, children: [node('b', '李见山', { gen: 2 })] }),
-    node('p', '李远', { children: [node('q', '李见远')] }),   // 本支无世系锚点，子名含「见」
+    node('p', '李远', { children: [node('q', '李见远', { gw: '见' })] }),   // 本支无世系锚点，子名字辈字段填「见」
     node('r', '李见山'),                                       // 另一支无父系信息 → 字辈回退
   ] }
   const { computeGenerations } = run(tree, '李')

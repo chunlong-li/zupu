@@ -2,18 +2,11 @@
   <div class="chuizhu" ref="rootRef" :class="{ 'bind-on': bind }">
     <div class="toolbar">
       <span class="serif title">蘇氏垂珠體</span>
-      <!-- 譜書自定義文案（修次／堂號／內封面標題）一律收進彈窗；
-           工具列只留這一個入口，綁定仍是原有的 v-model（xiuci / tanghao），預覽即時生效。 -->
-      <el-button size="small" class="no-print" @click="customOpen = true">✏️ 自定義</el-button>
-
-            <span class="hint">世系圖</span>
-      <el-switch v-model="showWushi" size="small" class="no-print" />
-      <span class="hint">目錄排序</span>
-      <el-switch v-model="tocEditing" size="small" class="no-print" />
-      <span class="hint">配偶名稱</span>
-      <el-switch v-model="spouseShowName" size="small" class="no-print" @change="onSpouseShowNameChange" />
-      <span class="hint">無母歸正配</span>
-      <el-switch v-model="motherDefault" size="small" class="no-print" @change="onMotherDefaultChange" />
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
+      <!-- 譜書設定（修次／堂號／內封面／牌記／配偶名稱／無母歸正配／目錄顯示・排序）一律收進「谱书设置」弹窗；
+           工具列只留這一個入口。世系圖章節的顯示與否改由彈窗內「目錄顯示・排序…」勾選，
+           不再另設「世系圖」開關（目錄裡勾掉即不排進譜書、隱藏設定仍存伺服器）。 -->
+      <el-button size="small" class="no-print" @click="customOpen = true">谱书设置</el-button>
       <span class="hint">裝訂</span>
       <el-switch v-model="bind" size="small" />
       <span class="hint">邊距</span>
@@ -41,10 +34,10 @@
       </div>
     </el-dialog>
 
-    <!-- 自定義（譜書文案）：從工具列收進來的輸入項。
-         v-model 仍直接綁原變數 → 彈窗開著時下方書頁就即時跟著變；關閉時把改動存回伺服器設定。
+    <!-- 谱书设置（原「✏️ 自定義」）：譜書文案 + 配偶名稱 / 無母歸正配開關 + 目錄顯示・排序入口。
+         v-model 仍直接綁原變數 → 彈窗開著時下方書頁就即時跟著變；關閉時把改動一起存回伺服器設定。
          不參與打印：工具列整條被 @media print 隱藏，彈窗另帶 no-print + append-to-body。 -->
-    <el-dialog v-model="customOpen" title="✏️ 自定義" width="470px" class="no-print" modal-class="no-print" append-to-body
+    <el-dialog v-model="customOpen" title="谱书设置" width="470px" class="no-print" modal-class="no-print" append-to-body
                :close-on-click-modal="true" @close="saveCustom">
       <el-form label-width="100px" label-position="left" size="small">
         <el-form-item label="修次">
@@ -82,9 +75,85 @@
         <div class="cz-tip" style="margin:-2px 0 2px 100px">
           牌記四行都留空 = 用上面的預設（堂號／修次／歲次干支／X堂藏板）；算出空串的行不顯示，不會留空白行。
         </div>
+
+        <div class="cz-sec">譜書顯示</div>
+        <el-form-item label="配偶名稱">
+          <div class="cz-switch-row">
+            <el-switch v-model="spouseShowName" size="small" class="cz-switch-spouse" />
+            <span class="cz-tip" style="margin-top:0">開 = 配偶顯示本人姓名（如「王秀蘭」）；關 = 傳統「王氏」</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="已故書「公諱」">
+          <div class="cz-switch-row">
+            <el-switch v-model="bookHuigong" size="small" class="cz-switch-huigong" />
+            <span class="cz-tip" style="margin-top:0">開 = 行傳已故者姓名寫「公諱某某」（女寫「諱某某」）；<b>在世者只寫名，絕不加</b>；關 = 舊樣</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="無母歸正配">
+          <div class="cz-switch-row">
+            <el-switch v-model="motherDefault" size="small" class="cz-switch-mother" />
+            <span class="cz-tip" style="margin-top:0">子女沒填生母時：單配偶自動歸她 / 多配偶歸正配（預設關）</span>
+          </div>
+        </el-form-item>
+
+        <div class="cz-sec">目錄顯示・排序</div>
+        <el-form-item label="章節">
+          <div class="cz-units-bar">
+            <el-button size="small" class="cz-units-btn" :disabled="!chapterUnits.length" @click="openUnitsDialog">目錄顯示・排序…</el-button>
+            <el-tooltip :content="HELP_UNITS_MAIN" placement="top" :trigger="['hover', 'focus']"
+                        :popper-style="{ maxWidth: '360px', lineHeight: '1.6', fontSize: '12px' }">
+              <span class="cz-help cz-help-units" tabindex="0" role="button" aria-label="目錄顯示・排序說明">?</span>
+            </el-tooltip>
+            <span class="cz-tip" style="margin-top:0">{{ hiddenSummary }}</span>
+          </div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button type="primary" @click="customOpen = false">完成</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 目錄顯示・排序（章節多選＋拖動排序）：列出目前這本書裡實際有的章節（與目錄一致的 unit，按目前書序），
+         勾選 = 顯示、拖動/↑↓ = 章節順序；確定才同時存 settings.suzhu_hidden_units 與 settings.book_order，取消不改。
+         不參與打印（no-print + append-to-body）。 -->
+    <el-dialog v-model="unitsOpen" title="目錄顯示・排序" width="520px" class="no-print"
+               modal-class="no-print" append-to-body :close-on-click-modal="false" @close="onUnitsDialogClose">
+      <div class="cz-unit-actions">
+        <el-button size="small" @click="selectAllUnits">全選</el-button>
+        <el-button size="small" @click="selectNoUnits">全不選</el-button>
+        <el-tooltip :content="HELP_UNITS_DIALOG" placement="top" :trigger="['hover', 'focus']"
+                    :popper-style="{ maxWidth: '360px', lineHeight: '1.6', fontSize: '12px' }">
+          <span class="cz-help cz-help-units-dialog" tabindex="0" role="button" aria-label="目錄顯示・排序說明">?</span>
+        </el-tooltip>
+        <span class="cz-tip" style="margin-top:0">已選 {{ unitsSelected.length }}／{{ unitsRows.length }} 章</span>
+      </div>
+      <div class="cz-unit-list">
+        <div v-for="(c, i) in unitsRows" :key="c.unit" class="cz-unit-row"
+             :class="{ 'is-dragging': dragUnitIdx === i,
+                       'drop-before': dragOverUnitIdx === i && dragUnitIdx !== i && !dragAfter,
+                       'drop-after': dragOverUnitIdx === i && dragUnitIdx !== i && dragAfter }"
+             draggable="true"
+             @dragstart="onUnitDragStart(i, $event)" @dragenter.prevent="onUnitDragOver(i, $event)"
+             @dragover.prevent="onUnitDragOver(i, $event)"
+             @drop.prevent="onUnitDrop(i)" @dragend="onUnitDragEnd">
+          <span class="cz-unit-handle" title="按住拖動排序" aria-hidden="true">⋮⋮</span>
+          <el-checkbox :model-value="unitsSelected.includes(c.unit)" class="cz-unit-item"
+                       @change="(v) => setUnitChecked(c.unit, v)">
+            <span class="cz-unit-name">{{ c.name }}</span>
+            <span v-if="c.note" class="cz-unit-note">{{ c.note }}</span>
+          </el-checkbox>
+          <span class="cz-unit-move">
+            <el-button size="small" text class="cz-unit-move-btn" :disabled="i === 0"
+                       title="上移" aria-label="上移" @click.stop="moveUnit(i, -1)">↑</el-button>
+            <el-button size="small" text class="cz-unit-move-btn" :disabled="i === unitsRows.length - 1"
+                       title="下移" aria-label="下移" @click.stop="moveUnit(i, 1)">↓</el-button>
+          </span>
+        </div>
+      </div>
+      <div v-if="!unitsSelected.length" class="cz-warn">至少保留一章：不能把全部章節都隱藏（請至少勾選一項）。</div>
+      <template #footer>
+        <el-button @click="unitsOpen = false">取消</el-button>
+        <el-button type="primary" :disabled="!unitsSelected.length" @click="saveUnitsDialog">確定</el-button>
       </template>
     </el-dialog>
 
@@ -178,14 +247,9 @@
                   <div class="toc-title">目錄</div>
                   <div class="toc-list">
                     <div class="toc-row" v-for="(e, ei) in tocEntries" :key="'toc' + ei"
-                         :class="{ 'toc-clickable': !tocEditing && e.pageNo != null,
-                                   'toc-drag': tocEditing, 'toc-drag-over': dragOverUnit === e.unit && dragUnit !== e.unit }"
-                         :draggable="tocEditing"
-                         :title="tocEditing ? '按住拖动可调整章节顺序' : (e.pageNo != null ? ('点击跳转到第 ' + e.pageNo + ' 页') : '')"
-                         @dragstart="onTocDragStart(e)" @dragover.prevent="onTocDragOver(e)"
-                         @drop.prevent="onTocDrop(e, $event)" @dragend="onTocDragEnd"
-                         @click="tocEditing ? null : jumpToPage(e.pageNo)">
-                      <span v-if="tocEditing" class="toc-handle">⋮⋮</span>
+                         :class="{ 'toc-clickable': e.pageNo != null }"
+                         :title="e.pageNo != null ? ('点击跳转到第 ' + e.pageNo + ' 页') : ''"
+                         @click="jumpToPage(e.pageNo)">
                       <span class="toc-name">{{ e.name }}</span>
                       <span class="toc-note" v-if="e.note">（{{ e.note }}）</span>
                       <span class="toc-dots"></span>
@@ -210,11 +274,11 @@
 
         <!-- 正式渲染：分頁後的版面（垂珠體頁 + 行傳頁，頁碼連續）。世系圖按章節順序插在其中。 -->
         <template v-for="(sh, si) in sheets" :key="'s' + si">
-        <div v-if="si === wushiPos && showWushi && sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
+        <div v-if="si === wushiPos && wushiShown && sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
           <DiejiBookPages embedded :compact="true" :tanghao="tanghao" :spouse-show-name="spouseShowName"
                               :infer-mother="motherDefault"
                               :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
-                              @pages="wushiCount = $event" />
+                              @pages="onWushiPages" />
         </div>
         <div class="sheet" :data-page="sh.pageNo" :data-page-no="sh.pageNo"
                :class="{ 'page-flash': highlightPageNo === sh.pageNo,
@@ -304,7 +368,7 @@
                          :data-spouse="p.spouse ? '1' : null">
                       <div class="p-gen" :class="{ filled: p.gen }">{{ p.gen ? cnNum(p.gen) + '世' : '' }}</div>
                       <div class="p-rel"><span class="rel2" v-if="relParts(p.rel).f" :style="{ fontSize: relFs(p.rel) }"><span class="rel2-f">{{ relParts(p.rel).f }}</span><span class="rel2-r" v-if="relParts(p.rel).r">{{ relParts(p.rel).r }}</span></span></div>
-                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span></div>
+                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : entryNameFont(p)"><span class="p-v">{{ entryName(p) }}</span></div>
                       <div class="p-text"><TcyText :text="p.text" /><span v-if="p.src" class="p-src"><TcyText :text="p.src" /></span></div>
                     </div>
                     <div v-for="b in sh.leftBlank" :key="'blb' + b" class="p-col blank">
@@ -319,7 +383,7 @@
                          :data-spouse="p.spouse ? '1' : null">
                       <div class="p-gen" :class="{ filled: p.gen }">{{ p.gen ? cnNum(p.gen) + '世' : '' }}</div>
                       <div class="p-rel"><span class="rel2" v-if="relParts(p.rel).f" :style="{ fontSize: relFs(p.rel) }"><span class="rel2-f">{{ relParts(p.rel).f }}</span><span class="rel2-r" v-if="relParts(p.rel).r">{{ relParts(p.rel).r }}</span></span></div>
-                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : null"><span class="p-v">{{ p.name }}</span></div>
+                      <div class="p-name" :style="p.spouse ? { fontSize: spouseNameFont(p.name) } : entryNameFont(p)"><span class="p-v">{{ entryName(p) }}</span></div>
                       <div class="p-text"><TcyText :text="p.text" /><span v-if="p.src" class="p-src"><TcyText :text="p.src" /></span></div>
                     </div>
                     <div v-for="b in sh.rightBlank" :key="'brb' + b" class="p-col blank">
@@ -461,7 +525,7 @@
                         <div v-else class="bd-ph">{{ (sh.bio.name || '傳').slice(0, 1) }}</div>
                       </div>
                       <div class="bd-name">
-                        {{ sh.bio.name }}
+                        {{ bioDisplayName(sh.bio) }}
                         <span class="bd-zihao" v-if="bioZiHao(sh.bio)">{{ bioZiHao(sh.bio) }}</span>
                       </div>
                       <div class="bd-meta" v-if="bioInfoLine(sh.bio)">{{ bioInfoLine(sh.bio) }}</div>
@@ -528,14 +592,14 @@
         </template>
 
         <!-- 世系圖（五世一提）排在最後一章時，插在 sheets 之後 -->
-        <div v-if="showWushi && sheets.length && wushiPos >= sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
+        <div v-if="wushiShown && sheets.length && wushiPos >= sheets.length" class="wushi-sheet" :style="{ zoom: zoomScale }">
           <DiejiBookPages embedded :compact="true" :tanghao="tanghao" :spouse-show-name="spouseShowName"
                               :infer-mother="motherDefault"
                               :page-no-base="wushiStartPage" :highlight-page="highlightPageNo"
-                              @pages="wushiCount = $event" />
+                              @pages="onWushiPages" />
         </div>
 
-        <!-- 牌記（版權頁）：全書末頁 —— 四行小字（堂號／修次／紀年／藏板），四行都可在「✏️ 自定義」改；
+        <!-- 牌記（版權頁）：全書末頁 —— 四行小字（堂號／修次／紀年／藏板），四行都可在「谱书设置」改；
              留空 = 回落原預設（堂號／修次／歲次干支／X堂藏板），算出空串的行不渲染。
              與封面、內封、目錄同屬「書衣之外」：不進 sheets 模型、不佔正文頁號、不列進目錄
              （實物牌記就印在末頁/內封背面，從不出現在目錄裡）。 -->
@@ -584,6 +648,8 @@ import { fetchShrineGrave } from '../utils/shrineGrave'
 import EventsPage from '../components/book/EventsPage.vue'
 import TcyText from '../components/TcyText.vue'
 import { sliceVerticalText } from '../utils/verticalText'
+import { cnNum, bioChildGroups } from '../utils/chuizhuChildGroups'
+import { rankNum } from '../utils/rank'
 
 // 條首小字「某公第幾子」→ 固定兩段：{ f: 父名＋公, r: 行第 }（缓存，模板每格只解析一次）
 const relPartCache = new Map()
@@ -609,10 +675,11 @@ function relFs(rel) {
 
 // ===== 行傳「成員資料」：固定格 + 統一固定字號 + 寫滿換格（流式接寫）=====
 // 格＝一列（`.p-col`）：外框 59.3 × 1084.7px（半頁 12 列 × 2 ＝ 每頁 24 格；版心／書耳／頁碼一律不動）。
-// 格內四段固定：世次 34 ＋ 關係 74 ＋ 名諱 90 ＋ 正文（剩餘 886.7，扣上下 padding 12 ＝ 可用高 877）。
+// 格內四段固定：世次 34 ＋ 關係 74 ＋ 名諱 116 ＋ 正文（剩餘 860.7，扣上下 padding 12 ＝ 可用高 851）。
 // 統一資料字號 24px、line-height 1.25（豎排：每字縱向步長 ≈ 1.0 字號、每列橫向節距 ＝ 1.25 字號）。
-// 實測 24px 每字縱向步長 ≈ 24.1~24.3px → 每格 36 字（36×24.3＝875 ≤ 877；37 字會折到第二列 → 橫向溢出，故取 36）。
-// 一人文字超過 36 字 → 後面的字直接接寫進下一格；續格不重複表頭（世次/關係/名諱留空），
+// 實測 24px 每字縱向步長 ≈ 24.1~24.3px；名諱格 90→116 後可用高 877→851 → cap 36→35，
+// 再由 verifyBioCells 按真實 DOM 溢出自動收緊（實測收到 33~34 字）；超出的字直接接寫進下一格。
+// 一人文字超過該容量 → 後面的字直接接寫進下一格；續格不重複表頭（世次/關係/名諱留空），
 // 正文照樣自表頭下同一高度起排；**不加任何「接上／續」標記**（屬主口徑）。
 // 一人寫完 → 下一人另起一格；短文不滿格就留白（與參考圖「少一」那格一致）。
 // 世次帶（黑條 `X世`）只出現在每人第一格（chunk 0）。
@@ -689,11 +756,12 @@ const A3_W = 1587 // A3 横版 420mm ≈ 1587px（96dpi）
 const MEMBER_GAP = 10
 const BIO_UNITS = 12   // 行傳每個半頁的列單元數（每人按小傳長短佔 1~N 個單元）
 const BIO_REL_H = 74   // 行傳「世次」格高
-const BIO_NAME_H = 90  // 行傳「姓名」格高
+const BIO_NAME_H = 116 // 行傳「姓名」格高（2027-01-01：90→116，容 4 字 26px「公諱張三」單列不裁字）
 
 const loading = ref(false)
 const rawPages = ref([]) // 接口返回的原始頁
 const sourceMap = ref({})   // memberId → 資料來源腳注（'據：…；…'；無來源則無此鍵）
+const hasAncestors = computed(() => (rawPages.value || []).some(pg => (pg.generations || []).some(g => (g.members || []).some(m => m.direct_ancestor)))) // 房支筛选带直系祖先链时界面注明
 const sheets = ref([])   // 分頁後的版面（封面之後：垂珠體頁 + 行傳頁）
 const bioPageMap = ref({}) // memberId → 該人行傳所在頁碼（圖上諸子頁碼 / 點擊跳轉）
 // 祠宇志/茔墓志：每个祠宇一页正文；有图再加一页图版；每座茔墓一页。无数据 → 空数组（不生成页/目录行）。
@@ -798,21 +866,44 @@ const zoomScale = computed(() => effPct.value / 100)
 const renderCount = ref(3)
 const sheetH = ref(1123)
 const exportOpen = ref(false)
-const showWushi = ref(true)    // 五世一提（緊湊）版塊：工具列開關。2026-11-24 版式重做达标后默认开（属主发布 1.4.1.1124.6）
 const wushiCount = ref(0)     // 五世一提書頁數（由書頁版組件排版後回報）
+// 世系圖章節的顯示與否已不再設工具列開關：目錄裡（settings.suzhu_hidden_units）勾掉即不排進譜書，
+// 隱藏設定仍留在伺服器（與其他章節同一套機制，見 wushiShown）。
 const wushiStartPage = ref(1)  // 世系圖起始頁（由章節順序算出，不再固定放最後）
 const wushiPos = ref(0)        // 世系圖插在 sheets 的第幾頁之前（0 = 最前）
 const wushiPagesUsed = ref(-1) // 上次排版時世系圖佔了幾頁（回報數變了要重排）
-// ===== 章節順序（目錄拖動排序，2026-11-24 屬主定：真改頁序）=====
+// 世系圖子組件重掛（sheets 重建）時會先報 0（還在取數/排版）再報真實頁數。
+// 這個暫態 0 若寫進 wushiCount，buildSheets 會用 0 算頁碼/位置 → 又要重排 → 無限重掛。
+// 所以已有頁數時忽略 0；真正沒有成員（首次或重建後 used 仍為 0）照常接受。
+function onWushiPages(n) {
+  if (n === 0 && wushiPagesUsed.value > 0) return
+  wushiCount.value = n
+}
+// ===== 章節順序（2026-11-24 屬主定：真改頁序；入口已合併進「谱书设置 → 目錄顯示・排序」彈窗）=====
 const bookOrder = ref([])      // unit key 列表（含 'gallery:<i>'），空 = 用自然順序
-const tocEditing = ref(false)  // 目錄排序模式（此模式下點條目不跳頁，只拖動）
+// ===== 目錄顯示（隱藏章節；settings.suzhu_hidden_units）=====
+// hiddenUnitKeys = 已保存的「要隱藏」unit key（未知 key 原樣保留，渲染時自然被忽略）；
+// chapterUnits / unitsSelected / unitsOrder 只服務多選彈窗（章節清單由 buildSheets 每次排完「未過濾」的書頁算出）。
+const hiddenUnitKeys = ref([])
+const chapterUnits = ref([])    // [{ unit, name, note }]，按目前書序，含目前被隱藏的章節
+const unitsOpen = ref(false)
+const unitsSelected = ref([])   // 彈窗臨時勾選（勾上 = 顯示）
+const unitsOrder = ref([])      // 彈窗臨時順序（unit key；確定才存 book_order）
+const dragUnitIdx = ref(-1)     // 彈窗內拖動：被拖行的下標
+const dragOverUnitIdx = ref(-1) // 彈窗內拖動：目前懸停行的下標
+const dragAfter = ref(false)    // 懸停在下半 = 插到該行之後
+const wushiShown = computed(() => !hiddenUnitKeys.value.includes('wushi'))
 // 譜書「配偶名稱」開關（伺服器設定，預設關）：關 = 傳統「王氏」；開 = 配偶本人姓名「王秀兰」。
 // 只影響譜書渲染（垂珠體圖上配偶列 / 行傳配偶列 / 世系圖配偶列），不影響成員管理與世系圖頁。
+// 開關已收進「谱书设置」彈窗（原在工具列）；關閉彈窗/按目錄確定時與其他設定一起保存。
 const spouseShowName = ref(false)
+const bookHuigong = ref(true)   // 谱书已故者写「公諱/諱」：默认开（老库没有该键时也是开）；关=旧样
+const savedBookHuigong = ref(true)
+const savedSpouseShowName = ref(false)   // 伺服器上的目前值（判斷有沒有改過）
 // 無母歸正配（伺服器設定，預設關）：子女沒填生母時，單配偶自動歸她 / 多配偶歸正配。只影響連線分組。
+// 開關已收進「谱书设置」彈窗（原在工具列／系統設置），避免重複兩套入口。
 const motherDefault = ref(false)
-const dragUnit = ref('')
-const dragOverUnit = ref('')
+const savedMotherDefault = ref(false)
 // 書頁版用的成員：直接摊平宿主已取到的 /members/chuizhu 分頁資料（同一房支/分支口徑）
 const bookMembers = computed(() => {
   const flat = []
@@ -1029,8 +1120,7 @@ let panSuppressClick = false
 let panSuppressTimer = 0
 function isPanInteractive(t) {
   if (!t || !t.closest) return false
-  if (t.closest('input, textarea, select, button, a, [contenteditable="true"], .toc-handle')) return true
-  if (tocEditing.value && t.closest('.toc-row, [draggable="true"]')) return true
+  if (t.closest('input, textarea, select, button, a, [contenteditable="true"]')) return true
   return false
 }
 function onPanDown(e) {
@@ -1080,7 +1170,6 @@ function onPanClickCapture(e) {
   }
 }
 function onPanDragStart(e) {
-  if (tocEditing.value && e.target && e.target.closest && e.target.closest('.toc-row')) return
   e.preventDefault()
 }
 const tanghao = ref('')
@@ -1107,8 +1196,13 @@ const familyTitle = computed(() => {
 const bookTitle = computed(() => familyTitle.value)
 const coverTitle = computed(() => familyTitle.value)
 
-// ===== 譜書自定義文案（工具列「✏️ 自定義」彈窗）=====
+// ===== 谱书设置（工具列「谱书设置」彈窗；原「✏️ 自定義」）=====
 const customOpen = ref(false)
+// 目錄顯示・排序的長說明改收進問號（?）tooltip，不佔彈窗版面：
+//   HELP_UNITS_MAIN   = 谱书设置彈窗裡「目錄顯示・排序…」按鈕旁的 ?
+//   HELP_UNITS_DIALOG = 目錄顯示・排序彈窗裡的 ?
+const HELP_UNITS_MAIN = '點「目錄顯示・排序…」可勾選要顯示的章節（預設全選），並按住 ⋮⋮ 上下拖動（或按 ↑↓）調整章節順序；取消勾選的章節不會排進譜書，順序與顯示確定後一起保存（頁碼、目錄、世系圖位置都會按新的順序與顯示重排）。'
+const HELP_UNITS_DIALOG = '取消勾選的章節不排進譜書；按住左側 ⋮⋮ 拖動（觸屏/不方便拖動時用右側 ↑↓）調整章節順序。頁碼、目錄、世系圖插入位置都按新的順序與顯示重排；設定存在伺服器，下次打開仍回顯，重新整理也有效。至少保留一章（不能全部取消）。'
 // 內封面（書名頁）標題：留空 = 用預設 coverTitle（房支名＋支譜／姓氏＋氏家譜）。
 // 只影響內封頁那一行横排書名，封面/書耳/版心仍用 coverTitle（屬主 2026-12-02 需求）。
 const innerCoverTitle = ref('')
@@ -1165,7 +1259,8 @@ function splitCol(text) {
   return sliceVerticalText(text, DETAIL_PER_COL)
 }
 // 圖上配偶列文案：關 = 後端既有「配王氏 / 女婿王氏」；開 = 「配王秀兰」。
-// 關係字由後端下發：女性成員（女兒）的配偶是 入赘/女婿（未標=女婿），男性配偶沿用配/繼配/側室；
+// 五世一圖（世系圖）用 chart_rel 老口徑：女性成員（女兒）的配偶是 入赘/女婿（未標=女婿）；
+// 行傳才用 rel（女兒配偶 適 / 入赘）。男性配偶兩者都是 配/繼配/側室。
 // 括注只補婚姻狀態（入赘/女婿 已在關係字裡，不重複）。
 // 用後端同時下發的 personal_name，切換開關時不必重新請求接口，直接重排即可。
 function spouseBookText(m) {
@@ -1175,7 +1270,7 @@ function spouseBookText(m) {
   return sps.map((s) => {
     const n = s.personal_name || s.name || ''
     const mark = spouseMaritalMark(s)
-    return n ? (s.rel || '配') + n + spouseMaritalSuffix(s, mark) : ''
+    return n ? (s.chart_rel || s.rel || '配') + n + spouseMaritalSuffix(s, mark) : ''
   }).join('')
 }
 function fields(m) {
@@ -1193,10 +1288,17 @@ function fields(m) {
 // 行傳成員格正文：字號。生卒。葬地。生平（子女另起一列）
 function bioText(m) {
   const a = []
-  if (m.zihao) a.push(m.zihao)
+  // 名—字—號—行：字號與行第合為一段（「字X　號Y　行一」），與譜例一致；
+  // 名在姓名格（已故者加「公諱/諱」），行第未填就不出。
+  const zihao = []
+  if (m.zihao) zihao.push(m.zihao)
+  if (m.rank) zihao.push(rankText(m.rank))
+  if (zihao.length) a.push(zihao.join('　'))
   // 遷居外地失聯：生殁葬「缺啥補啥 + 失考」（確知項不重複列）；其餘照常
   if (m.lost_contact) a.push(lostTxt(m))
   else if (m.birth_death) a.push(m.birth_death)
+  // 未嫁而卒：後端按「女 + 已故 + 無配偶 + 無子女」判定，只在拿得準時注「未字」
+  if (m.never_married) a.push('未字')
   if (m.burial) a.push(m.burial)
   // 出繼/入繼/養子（嗣父、養父）
   if (m.adopt) a.push(m.adopt)
@@ -1208,13 +1310,6 @@ function bioText(m) {
   return a.join('。')
 }
 
-// 行傳「生几子」列（單獨一列，上面三格空白，最下一格）：生子N　諸子名
-function childText(m) {
-  const sons = m.sons || []
-  if (!sons.length) return ''
-  return '生子' + cnNum(sons.length) + '　' + sons.map((s) => s.name).join('　')
-}
-
 // 行傳配偶格正文：生卒。生平
 function spouseText(s) {
   const a = []
@@ -1223,22 +1318,29 @@ function spouseText(s) {
   return a.join('。')
 }
 
-// 行傳配偶名豎排字號：名諱格固定 90px 高，2~3 字沿用 26px；4 字以上按字數收一檔，
-// 保證「公孙大娘」這類 4 字名（開關打開後才出現）不裁字、不溢出格線。
-function spouseNameFont(name) {
-  const n = Array.from(String(name || '')).length
-  if (n >= 6) return '14px'
-  if (n >= 5) return '16px'
-  if (n >= 4) return '18px'
-  return ''
+// ===== 姓名格（行傳名諱格）字號：按字數分檔，4 字以內一律 26px，5 字起逐檔縮小 =====
+// 2027-01-01 屬主：「公諱張三」4 字按 3 字大小來（不再縮到 18px），5/6…字才縮小。
+// 格高 90 → 116px（content 114px；下框 2px）：豎排 n 字 ＝ n×字號 ＋ n×字距 2px（Chrome 對末字也計字距）
+// ＋ 上下 padding 0（.p-v 改為 padding: 0 2px）→ 4 字×26px ＝ 104＋8 ＝ 112 ≤ 114（餘白 2px）。
+// 5 字起取「放得下的最大整數字號」：5→20、6→17、7→14、8→12、9→10、10→9、11+→8
+// （再長就靠豎排自然折第二列，格子 57px 寬仍放得下 2 列，不裁字）。2 字/3 字檔位不變（26px）。
+const NAME_FIT_H = 114        // 名諱格可用縱向高（116px 格高 − 2px 下框）
+const NAME_MAX_FS = 26        // 2~4 字同檔（＝ 3 字大小）
+const NAME_MIN_FS = 8         // 超長名保底；再長由豎排自然折列
+function nameFitFontSize(n) {
+  if (n <= 4) return NAME_MAX_FS
+  return Math.max(NAME_MIN_FS, Math.floor((NAME_FIT_H - 2 * n) / n))
 }
-
-// 中文數字（書耳分頁 / 行傳世次）
-function cnNum(n) {
-  const d = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
-  if (n <= 10) return d[n]
-  if (n < 20) return '十' + d[n - 10]
-  return d[Math.floor(n / 10)] + '十' + (n % 10 ? d[n % 10] : '')
+// 回傳 style 物件（≤4 字回 null ＝ 沿用 CSS 預設 26px）
+function nameFitFont(name) {
+  const n = Array.from(String(name || '')).length
+  if (n <= 4) return null
+  return { fontSize: nameFitFontSize(n) + 'px' }
+}
+// 行傳配偶名：與成員名同一檔規則（≤4 字 26px、5 字起縮小）；配偶名不帶公諱前綴
+function spouseNameFont(name) {
+  const st = nameFitFont(name)
+  return st ? st.fontSize : ''
 }
 
 // ===== 名人傳記：一篇一頁（正文超長自動續頁 —— 寧可多一頁，也絕不裁字） =====
@@ -1261,8 +1363,17 @@ const PH_CHARS_PER_COL = 48   // 每列字數（21px/行高30px、letter-spacing
 const PH_CAP_SAFETY_CHARS = 1
 const articles = ref([])
 const prefaceStat = ref({ pages: 0, arts: {}, catFrom: {}, catTo: {} })
+// 凡例用字说明（自动附在「凡例」分类末尾；用户自己已写「生曰名…」时不重复加）：
+// 内容遵循谱例：生曰名/殁曰諱、公諱只给已故者、名—字—號—行、配/繼配/再繼配/三繼配、
+// 側室不入配列、女適/再適/未字；并注明本谱保持「正配」不称元配/原配。
+const USAGE_NOTE_TITLE = '用字說明'
+const USAGE_NOTE_TEXT = '生曰名，歿曰諱；已故者行傳書「公諱某某」（女書「諱某某」），在世者只書名，不加諱、公。名之下以字、號、行第為序。娶妻書「配」不書「娶」：初娶書「配」，繼娶書「繼配」，再繼書「再繼配」、三繼書「三繼配」；側室別書「側室」，不入配列。女適書「適」，再嫁書「再適」，未嫁而卒書「未字」。本譜正配即元配，不另立「元配」「原配」之名。'
 const articleList = computed(() => {
   const list = (articles.value || []).filter((a) => a && (a.category in PH_CAT_ORDER))
+  // 凡例有可编辑文本才附；没有凡例整章就跳过，不凭空造一章
+  if (list.some((a) => a.category === '凡例') && !list.some((a) => /生曰名/.test(String(a.content || '')))) {
+    list.push({ id: 999999999, category: '凡例', title: USAGE_NOTE_TITLE, content: USAGE_NOTE_TEXT })
+  }
   return list.slice().sort((a, b) => (PH_CAT_ORDER[a.category] - PH_CAT_ORDER[b.category]) || ((a.id || 0) - (b.id || 0)))
 })
 
@@ -1354,8 +1465,8 @@ const tocEntries = computed(() => {
   const zc = group('bio')
   if (zc.length) rows.push({ unit: 'bio', name: '行傳', note: '共 ' + zc.length + ' 页', page: fmt(zc[0].pageNo), pageNo: zc[0].pageNo })
 
-  // 五世一提（緊湊）：插在行傳之後、牌記之前；開關打開且確有書頁才進目錄
-  if (showWushi.value && wushiCount.value > 0) {
+  // 五世一提（緊湊）：插在行傳之後、牌記之前；未被「目錄顯示」隱藏且確有書頁才進目錄
+  if (wushiShown.value && wushiCount.value > 0) {
     rows.push({
       unit: 'wushi',
       name: '世系圖',
@@ -1423,6 +1534,20 @@ function bioZiHao(b) {
   return [b.zi ? '字' + b.zi : '', b.hao ? '號' + b.hao : ''].filter(Boolean).join('　')
 }
 
+// 已故判定（传记）：与 utils/deceased.js 同口径（death_* 任一有值，含「已故/失考」标记）
+function bioDeceased(b) {
+  return ['death_gregorian', 'death_lunar', 'death_era', 'death_ganzhi']
+    .some(k => String((b && b[k]) || '').trim() !== '')
+}
+// 谱书已故者姓名：男「公諱」+ 名，女「諱」+ 名；在世者只写名（开关关 = 旧样）
+function bioDisplayName(b) {
+  if (!b) return ''
+  const name = b.name || ''
+  if (!name || !bookHuigong.value || !bioDeceased(b)) return name
+  const female = String(b.gender || '').trim() === '女' || Number(b.gender) === 2
+  return (female ? '諱' : '公諱') + name
+}
+
 // 傳記小字履歷行：性別 / 生卒 / 籍貫現居 / 身份職銜 / 職業 / 榮譽（只列有值的）
 function bioInfoLine(b) {
   const a = []
@@ -1436,6 +1561,32 @@ function bioInfoLine(b) {
   if (b.occupation) a.push('業 ' + b.occupation)
   if (b.honors) a.push('榮譽 ' + b.honors)
   return a.join('　·　')
+}
+
+// 排行 → 譜例用字「行一 / 行三」：阿拉伯數字、中文數字、長/次/幼 都歸一到「行 + 中文數」
+function rankText(rank) {
+  const s = String(rank == null ? '' : rank).trim()
+  if (!s) return ''
+  if (s.startsWith('行')) return s
+  const n = rankNum(s)
+  if (n && n < 99) return '行' + cnNum(n)
+  if (n === 99) return '行末'
+  return '行' + s
+}
+
+// 行傳姓名格文字：已故且開關開 → 男「公諱」+ 名、女「諱」+ 名；在世者只寫名（絕不加）
+function entryName(p) {
+  if (!p) return ''
+  if (!p.name || p.spouse || !bookHuigong.value || !p.deceased) return p.name || ''
+  return (Number(p.gender) === 2 ? '諱' : '公諱') + p.name
+}
+// 姓名格字號：加前綴（公諱/諱）後按字數分檔 —— ≤4 字與 3 字同檔 26px（「公諱張三」不再縮小），
+// 5 字起逐檔縮小，保證 116px 姓名格不裁字（2 字/3 字檔位不變）。
+function entryNameFont(p) {
+  if (!p) return null
+  if (p.spouse) return nameFitFont(p.name)
+  if (!p.name) return null
+  return nameFitFont(entryName(p))
 }
 
 // 按句讀斷句（不用 lookbehind，兼容性更穩）
@@ -1612,7 +1763,12 @@ function packRow(list, rightAvail, leftAvail) {
   return { right, left, rest: list.slice(i) }
 }
 
-// 行傳列（扁列）：全卷成員去重（按世代先後、同世長幼）；每人一列，其配偶（配/繼配/側室）緊接其後各一列
+// 行傳列（扁列）：全卷成員去重（按世代先後、同世長幼）；每人一列，其配偶（配/繼配/側室）緊接其後各一列。
+// 多配偶（男性成員）：每位配偶後面緊跟「她親生的子女」一列（正配資料 → 正配所生；繼配資料 → 繼配所生…），
+// 不再把全部子女堆在最後一位配偶之後。分組口徑與各世系圖共用 utils/spouseGroups.js 的 motherSpouseOf：
+//   · 子女填了 mother_spouse_id 且命中本人配偶 → 歸該配偶（無論 mother_default 開關）；
+//   · 沒填/找不到：mother_default 開 → 單配偶歸她、多配偶歸正配；關 → 留「父親直連」（列在全部配偶之後，與改前同位置）；
+//   · 單配偶 / 無配偶 / 女性成員：沿用舊「生子N」列（列在配偶之後，只列子），逐字不變（老庫外觀不變）。
 const bioCols = computed(() => {
   const seen = new Set()
   const gens = new Map()
@@ -1627,19 +1783,37 @@ const bioCols = computed(() => {
     })
   })
   const out = []
+  const pushSpouse = (m, s, i) => {
+    const spName = spouseShowName.value ? (s.personal_name || s.name) : s.name
+    const spMark = spouseMaritalMark(s)
+    // 关系字由后端按所属成员性别给：女儿配偶 = 適（入赘保留「入赘」，未标/女婿都写 適）；男性配偶 = 配/繼配/側室；
+    // 这里只补婚姻状态括注（入赘 已在关系字裡，不重复括注）
+    out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: (s.rel || '配') + spouseMaritalSuffix(s, spMark), name: spName, text: spouseText(s), foot: '', spouse: true, maritalLabel: spouseStatusLabel(s), orderNo: spouseOrderNo(s, i) })
+  }
   ;[...gens.keys()].sort((a, b) => a - b).forEach((gen) => {
     gens.get(gen).forEach((m) => {
       out.push({ key: 'm' + (m.uid || m.id), id: m.id, gen, rel: m.rel || '', name: m.name, text: bioText(m),
-                 foot: sourceFoot(sourceMap.value, m.id, '據：') })
+                 foot: sourceFoot(sourceMap.value, m.id, '據：'), deceased: !!m.deceased, gender: m.gender })
+      // 行传末列（名下承嗣）：兼祧子/嗣子/养子/嗣孙，只列有的；没有这类关系的人不出这一列。
+      // 数据由后端按「名下」口径聚合：本人出继/为养子/为嗣孙 仍写在本人格正文（adopt），不在此重复。
+      const pushAdoptNote = () => {
+        if (!m.adopt_note) return
+        out.push({ key: 'an' + m.id, id: 0, gen: 0, rel: '', name: '', text: m.adopt_note, foot: '' })
+      }
+      const bg = bioChildGroups(m, { infer: !!motherDefault.value })
+      if (!bg.grouped) {
+        ;(m.spouses || []).forEach((s, i) => pushSpouse(m, s, i))
+        if (bg.legacyText) out.push({ key: 'c' + m.id, id: 0, gen: 0, rel: '', name: '', text: bg.legacyText, foot: '' })
+        pushAdoptNote()
+        return
+      }
       ;(m.spouses || []).forEach((s, i) => {
-        const spName = spouseShowName.value ? (s.personal_name || s.name) : s.name
-        const spMark = spouseMaritalMark(s)
-        // 关系字由后端按所属成员性别给：女儿配偶 = 入赘/女婿（未标=女婿）；男性配偶 = 配/繼配/側室；
-        // 这里只补婚姻状态括注（入赘/女婿 不重复括注）
-        out.push({ key: 's' + m.id + '_' + i, id: 0, gen: 0, rel: (s.rel || '配') + spouseMaritalSuffix(s, spMark), name: spName, text: spouseText(s), foot: '', spouse: true, maritalLabel: spouseStatusLabel(s), orderNo: spouseOrderNo(s, i) })
+        pushSpouse(m, s, i)
+        const g = bg.groups[i]
+        if (g && g.text) out.push({ key: 'cs' + m.id + '_' + s.id, id: 0, gen: 0, rel: '', name: '', text: g.text, foot: '' })
       })
-      const ct = childText(m)
-      if (ct) out.push({ key: 'c' + m.id, id: 0, gen: 0, rel: '', name: '', text: ct, foot: '' })
+      if (bg.direct && bg.direct.text) out.push({ key: 'cd' + m.id, id: 0, gen: 0, rel: '', name: '', text: bg.direct.text, foot: '' })
+      pushAdoptNote()
     })
   })
   return out
@@ -1712,6 +1886,57 @@ function buildPrefaceSheets() {
   // 每頁固定畫滿 PH_COLS_PER_HALF × 2 格（空格照畫）
   const pad = (cols) => { const out = cols.slice(); while (out.length < PH_COLS_PER_HALF) out.push({ kind: 'blank', text: '', cat: '', title: '' }); return out }
   return { pages: pages.map((p2) => [pad(p2[0]), pad(p2[1])]), arts, catFromMap, catToMap }
+}
+
+// ===== 目錄顯示：把「完整章節」整理成彈窗可選項 =====
+// sortedModel = 過濾隱藏章節前的完整書頁（已按 book_order 排好）；一個 unit = 一個開關。
+// 名稱對齊目錄：名人傳記／譜序・凡例…／五服圖／家族大事記／祠宇志／茔墓志／五世一圖／行傳／世系圖／圖片展示條目。
+const CHAPTER_UNIT_LABEL = {
+  biography: '名人傳記', preface: '譜頭文化', fivefu: '五服圖', events: '家族大事記',
+  shrine: '祠宇志', grave: '茔墓志', chart: '五世一圖', bio: '行傳', wushi: '世系圖',
+}
+function chapterUnitsFromModel(sortedModel) {
+  const byUnit = {}
+  sortedModel.forEach((sh) => { (byUnit[sh.unit] || (byUnit[sh.unit] = [])).push(sh) })
+  const order = []
+  const add = (u) => {
+    if (!u || order.includes(u)) return
+    if (u !== 'wushi' && !byUnit[u]) return
+    order.push(u)
+  }
+  ;(bookOrder.value || []).forEach(add)
+  Object.keys(byUnit).forEach(add)
+  add('wushi')        // 世系圖章節永遠列入清單（是否顯示由勾選／suzhu_hidden_units 決定）
+  return order.map((u) => {
+    const ps = byUnit[u] || []
+    const n = ps.length
+    let name = CHAPTER_UNIT_LABEL[u] || u
+    let note = ''
+    if (u === 'biography') {
+      note = bookBios.value.length + ' 篇' + (n > bookBios.value.length ? '・共 ' + n + ' 页' : '')
+    } else if (u === 'preface') {
+      const cats = []
+      ps.forEach((sh) => (sh.cats || []).forEach((c) => { if (!cats.includes(c)) cats.push(c) }))
+      cats.sort((a, b) => (PH_CAT_ORDER[a] ?? 99) - (PH_CAT_ORDER[b] ?? 99))
+      const names = cats.map((c) => PH_CAT_TRAD[c] || c)
+      if (names.length) name = names.join('・')
+      note = '同一章節' + (n > 1 ? '・共 ' + n + ' 页' : '')
+    } else if (u.indexOf('gallery:') === 0) {
+      name = (ps[0] && ps[0].title) || '圖片展示'
+      const gi = Number(String(u).split(':')[1])
+      const sum = entrySummaries(galleryEntries.value).find((x) => x.index === gi)
+      note = sum ? (sum.count + ' 張' + (n > 1 ? '・共 ' + n + ' 页' : '')) : (n > 1 ? '共 ' + n + ' 页' : '')
+    } else if (u === 'fivefu') {
+      note = '本宗九族服制'
+    } else if (u === 'wushi') {
+      note = wushiCount.value > 1 ? '共 ' + wushiCount.value + ' 页' : ''
+    } else if (u === 'chart') {
+      note = n > 1 ? '共 ' + n + ' 页' : ''
+    } else {
+      note = '共 ' + n + ' 页'
+    }
+    return { unit: u, name, note }
+  })
 }
 
 // 量測 + 分頁：全書順序＝封面（模板另繪，不佔 sheets） → 名人傳記 → 譜頭文化 → 五世一圖 → 行傳。
@@ -1868,6 +2093,8 @@ function buildSheets() {
         id: ci === 0 ? it.id : 0, gen: ci === 0 ? it.gen : 0,
         rel: ci === 0 ? it.rel : '', name: ci === 0 ? it.name : '',
         spouse: ci === 0 ? it.spouse : false,
+        deceased: ci === 0 ? !!it.deceased : false,
+        gender: ci === 0 ? it.gender : 0,
         text: c.text, src: c.src,
       })
     })
@@ -1908,22 +2135,29 @@ function buildSheets() {
   const posOf = (u) => { const i = saved.indexOf(u); return i < 0 ? 999 : i }
   model.sort((a, b) => posOf(a.unit) - posOf(b.unit))
 
+  // 目錄顯示：先用「完整章節」產生可選清單（含目前被隱藏的），再過濾掉隱藏章節的書頁；
+  // 必須在重排頁碼 / 算五世一提插入點之前過濾，才不會出現空頁或錯頁。
+  // ⚠️ bookOrder 已在上面按「完整章節」整理過（含被隱藏者）→ 隱藏不影響排序設定、兩者互不干擾。
+  chapterUnits.value = chapterUnitsFromModel(model)
+  const hiddenSet = new Set(hiddenUnitKeys.value)
+  const visibleModel = hiddenSet.size ? model.filter((sh) => !hiddenSet.has(sh.unit)) : model
+
   const wIdx = saved.indexOf('wushi')
-  const wPages = showWushi.value ? wushiCount.value : 0
-  const beforeCount = wIdx < 0 ? model.length : model.filter(sh => posOf(sh.unit) < wIdx).length
+  const wPages = wushiShown.value ? wushiCount.value : 0
+  const beforeCount = wIdx < 0 ? visibleModel.length : visibleModel.filter(sh => posOf(sh.unit) < wIdx).length
   wushiPos.value = beforeCount
   wushiStartPage.value = beforeCount + 1
   wushiPagesUsed.value = wPages
-  model.forEach((sh, i) => { sh.pageNo = (i + 1) + (i >= beforeCount ? wPages : 0) })
+  visibleModel.forEach((sh, i) => { sh.pageNo = (i + 1) + (i >= beforeCount ? wPages : 0) })
 
   // 行傳頁碼對照表要按排完序後的頁碼重建（否則點名字跳錯頁）
   const bmap2 = {}
-  model.filter(sh => sh.kind === 'bio').forEach((sh) => {
+  visibleModel.filter(sh => sh.kind === 'bio').forEach((sh) => {
     ;(sh.right || []).concat(sh.left || []).forEach((cell) => { if (cell.id) bmap2[cell.id] = sh.pageNo })
   })
   bioPageMap.value = bmap2
 
-  sheets.value = model
+  sheets.value = visibleModel
   // 渲染後：先按真實 DOM 校正容量（首頁/續頁兩套），再實測溢出兜底收緊
   nextTick(async () => {
     await renderAllPages()
@@ -2097,7 +2331,7 @@ async function loadAll() {
   loading.value = true
   try {
     const [a, b, c, d, e, f, g] = await Promise.all([
-      api.get('/members/chuizhu'),
+      api.get('/members/chuizhu', { params: { include_ancestors: 1 } }),
       api.get('/settings/family-surname').catch(() => ({ data: {} })),
       api.get('/biographies').catch(() => ({ data: [] })),   // 名人傳記（失敗不影響譜書主體）
       api.get('/articles').catch(() => ({ data: [] })),      // 譜頭文化（譜序/凡例/祖訓/族規；失敗不影響主體）
@@ -2111,7 +2345,12 @@ async function loadAll() {
     xiuci.value = (b.data && b.data.xiuci) || '重修'   // 修次（服务器设置，默认「重修」）
     // 譜書配偶顯示名稱（服务器设置，默认关；旧库没有该键 → false，行为不变）
     spouseShowName.value = !!(b.data && b.data.spouse_show_name)
+    savedSpouseShowName.value = spouseShowName.value
+    // 已故者「公諱/諱」开关：默认开（旧接口没有该字段 → 开）
+    bookHuigong.value = !(b.data && b.data.book_huigong === false)
+    savedBookHuigong.value = bookHuigong.value
     motherDefault.value = !!(b.data && b.data.mother_default)
+    savedMotherDefault.value = motherDefault.value
     // 內封面標題（服务器设置）：空串 = 用預設 coverTitle（舊版沒有這個鍵 → 也是空串，行為不變）
     innerCoverTitle.value = (b.data && b.data.inner_cover_title) || ''
     // 牌記四行（服务器设置）：空串 = 用預設生成（堂號／修次／歲次干支／X堂藏板）；舊庫無鍵時同樣是空串
@@ -2136,6 +2375,10 @@ async function loadAll() {
     BIO_TEXT_CAP = 36
     Object.keys(bioCapOverride).forEach((k) => { delete bioCapOverride[k] })
     Object.keys(bioMeasured).forEach((k) => { delete bioMeasured[k] })
+    // 資料重載：允許世系圖重新回報頁數（含真的變成 0 頁的情況），
+    // 否則 onWushiPages 會把「重掛時的暫態 0」與「真的沒頁」混在一起。
+    wushiCount.value = 0
+    wushiPagesUsed.value = 0
     sheets.value = []
     await nextTick()
     buildSheets()
@@ -2144,7 +2387,7 @@ async function loadAll() {
   }
 }
 
-// 世系圖佔幾頁是子組件排完才回報的：回報數變了、或開關切換 → 重排一次，讓後面的章節頁碼順延
+// 世系圖佔幾頁是子組件排完才回報的：回報數變了 → 重排一次，讓後面的章節頁碼順延
 let reorderRebuildLock = false
 // 縮放後紙頁高度變了 → 更新懶加載占位頁高度（否則縮放後占位頁與真實頁高度不一致）
 watch(zoomScale, async () => {
@@ -2155,11 +2398,11 @@ watch(zoomScale, async () => {
     if (h > 100) sheetH.value = Math.round(h)
   }
 })
-watch([wushiCount, showWushi], () => {
+watch(wushiCount, () => {
   if (reorderRebuildLock || !sheets.value.length) return
-  const used = showWushi.value ? wushiCount.value : 0
+  const used = wushiShown.value ? wushiCount.value : 0
   // 重排时子组件会短暂卸载/重挂，会先报 0 再报真实页数 → 忽略这个 0，避免无限重排
-  if (used === 0 && showWushi.value && wushiPagesUsed.value > 0) return
+  if (used === 0 && wushiShown.value && wushiPagesUsed.value > 0) return
   if (used === wushiPagesUsed.value) return
   reorderRebuildLock = true
   Promise.resolve(rebuildAfterReorder()).finally(() => { reorderRebuildLock = false })
@@ -2276,38 +2519,70 @@ async function saveXiuci() {
   }
 }
 
-// ===== 堂號 / 內封面標題 / 牌記四行（伺服器設定；彈窗關閉時一次性存回）=====
+// ===== 谱书设置弹窗的字段级保存（堂號 / 內封面標題 / 牌記四行 / 配偶名稱 / 無母歸正配）=====
 // 只提交真正改過的欄位：後端是「欄位級部分更新」（沒提交的鍵保持原值），
 // 所以這裡不會順手把堂號/郡望/祖籍等別頁在用的設定清掉。
-async function saveCustom() {
-  const patch = {}
-  if (tanghao.value !== savedTanghao.value) patch.tanghao = tanghao.value
-  if (innerCoverTitle.value !== savedInnerTitle.value) patch.inner_cover_title = innerCoverTitle.value
-  // 牌記四行：trim 後比較（只有空白 = 沒填）；空串照樣提交 = 清空並回落預設
-  const coloNow = {
+const COLO_KEYS = { tanghao: 'colophon_tanghao', xiuci: 'colophon_xiuci', year: 'colophon_year', cang: 'colophon_cang' }
+const COLO_LABEL = { tanghao: '堂號', xiuci: '修次', year: '紀年', cang: '藏板' }
+function currentColo() {
+  return {
     tanghao: _czT(coloCustom.value.tanghao),
     xiuci: _czT(coloCustom.value.xiuci),
     year: _czT(coloCustom.value.year),
     cang: _czT(coloCustom.value.cang),
   }
-  const COLO_KEYS = { tanghao: 'colophon_tanghao', xiuci: 'colophon_xiuci', year: 'colophon_year', cang: 'colophon_cang' }
-  const COLO_LABEL = { tanghao: '堂號', xiuci: '修次', year: '紀年', cang: '藏板' }
-  const coloChanged = Object.keys(COLO_KEYS).filter(k => coloNow[k] !== _czT(savedColo.value[k]))
-  coloChanged.forEach(k => { patch[COLO_KEYS[k]] = coloNow[k] })
+}
+function buildCustomPatch() {
+  const patch = {}
+  if (tanghao.value !== savedTanghao.value) patch.tanghao = tanghao.value
+  if (innerCoverTitle.value !== savedInnerTitle.value) patch.inner_cover_title = innerCoverTitle.value
+  // 牌記四行：trim 後比較（只有空白 = 沒填）；空串照樣提交 = 清空並回落預設
+  const coloNow = currentColo()
+  Object.keys(COLO_KEYS).forEach(k => { if (coloNow[k] !== _czT(savedColo.value[k])) patch[COLO_KEYS[k]] = coloNow[k] })
+  // 兩個開關（配偶名稱 / 無母歸正配）：同一個 family-surname 接口，欄位級更新
+  if (!!spouseShowName.value !== !!savedSpouseShowName.value) patch.spouse_show_name = !!spouseShowName.value
+  if (!!bookHuigong.value !== !!savedBookHuigong.value) patch.book_huigong = !!bookHuigong.value
+  if (!!motherDefault.value !== !!savedMotherDefault.value) patch.mother_default = !!motherDefault.value
+  return patch
+}
+// 保存成功後把「已存基準」跟上（目錄顯示・排序彈窗確定時也走這裡，順序＋隱藏＋彈窗改動一起存）
+function commitCustomPatch(patch) {
+  if ('tanghao' in patch) savedTanghao.value = tanghao.value
+  if ('inner_cover_title' in patch) savedInnerTitle.value = innerCoverTitle.value
+  if (Object.keys(COLO_KEYS).some(k => COLO_KEYS[k] in patch)) {
+    const coloNow = currentColo()
+    coloCustom.value = { ...coloNow }
+    savedColo.value = { ...coloNow }
+  }
+  if ('spouse_show_name' in patch) savedSpouseShowName.value = !!spouseShowName.value
+  if ('book_huigong' in patch) savedBookHuigong.value = !!bookHuigong.value
+  if ('mother_default' in patch) savedMotherDefault.value = !!motherDefault.value
+}
+function customPatchMessage(patch) {
+  const parts = []
+  if ('tanghao' in patch) parts.push('堂號：' + (tanghao.value || '（空）'))
+  if ('inner_cover_title' in patch) parts.push('內封面標題：' + (innerCoverTitle.value.trim() || '（預設）'))
+  const coloChanged = Object.keys(COLO_KEYS).filter(k => COLO_KEYS[k] in patch)
+  if (coloChanged.length) {
+    const coloNow = currentColo()
+    parts.push('牌記：' + coloChanged.map(k => COLO_LABEL[k] + '=' + (coloNow[k] || '（預設）')).join('、'))
+  }
+  if ('spouse_show_name' in patch) parts.push('配偶名稱：' + (patch.spouse_show_name ? '顯示本人姓名' : '傳統「王氏」'))
+  if ('book_huigong' in patch) parts.push('已故書「公諱」：' + (patch.book_huigong ? '開' : '關'))
+  if ('mother_default' in patch) parts.push('無母歸正配：' + (patch.mother_default ? '開' : '關'))
+  return parts.join('　')
+}
+async function saveCustom() {
+  const patch = buildCustomPatch()
   if (!Object.keys(patch).length) return
   try {
     await api.put('/settings/family-surname', patch)
-    savedTanghao.value = tanghao.value
-    savedInnerTitle.value = innerCoverTitle.value
-    coloCustom.value = { ...coloNow }
-    savedColo.value = { ...coloNow }
-    const parts = []
-    if ('tanghao' in patch) parts.push('堂號：' + (tanghao.value || '（空）'))
-    if ('inner_cover_title' in patch) parts.push('內封面標題：' + (innerCoverTitle.value.trim() || '（預設）'))
-    if (coloChanged.length) {
-      parts.push('牌記：' + coloChanged.map(k => COLO_LABEL[k] + '=' + (coloNow[k] || '（預設）')).join('、'))
-    }
-    ElMessage.success('已保存　' + parts.join('　'))
+    commitCustomPatch(patch)
+    const msg = customPatchMessage(patch)
+    if (msg) ElMessage.success('已保存　' + msg)
+    // 配偶名稱影響 buildSheets 生成的行傳／圖上配偶文案 → 立即重排；
+    // 無母歸正配：世系圖子組件靠 :infer-mother prop 即時重排，行傳也要按新的母親分組重排。
+    if ('spouse_show_name' in patch || 'mother_default' in patch) await rebuildAfterReorder()
   } catch (e) {
     ElMessage.error('保存失敗：' + (e?.response?.data?.error || e?.message || e))
   }
@@ -2343,18 +2618,81 @@ function backToTop() {
 // 锚点口径：每个分页块带 data-page-no（= 书内页码），目录条目按自己的页码定位（不靠 DOM 序号猜）
 const highlightPageNo = ref(null)
 let highlightTimer = null
-// ===== 目錄拖動排序（真改頁序）=====
-function onTocDragStart(row) {
-  if (!tocEditing.value) return
-  dragUnit.value = row.unit || ''
+// ===== 目錄顯示・排序（彈窗內拖動/↑↓ 真改頁序；確定才同時存 book_order 與 suzhu_hidden_units）=====
+// 彈窗列出的章節：先按臨時順序（unitsOrder），再補上清單裡還沒排到的章節（容錯：未知/已刪 key 自然忽略）。
+const unitsRows = computed(() => {
+  const map = new Map(chapterUnits.value.map((c) => [c.unit, c]))
+  const out = []
+  const seen = new Set()
+  ;(unitsOrder.value || []).forEach((u) => {
+    const c = map.get(u)
+    if (c && !seen.has(u)) { seen.add(u); out.push(c) }
+  })
+  chapterUnits.value.forEach((c) => {
+    if (!seen.has(c.unit)) { seen.add(c.unit); out.push(c) }
+  })
+  return out
+})
+function onUnitDragStart(i, ev) {
+  dragUnitIdx.value = i
+  dragOverUnitIdx.value = -1
+  dragAfter.value = false
+  try {
+    ev.dataTransfer.effectAllowed = 'move'
+    ev.dataTransfer.setData('text/plain', String(i))
+  } catch (e) { /* 某些內核沒有 dataTransfer，不影響排序 */ }
 }
-function onTocDragOver(row) {
-  if (!tocEditing.value || !dragUnit.value || !row.unit || row.unit === dragUnit.value) return
-  dragOverUnit.value = row.unit
+function onUnitDragOver(i, ev) {
+  if (dragUnitIdx.value < 0 || i === dragUnitIdx.value) { dragOverUnitIdx.value = -1; return }
+  let after = false
+  const el = ev && ev.currentTarget
+  if (el && el.getBoundingClientRect) {
+    const r = el.getBoundingClientRect()
+    after = (ev.clientY - r.top) > r.height / 2
+  }
+  dragOverUnitIdx.value = i
+  dragAfter.value = after
 }
-function onTocDragEnd() { dragUnit.value = ''; dragOverUnit.value = '' }
-async function saveBookOrder() {
-  try { await api.put('/settings/book-order', { order: JSON.stringify(bookOrder.value) }) } catch (e) { /* 存不进去也不影响本次排序 */ }
+function onUnitDragEnd() { dragUnitIdx.value = -1; dragOverUnitIdx.value = -1; dragAfter.value = false }
+function applyUnitOrder(list) { unitsOrder.value = list }
+function reorderUnit(from, to, after) {
+  const rows = unitsRows.value
+  if (from < 0 || to < 0 || from >= rows.length || to >= rows.length || from === to) return
+  const moving = rows[from].unit
+  const target = rows[to].unit
+  const list = rows.map((c) => c.unit)
+  list.splice(from, 1)
+  let idx = list.indexOf(target)
+  if (idx < 0) idx = Math.min(to, list.length)
+  list.splice(idx + (after ? 1 : 0), 0, moving)
+  applyUnitOrder(list)
+}
+function onUnitDrop(i) {
+  const from = dragUnitIdx.value
+  const after = dragAfter.value
+  if (from >= 0) reorderUnit(from, i, after)
+  onUnitDragEnd()
+}
+// 觸屏兜底：上移/下移一格
+function moveUnit(i, delta) {
+  const list = unitsRows.value.map((c) => c.unit)
+  const j = i + delta
+  if (i < 0 || j < 0 || i >= list.length || j >= list.length) return
+  const t = list[i]; list[i] = list[j]; list[j] = t
+  applyUnitOrder(list)
+  onUnitDragEnd()
+}
+function setUnitChecked(unit, v) {
+  if (v) {
+    if (!unitsSelected.value.includes(unit)) unitsSelected.value = unitsSelected.value.concat(unit)
+  } else {
+    unitsSelected.value = unitsSelected.value.filter((u) => u !== unit)
+  }
+}
+function onUnitsDialogClose() {
+  unitsSelected.value = []
+  unitsOrder.value = []
+  onUnitDragEnd()
 }
 async function loadBookOrder() {
   try {
@@ -2363,26 +2701,80 @@ async function loadBookOrder() {
     if (Array.isArray(arr)) bookOrder.value = arr.filter((k) => typeof k === 'string' && k)
   } catch (e) { /* 用默认顺序 */ }
 }
-async function onTocDrop(row, ev) {
-  if (!tocEditing.value || !dragUnit.value || !row.unit || row.unit === dragUnit.value) return
-  const order = (bookOrder.value || []).slice()
-  const from = order.indexOf(dragUnit.value)
-  if (from < 0) return
-  // 落在目标行的下半 → 插到它後面；上半 → 插到前面
-  let after = false
-  const el = ev && ev.currentTarget
-  if (el && el.getBoundingClientRect) {
-    const r = el.getBoundingClientRect()
-    after = (ev.clientY - r.top) > r.height / 2
+
+// ===== 目錄顯示（settings.suzhu_hidden_units）=====
+// 未設置 / 老庫 / 接口失敗 → 空陣列 = 全部章節顯示（與改前逐項一致）。
+async function loadHiddenUnits() {
+  try {
+    const { data } = await api.get('/settings/suzhu-hidden-units')
+    const arr = Array.isArray(data && data.units) ? data.units : []
+    hiddenUnitKeys.value = arr.filter((k) => typeof k === 'string' && k)
+  } catch (e) { hiddenUnitKeys.value = [] }
+}
+// 谱书设置弹窗里的一行摘要
+const hiddenSummary = computed(() => {
+  if (!chapterUnits.value.length) return '章節載入中…'
+  const hidden = chapterUnits.value.filter((c) => hiddenUnitKeys.value.includes(c.unit))
+  if (!hidden.length) return '目前全部章節都顯示'
+  return '已隱藏 ' + hidden.length + ' 章：' + hidden.map((c) => c.name).join('、')
+})
+function openUnitsDialog() {
+  // 回顯：順序 = 目前章節順序（chapterUnits 已按 book_order 排好）；已保存的隱藏章節不勾，其餘全勾（從未設置過 → 預設全選）
+  unitsOrder.value = chapterUnits.value.map((c) => c.unit)
+  unitsSelected.value = chapterUnits.value.map((c) => c.unit).filter((u) => !hiddenUnitKeys.value.includes(u))
+  onUnitDragEnd()
+  unitsOpen.value = true
+}
+function selectAllUnits() { unitsSelected.value = chapterUnits.value.map((c) => c.unit) }
+function selectNoUnits() { unitsSelected.value = [] }
+async function saveUnitsDialog() {
+  if (!unitsSelected.value.length) {
+    ElMessage.warning('至少保留一章，不能把全部章節都隱藏')
+    return
   }
-  const moving = order.splice(from, 1)[0]
-  const to = order.indexOf(row.unit)
-  if (to < 0) { order.splice(from, 0, moving); return }
-  order.splice(to + (after ? 1 : 0), 0, moving)
-  bookOrder.value = order
-  dragUnit.value = ''; dragOverUnit.value = ''
-  await saveBookOrder()
-  await rebuildAfterReorder()
+  const rows = unitsRows.value
+  const known = rows.map((c) => c.unit)
+  const newOrder = rows.map((c) => c.unit)
+  // 目前書裡沒有的已存 key（未知/改名/該章開關關著）原樣保留，避免改名/換版本時丟設定
+  const unknown = hiddenUnitKeys.value.filter((k) => !known.includes(k))
+  const hiddenNow = known.filter((u) => !unitsSelected.value.includes(u))
+  const nextHidden = hiddenNow.concat(unknown.filter((k) => !hiddenNow.includes(k)))
+  const orderStr = JSON.stringify(newOrder)
+  // 「谱书设置」彈窗裡改過的開關/文案（配偶名稱、無母歸正配等）也與順序＋顯示一起保存
+  const customPatch = buildCustomPatch()
+  try {
+    // 順序、顯示一起保存（加上彈窗待存欄位；全部寫成功才視為成功）
+    const reqs = [
+      api.put('/settings/book-order', { order: orderStr }),
+      api.put('/settings/suzhu-hidden-units', { units: nextHidden }),
+    ]
+    if (Object.keys(customPatch).length) reqs.push(api.put('/settings/family-surname', customPatch))
+    const [orderRes, hiddenRes] = await Promise.all(reqs)
+    const savedOrderRaw = orderRes && orderRes.data && orderRes.data.order
+    let savedOrder = newOrder
+    if (typeof savedOrderRaw === 'string') {
+      try {
+        const arr = JSON.parse(savedOrderRaw)
+        if (Array.isArray(arr)) savedOrder = arr.filter((k) => typeof k === 'string' && k)
+      } catch (e) { /* 回傳格式異常就用送出值 */ }
+    }
+    bookOrder.value = savedOrder
+    const savedHiddenRaw = hiddenRes && hiddenRes.data && hiddenRes.data.units
+    const savedHidden = Array.isArray(savedHiddenRaw) ? savedHiddenRaw : nextHidden
+    hiddenUnitKeys.value = savedHidden.filter((k) => typeof k === 'string' && k)
+    commitCustomPatch(customPatch)
+    unitsOpen.value = false
+    await rebuildAfterReorder()      // 順序/隱藏 → 重新分頁：頁碼/目錄/世系圖位置全部按新的順序與顯示重排
+    const hidden = rows.filter((c) => hiddenUnitKeys.value.includes(c.unit))
+    ElMessage.success(hidden.length
+      ? ('已保存（順序＋顯示）；已隱藏：' + hidden.map((c) => c.name).join('、'))
+      : '已保存（順序＋顯示）；全部章節都顯示')
+  } catch (e) {
+    // 可能只成功一半：重讀伺服器上的實際設定，避免畫面與伺服器不一致
+    try { await Promise.all([loadBookOrder(), loadHiddenUnits()]) } catch (_) {}
+    try { await rebuildAfterReorder() } catch (_) {}
+    ElMessage.error('目錄顯示・排序設定保存失敗：' + (e?.response?.data?.error || e?.message || e))
+  }
 }
 
 // 重排后必须「先清空 sheets」让离屏量测区重新出现，再重排；
@@ -2399,29 +2791,8 @@ async function rebuildAfterReorder() {
   buildSheets()
 }
 
-// 譜書「配偶名稱」：切換 → 存伺服器（欄位級部分更新，不動別鍵）+ 立即重排書頁（不用刷新）。
-// 世系圖子組件靠 :spouse-show-name prop 自行重排；垂珠體圖／行傳的文案在 buildSheets 裡生成，故重建一次。
-async function onSpouseShowNameChange(v) {
-  const on = !!v
-  try {
-    await api.put('/settings/family-surname', { spouse_show_name: on })
-    ElMessage.success(on ? '譜書配偶已顯示本人姓名' : '譜書配偶已恢復「王氏」寫法')
-  } catch (e) {
-    ElMessage.error('配偶名稱設定保存失敗：' + (e?.response?.data?.error || e?.message || e))
-  }
-  await rebuildAfterReorder()
-}
-
-// 無母歸正配：切換 → 存伺服器（全域設定，其他世系視圖刷新後同樣生效）；世系圖子組件靠 prop 即時重排。
-async function onMotherDefaultChange(v) {
-  const on = !!v
-  try {
-    await api.put('/settings/family-surname', { mother_default: on })
-    ElMessage.success(on ? '已開啟：無母親資訊時按單配偶/正配歸組' : '已關閉：無母親資訊時保持父系單線')
-  } catch (e) {
-    ElMessage.error('無母歸正配設定保存失敗：' + (e?.response?.data?.error || e?.message || e))
-  }
-}
+// 譜書「配偶名稱」／「無母歸正配」兩個開關已收進「谱书设置」彈窗：
+// 開關改動不即時發請求，關閉彈窗（完成）或按目錄「確定」時與其他欄位一起保存（見 buildCustomPatch/saveCustom）。
 
 function jumpToPage(pageNo) {
   if (pageNo == null) return
@@ -2467,7 +2838,7 @@ async function exportPDF() {
 
 onMounted(async () => {
   window.__suzhuProbe = prefaceLineProbe
-  await loadBookOrder()          // 先拿章节顺序，排版时才按它排
+  await Promise.all([loadBookOrder(), loadHiddenUnits()])  // 先拿章节顺序 + 目录显示设置，排版时才按它们排
   loadGallery()
   if (scrollRef.value) {
     scrollRef.value.addEventListener('scroll', onScrollAny, { passive: true })
@@ -2512,11 +2883,41 @@ onBeforeUnmount(() => {
 .toolbar { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
 .title { font-size: 20px; font-family: "Songti SC", "SimSun", "STSong", serif; color: #3a2a18; }
 .hint { color: #8c5a3c; font-size: 12px; }
-/* 自定義彈窗內的小字說明（內封面標題/牌記的回落規則） */
+/* 谱书设置弹窗内的小字说明（内封面标题/牌记的回落规则） */
 .cz-tip { color: #9a8a76; font-size: 12px; line-height: 1.5; margin-top: 2px; }
-/* 自定義彈窗分組標題（牌記四行）：細虛線分隔，與上面「修次/堂號/內封面」區分 */
+/* 谱书设置弹窗分组标题（牌记四行/谱书显示）：细虚线分隔，与上面「修次/堂号/内封面」区分 */
 .cz-sec { margin: 2px 0 10px; padding-top: 10px; border-top: 1px dashed #e4d9c8;
           color: #8c5a3c; font-size: 13px; font-weight: 600; letter-spacing: 1px; }
+/* 谱书设置：开关行（配偶名稱 / 無母歸正配） */
+.cz-switch-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 24px; }
+/* 谱书设置：目錄顯示・排序按钮 + 问号说明 + 当前隐藏摘要 */
+.cz-units-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 问号帮助图标（hover/focus 才显示 tooltip 长说明，平时只占一个小圆点） */
+.cz-help { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
+           border-radius: 50%; border: 1px solid #c9b48d; color: #9a7b45; background: #fffdf8;
+           font-size: 11px; line-height: 1; font-weight: 700; cursor: help; user-select: none;
+           -webkit-user-select: none; outline: none; flex: 0 0 auto; }
+.cz-help:hover, .cz-help:focus { border-color: #b08840; color: #7a5a22; background: #f7efdf; }
+/* 目錄顯示（章節多選彈窗）：按鈕 + 多選清單 + 「全不選」提示 */
+.cz-units-btn { padding: 5px 10px; }
+.cz-unit-actions { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.cz-unit-list { display: flex; flex-direction: column; gap: 2px; max-height: 48vh; overflow: auto;
+                padding: 4px 6px; border: 1px solid #eadfcd; border-radius: 4px; background: #fffdf8; }
+.cz-unit-row { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 4px;
+               background: #fff; border: 1px solid transparent; transition: background-color .12s ease, opacity .12s ease; }
+.cz-unit-row:hover { background: #f7efdf; }
+.cz-unit-row.is-dragging { opacity: .4; }
+.cz-unit-row.drop-before { box-shadow: inset 0 2px 0 0 #b08840; }
+.cz-unit-row.drop-after { box-shadow: inset 0 -2px 0 0 #b08840; }
+.cz-unit-handle { flex: 0 0 auto; cursor: grab; color: #b08840; font-size: 15px; line-height: 1;
+                  letter-spacing: -2px; padding: 2px 4px; user-select: none; -webkit-user-select: none; }
+.cz-unit-handle:active { cursor: grabbing; }
+.cz-unit-item { flex: 1; min-width: 0; height: auto; margin-right: 0; padding: 4px 0; align-items: center; }
+.cz-unit-move { flex: 0 0 auto; display: flex; align-items: center; }
+.cz-unit-move-btn { padding: 2px 6px; font-size: 14px; line-height: 1.2; }
+.cz-unit-name { font-size: 14px; color: #3a2a18; letter-spacing: 1px; }
+.cz-unit-note { margin-left: 8px; font-size: 12px; color: #9a8a76; }
+.cz-warn { margin-top: 8px; color: #c45656; font-size: 12px; line-height: 1.5; }
 
 .scroll { flex: 1; overflow: auto; background: #d8d2c2; border: 1px solid #c8b896; border-radius: 4px; padding: 24px;
   cursor: grab; touch-action: none; }
@@ -2662,11 +3063,6 @@ onBeforeUnmount(() => {
 /* 跳轉後短暫高亮目標頁（僅屏幕；打印不顯示） */
 .sheet.page-flash .page { outline: 3px solid #b08840; outline-offset: 4px; }
 @media print { .sheet.page-flash .page { outline: none !important; } }
-.toc-handle { flex: 0 0 auto; margin-right: 8px; color: #b08840; cursor: grab; letter-spacing: -1px; }
-.toc-row.toc-drag { cursor: grab; }
-.toc-row.toc-drag:hover { background: rgba(176,136,64,.08); }
-.toc-row.toc-drag-over { outline: 2px dashed #b08840; outline-offset: 2px; background: rgba(176,136,64,.12); }
-@media print { .toc-handle { display: none !important; } }
 .toc-name { flex: 0 0 auto; letter-spacing: 3px; }
 .toc-note { flex: 0 1 auto; min-width: 0; font-size: 16px; color: #8c5a3c; letter-spacing: 1px; }
 .toc-dots { flex: 1 1 auto; min-width: 28px; margin: 0 12px; border-bottom: 2px dotted #8b7c66;
@@ -2748,14 +3144,14 @@ onBeforeUnmount(() => {
                       font-size: inherit; line-height: 1; padding: 0;
                       letter-spacing: 2px;   /* 豎排＝縱向字距；1~6 字各檔實測仍 ≤72px 格高，不裁字 */
                       white-space: nowrap; }
-.p-name { flex: 0 0 90px; display: flex; align-items: center; justify-content: center;
+.p-name { flex: 0 0 116px; display: flex; align-items: center; justify-content: center;
           font-family: "KaiTi", "STKaiti", "Kaiti SC", "楷体", serif;
           font-size: 26px; font-weight: 700; letter-spacing: 2px;
           border-bottom: 1px solid #1a1a1a; overflow: hidden; }
-.p-v { writing-mode: vertical-rl; text-orientation: upright; line-height: 1.35; padding: 2px; }
+.p-v { writing-mode: vertical-rl; text-orientation: upright; line-height: 1.35; padding: 0 2px; }
 /* 行傳「成員資料」：全頁統一 24px / line-height 1.25（不再按字數縮字號；超出一格就接寫到下一格）。
-   格內可用：寬 49px（只能排 1 條豎列）、高 877px → 每格 36 字（見 script 的 BIO_TEXT_*）。
-   世次 34 / 關係 74 / 名諱 90 / 正文剩餘 886.7，padding 6px 4px 一律不動。 */
+   格內可用：寬 49px（只能排 1 條豎列）、高 851px → 每格 35 字（再由 verifyBioCells 收緊，見 script 的 BIO_TEXT_*）。
+   世次 34 / 關係 74 / 名諱 116 / 正文剩餘 860.7，padding 6px 4px 一律不動。 */
 .p-text { flex: 1 1 0; min-height: 0; overflow: hidden;
           /* mixed：漢字仍直立，西文/數字按豎排慣例旋轉 90°；1~4 字數字/西文組由 TcyText 做縱中橫
              （2026-08-02 → 2026 / 08 / 02，各組橫向嵌在豎列裡），避免日期被旋轉成「倒的」。
@@ -2870,7 +3266,7 @@ onBeforeUnmount(() => {
 @media print {
   .chuizhu .toolbar { display: none !important; }
   .chuizhu .measure { display: none !important; }
-  /* 自定義彈窗（append-to-body，在 #app 之外）：若用戶直接 Ctrl+P 時還開著，
+  /* 谱书设置弹窗（append-to-body，在 #app 之外）：若用户直接 Ctrl+P 时还开着，
      連同遮罩一起隱藏；不支援 :has 的老內核至少 .no-print 已把彈窗本身藏掉。 */
   .el-overlay:has(.no-print) { display: none !important; }
   .chuizhu .scroll { overflow: visible !important; padding: 0 !important; border: none !important; background: none !important; }

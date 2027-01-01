@@ -15,6 +15,7 @@ export function childAdoptLabel(ch) {
   const kind = String((ch && ch.child_adopt_kind) || '').trim()
   if (!kind) return ''
   if (kind === '入赘') return '女婿（入赘）'
+  if (kind === '出赘') return '出赘'
   if (kind === '出继') return '出继'
   const suffix = Number(ch && ch.gender) === 2 ? '女' : '子'
   if (kind.startsWith('养') || kind.startsWith('义')) return '义' + suffix

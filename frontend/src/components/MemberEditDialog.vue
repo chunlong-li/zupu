@@ -5,6 +5,11 @@
         <el-row :gutter="12">
           <el-col :span="8"><el-form-item label="姓"><el-input v-model="editForm.surname" :disabled="!allowForeignSurname" :placeholder="allowForeignSurname ? '可填外姓，留空=本族姓' : ''" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="名"><div class="hz-inline"><el-input v-model="editForm.given_name" placeholder="输入名" /><el-button size="small" text type="primary" @click="openHanzi('given_name')">生僻字</el-button></div></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="字"><div class="hz-inline"><el-input v-model="editForm.zi" /><el-button size="small" text type="primary" @click="openHanzi('zi')">生僻字</el-button></div></el-form-item></el-col>
+        </el-row>
+        <el-row :gutter="12">
+          <el-col :span="8"><el-form-item label="号"><div class="hz-inline"><el-input v-model="editForm.hao" /><el-button size="small" text type="primary" @click="openHanzi('hao')">生僻字</el-button></div></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="排行"><el-input v-model="editForm.rank" placeholder="行三" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="世代">
             <template v-if="editForm.record_type === '外纪'">
               <el-input :model-value="waijiGenLabel" disabled />
@@ -14,11 +19,6 @@
         </el-row>
         <el-row :gutter="12">
           <el-col :span="8"><el-form-item label="性别"><el-select v-model="editForm.gender"><el-option label="男" :value="1" /><el-option label="女" :value="2" /></el-select></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="字"><div class="hz-inline"><el-input v-model="editForm.zi" /><el-button size="small" text type="primary" @click="openHanzi('zi')">生僻字</el-button></div></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="号"><div class="hz-inline"><el-input v-model="editForm.hao" /><el-button size="small" text type="primary" @click="openHanzi('hao')">生僻字</el-button></div></el-form-item></el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :span="8"><el-form-item label="排行"><el-input v-model="editForm.rank" placeholder="行三" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="字辈"><div class="hz-inline"><el-input v-model="editForm.generation_word" /><el-button size="small" text type="primary" @click="openHanzi('generation_word')">生僻字</el-button></div></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="房支"><el-select v-model="editForm.branch_id" clearable filterable placeholder="选择房支" style="width:100%"><el-option v-for="b in branches" :key="b.id" :label="b.name" :value="b.id" /></el-select></el-form-item></el-col>
         </el-row>
@@ -26,12 +26,14 @@
           <el-col :span="8"><el-form-item label="宗法">
             <div style="display:flex;align-items:center;gap:6px;width:100%">
               <el-select v-model="editForm.clan_type" @change="onClanTypeChange" style="flex:1"><el-option v-for="t in clanTypes" :key="t" :label="t" :value="t" /></el-select>
-              <el-tag v-if="isRuzhui(editForm)" type="warning" effect="dark" size="small">入赘/赘婿</el-tag>
+              <el-tag v-if="isRuzhui(editForm)" type="warning" effect="dark" size="small">{{ ruzhuiKindLabel(editForm) === '入赘' ? '入赘/赘婿' : ruzhuiKindLabel(editForm) }}</el-tag>
+              <el-tag v-else-if="isChuzhui(editForm)" type="warning" effect="dark" size="small">出赘</el-tag>
             </div>
           </el-form-item></el-col>
           <el-col :span="8"><el-form-item label="类型"><el-select v-model="editForm.record_type" @change="onRecordTypeChange"><el-option label="内纪" value="内纪" /><el-option label="外纪" value="外纪" /></el-select></el-form-item></el-col>
         </el-row>
         <el-alert v-if="isRuzhui(editForm)" type="warning" :closable="false" show-icon :title="ruzhuiEditHint" style="margin-bottom:12px" />
+        <el-alert v-if="isChuzhui(editForm)" type="warning" :closable="false" show-icon :title="chuzhuiEditHint" style="margin-bottom:12px" />
         <!-- 自动识别：疑似入赘（赘婿）未标入赘 → 黄色提示 + 一键标记；不点也可忽略 -->
         <el-alert v-if="ruzhuiSuspectHint" type="warning" :closable="false" show-icon style="margin-bottom:12px">
           <template #title>{{ ruzhuiSuspectHint }}</template>
@@ -251,7 +253,7 @@ import { normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/d
 import { canViewDNA } from '../utils/auth'
 import { detectCompoundSplit, confirmCompoundSurname } from '../utils/compoundSurname'
 import { isJiantiao, adoptRoomOptions, legacyRoomIdOf, LINE_FOSTER } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiWife, ruzhuiSuspectWife } from '../utils/ruzhui'
+import { isRuzhui, isChuzhui, ruzhuiKindLabel, ruzhuiWife, ruzhuiSuspectWife } from '../utils/ruzhui'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
 import { lineageParentId } from '../utils/lineage'
 import { previewGenerationShift, confirmGenerationShift } from '../utils/generationShift'
@@ -337,7 +339,7 @@ const originalBranchId = ref(0)  // 打开编辑时的原房支，用于判断�
 // 复姓检测：记住「打开时的姓名」，只在姓名被改动/新增时提示；同一次弹窗里选「否」后不再重复问
 const originalFullName = ref('')
 const compoundAsked = ref('')
-const clanTypes = ['本生', '嗣子', '兼祧', '入赘', '养子', '出继外姓']
+const clanTypes = ['本生', '嗣子', '兼祧', '入赘', '招赘', '出赘', '养子', '出继外姓']
 // 入赘/赘婿（复用 clan_type='入赘'，不新增字段）：妻没有字段可存，
 // 用「他的子女的 mother_id」推断（见 utils/ruzhui.js），在此显示可让录入者核对。
 const ruzhuiEditWife = computed(() => {
@@ -347,11 +349,17 @@ const ruzhuiEditWife = computed(() => {
 })
 const ruzhuiEditHint = computed(() => {
   if (!isRuzhui(editForm)) return ''
+  const kind = String(editForm.clan_type || '').includes('招赘') || String(editForm.clan_type || '').includes('招贅') ? '招赘' : '入赘'
   const wife = ruzhuiEditWife.value
   const wifeTip = wife
     ? `据子女的生母推断，妻为「${wife}」。`
     : '妻：据其子女的「生母」自动推断（给子女填好生母即可识别，无需另填字段）。'
-  return `入赘/赘婿：复用「宗法=入赘」作标记。${wifeTip} 世系图/谱书不把他当主根或始祖；牒记式关系格写「入赘」。`
+  return `${kind}：复用「宗法=${kind}」作标记。${wifeTip} 世系图/谱书不把他当主根或始祖；挂岳父/女方线；牒记式关系格写「${kind}」。`
+})
+// 出赘（本姓男子出赘外族）：不挂岳父、不作主根/始祖，行传正文写「出赘（妻儿子女不再入本姓谱）」
+const chuzhuiEditHint = computed(() => {
+  if (!isChuzhui(editForm)) return ''
+  return '出赘：本姓男子出赘外族，妻儿子女不再入本姓谱。世系图/谱书不把他当主根或始祖，也不挂岳父；行传正文写「出赘」。'
 })
 // 自动识别疑似入赘（2026-12-25）：男 + 无生父 + 子女的母亲为本谱女性 + 未标入赘。
 // 命中时显示黄色提示，可一键「标记为入赘」（只改 clan_type，保存后生效），也可忽略不改。

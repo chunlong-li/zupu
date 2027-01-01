@@ -212,17 +212,30 @@ const dlgDefaultTitle = computed(() => {
   return `${s}${proj}乐捐芳名录`
 })
 
-// 归集：已审核的「收入」——实名者按成员合并、上榜；匿名者单独汇总，列在最后
+// 归集：已审核的「收入」——上榜规则（2026-12-31，捐款人两用后）：
+//   1) 关联了族内成员且实名公示 → 按成员 id 合并（同名不同人也分开）；
+//   2) 未关联成员、填了自定义姓名文本 → 按姓名文本（去首尾空格）合并；
+//      与某个成员同名也不并进成员，避免同名误并；
+//   3) 匿名成员（donor_public=false）与无任何捐款人的旧账目 → 走下方「匿名」汇总，不上实名榜。
 const donors = computed(() => {
   const map = new Map()
   for (const e of entries.value) {
     if (e.kind !== 'in' || e.status !== 'approved') continue
     const amt = Number(e.amount || 0)
     if (!(amt > 0)) continue
-    const linked = e.member_id && e.member_id > 0
-    if (!(linked && e.donor_public && e.member_name)) continue // 匿名不计入实名榜
-    const key = 'm' + e.member_id
-    if (!map.has(key)) map.set(key, { name: e.member_name, amount: 0 })
+    const linked = Number(e.member_id || 0) > 0
+    let key, name
+    if (linked) {
+      if (!(e.donor_public && e.member_name)) continue // 匿名不计入实名榜
+      key = 'm' + e.member_id
+      name = e.member_name
+    } else {
+      const dn = String(e.donor || '').trim()
+      if (!dn) continue // 无捐款人的旧账目 → 仍按匿名口径汇总（保持改前行为）
+      key = 't:' + dn
+      name = dn
+    }
+    if (!map.has(key)) map.set(key, { name, amount: 0 })
     map.get(key).amount += amt
   }
   const th = mThreshold.value
@@ -232,14 +245,16 @@ const donors = computed(() => {
 })
 
 // 匿名捐款：按「人」汇总（有成员则按成员，否则按单笔），取入碑门槛后 → 人数 + 总额
+// 自定义姓名文本的捐款人已计入实名榜，这里不再重复统计。
 const anon = computed(() => {
   const map = new Map()
   for (const e of entries.value) {
     if (e.kind !== 'in' || e.status !== 'approved') continue
     const amt = Number(e.amount || 0)
     if (!(amt > 0)) continue
-    const linked = e.member_id && e.member_id > 0
+    const linked = Number(e.member_id || 0) > 0
     if (linked && e.donor_public && e.member_name) continue // 已实名的跳过
+    if (!linked && String(e.donor || '').trim()) continue // 自定义捐款人已计入实名榜
     const key = linked ? ('m' + e.member_id) : ('e' + e.id)
     map.set(key, (map.get(key) || 0) + amt)
   }

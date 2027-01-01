@@ -6,7 +6,9 @@
  *   '在婚' = 显式在婚（用于覆盖自动推断；手动设了就以手动为准）
  *   '丧偶' / '离婚' / '改嫁' / '未详'
  *
- * 显示括注 marital_mark：丧偶→卒、离婚→离、改嫁→改适、未详→未详、在婚→空。
+ * 显示括注 marital_mark：离婚→离、改嫁→改适、未详→未详、在婚/丧偶→空。
+ * 属主定论（2026-12-29）：视图内「（卒）」一律不显示（标记型/具体卒年都一样）；
+ * 具体卒年在生卒文字里照常显示，婚姻状态文字（丧偶）在列表/详情保留。
  * 排序：婚次 sort_order（第 N 任，1 起）；老/导入数据没有婚次时排最后、按传统名分兜底。
  */
 
@@ -52,22 +54,19 @@ export function spouseStatusAuto(s) {
 
 // 显示括注：卒 / 离 / 改适 / 未详 / 空
 export function spouseMaritalMark(s) {
-  // 后端已在 /members/chuizhu、/members/with-spouses 等接口算好 marital_mark 时优先用它的口径；
-  // 但注意空串也是合法结果，所以只在字段存在且非 undefined/null 时信任。
+  // 后端已算好 marital_mark 时以它为准，空串也是合法结果（丧偶不再出「卒」括注），
+  // 不能再按本地口径兜底把「卒」加回来；只有旧接口没这个字段时才本地算。
   if (s && s.marital_mark !== undefined && s.marital_mark !== null) {
-    const m = String(s.marital_mark).trim()
-    if (m) return m
-    // 后端为空：只有显式在婚/未填无卒年才为空；仍按本地口径兜底（防止旧接口无字段）
+    return String(s.marital_mark).trim()
   }
   const eff = spouseEffectiveStatus(s)
-  if (eff === '丧偶') return '卒'
   if (eff === '离婚') return '离'
   if (eff === '改嫁') return '改适'
   if (eff === '未详') return '未详'
-  return ''
+  return '' // 在婚/丧偶：无括注
 }
 
-// 「（卒）」「（离）」「（改适）」「（未详）」
+// 「（离）」「（改适）」「（未详）」（丧偶无括注）
 export function spouseMarkSuffix(s) {
   const m = spouseMaritalMark(s)
   return m ? '（' + m + '）' : ''

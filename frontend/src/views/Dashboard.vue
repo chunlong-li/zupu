@@ -46,9 +46,28 @@
     </el-row>
 
     <el-row :gutter="16" style="margin-top: 16px">
-      <el-col :xs="12" :sm="8" :md="6"><el-card shadow="hover"><div class="stat-num">{{ stats.generations ? stats.generations.length : 0 }}</div><div class="stat-label">传世代数</div></el-card></el-col>
-      <el-col :xs="12" :sm="8" :md="6"><el-card shadow="hover"><div class="stat-num">{{ uniqueSurnames }}</div><div class="stat-label">字辈数</div></el-card></el-col>
-      <el-col :xs="12" :sm="8" :md="6"><el-card shadow="hover"><div class="stat-num">{{ uniqueBranches }}</div><div class="stat-label">支系数</div></el-card></el-col>
+      <el-col :xs="12" :sm="8" :md="8"><el-card shadow="hover"><div class="stat-num">{{ stats.generations ? stats.generations.length : 0 }}</div><div class="stat-label">传世代数</div></el-card></el-col>
+      <el-col :xs="12" :sm="8" :md="8"><el-card shadow="hover"><div class="stat-num">{{ uniqueSurnames }}</div><div class="stat-label">字辈数</div></el-card></el-col>
+      <el-col :xs="12" :sm="8" :md="8"><el-card shadow="hover"><div class="stat-num">{{ uniqueBranches }}</div><div class="stat-label">支系数</div></el-card></el-col>
+    </el-row>
+
+    <!-- 在世最高辈分：整行全宽，与上方卡片行/图表区同宽对齐 -->
+    <el-row :gutter="16" style="margin-top: 16px">
+      <el-col :span="24">
+        <el-card shadow="hover" class="oldest-card">
+          <div class="oldest-head">
+            <span class="oldest-title">在世最高辈分</span>
+            <span class="oldest-gen">{{ oldestLiving.gen ? `第${oldestLiving.gen}世` : '—' }}<span v-if="oldestLiving.words.length" class="oldest-word"> · {{ oldestLiving.words.join('、') }}字辈</span></span>
+            <span v-if="oldestLiving.members.length" class="oldest-count">共 {{ oldestLiving.members.length }} 人</span>
+          </div>
+          <div class="oldest-names">
+            <template v-if="oldestLiving.members.length">
+              <a v-for="m in oldestLiving.members" :key="m.id" class="oldest-name" @click="router.push('/member/' + m.id)">{{ m.name }}</a>
+            </template>
+            <span v-else class="oldest-empty">—</span>
+          </div>
+        </el-card>
+      </el-col>
     </el-row>
 
     <!-- 图表区 -->
@@ -112,6 +131,7 @@ import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import api from '../api'
+import { isDeceased } from '../utils/deceased'
 import { branchCtx, branchScopeLabel, loadBranches } from '../utils/branchContext'
 
 const router = useRouter()
@@ -183,6 +203,17 @@ const uniqueSurnames = computed(() => {
 const uniqueBranches = computed(() => {
   if (stats.unique_branches != null) return stats.unique_branches
   return new Set(members.value.map(m => m.branch).filter(Boolean)).size
+})
+// 在世最高辈分：公开 /members/stats 不再下发在世成员姓名/ID（P0 隐私），
+// 改为已登录的成员列表（当前房支范围）本地计算；未登录/列表失败时为空。
+const oldestLiving = computed(() => {
+  const alive = (members.value || []).filter(m => Number(m.generation) >= 1 && !isDeceased(m))
+  if (!alive.length) return { gen: 0, words: [], members: [] }
+  let minGen = Infinity
+  for (const m of alive) minGen = Math.min(minGen, Number(m.generation))
+  const list = alive.filter(m => Number(m.generation) === minGen).sort((a, b) => Number(a.id) - Number(b.id))
+  const words = [...new Set(list.map(m => String(m.generation_word || '').trim()).filter(Boolean))]
+  return { gen: minGen, words, members: list }
 })
 
 async function load() {
@@ -406,4 +437,13 @@ onMounted(async () => {
 .stat-num.deceased { color: #8c5a3c; }
 .stat-label { text-align: center; color: #7a6a52; font-size: 13px; margin-top: 4px; }
 .card-sub { color: #9a8b78; font-size: 12px; margin-left: 6px; }
+.oldest-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 16px; padding-bottom: 10px; border-bottom: 1px dashed #e6ded1; }
+.oldest-title { font-size: 15px; font-weight: 600; color: #3a3226; }
+.oldest-gen { font-size: 22px; font-weight: bold; color: #3a3226; }
+.oldest-word { font-size: 16px; color: #8c5a3c; }
+.oldest-count { margin-left: auto; font-size: 13px; color: #7a6a52; white-space: nowrap; }
+.oldest-names { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.oldest-name { display: inline-block; padding: 3px 12px; border: 1px solid #e6ded1; border-radius: 999px; background: #faf6ee; font-size: 14px; line-height: 1.6; color: #8c5a3c; cursor: pointer; white-space: nowrap; }
+.oldest-name:hover { border-color: #c49a6c; background: #f3ead9; }
+.oldest-empty { color: #9a8b78; font-size: 14px; }
 </style>

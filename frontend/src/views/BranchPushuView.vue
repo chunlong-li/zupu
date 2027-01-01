@@ -5,6 +5,7 @@
       <el-button class="no-print" size="small" @click="$router.push('/branches')">← 返回房支管理</el-button>
       <span class="serif title">支谱 · 竖排牒记式</span>
       <el-tag size="small" effect="plain" class="scope-tag">{{ branchCtx.includeChildren ? '含下级支' : '仅本支' }}</el-tag>
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info" class="scope-tag">含直系祖先链（单线到始祖）</el-tag>
       <span class="lbl">修次</span>
       <el-select v-model="xiuci" size="small" class="no-print" style="width:130px" filterable allow-create default-first-option @change="saveXiuci">
         <el-option v-for="o in XIUCI_OPTS" :key="o" :label="o" :value="o" />
@@ -276,7 +277,8 @@ import { relHeadOf, relHeadPartsOfText } from '../utils/lineageRel'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
-import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife, decorateRuzhuiHang } from '../utils/ruzhui'
+import { isRuzhui, isChuzhui, ruzhuiShortLabel, ruzhuiText, chuzhuiMark, chuzhuiText, ruzhuiWife, decorateRuzhuiHang } from '../utils/ruzhui'
+import { withDirectAncestors, hasDirectAncestors } from '../utils/directAncestors'
 import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
 import { branchCtx } from '../utils/branchContext'
@@ -296,6 +298,7 @@ const branchName = ref('')
 
 const book = ref(null)
 const membersRaw = ref([])   // 接口返回的全量成员（本视图自行按 URL 房支范围过滤）
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置 ruzhui_hang_father_in_law，默认开）
 const branchList = ref([])   // /branches（含 path，用于「含下级支」前缀判断）
 // 支谱成员范围：根＝URL 的 branchId（优先于顶部 current）；是否含下级＝顶部「含下级」开关。
 // 与排序/过滤同一份 members → 世系、名人傳記都自动跟随，不需要各自再算。
@@ -316,6 +319,8 @@ const scopeBranchIds = computed(() => {
 })
 const members = computed(() =>
   (membersRaw.value || []).filter(m => scopeBranchIds.value.has(String(m.branch_id))))
+const hasAncestors = computed(() =>
+  hasDirectAncestors(withDirectAncestors(membersRaw.value, members.value, { ruzhuiHangOn: ruzhuiHangOn.value })))
 const sourceMap = ref({})   // memberId → 資料來源腳注（'据：…；…'；無來源則無此鍵）
 const familyName = ref('')
 const surname = ref('')
@@ -938,7 +943,8 @@ const familyTitle = computed(() => {
 // 谱序：世代升序，代内 DFS 先根序（长房先、男先女后、兄弟按排行长幼）
 const people = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
-  const list = decorateRuzhuiHang(members.value)
+  const withAnc = withDirectAncestors(membersRaw.value, members.value, { ruzhuiHangOn: ruzhuiHangOn.value })
+  const list = ruzhuiHangOn.value ? decorateRuzhuiHang(withAnc) : withAnc
   if (!list.length) return []
 
   // 建索引：挂父子、区分儿女
@@ -1018,6 +1024,7 @@ const people = computed(() => {
           if (!dad || node._ruzhui_attach) {
             // 入赘者不作「支祖」：关系格写「入赘 / 入赘某氏」（挂岳父后也保持入赘标注）
             if (isRuzhui(node)) return ruzhuiShortLabel(node, list)
+            if (isChuzhui(node)) return chuzhuiMark(node)
             return '支祖'
           }
           const nm = dad.given_name || dad.name || ''
@@ -1026,6 +1033,7 @@ const people = computed(() => {
           return relHeadOf(nm, rankIdx, node.gender) || (nm + (node.gender === 2 ? '之女' : '之子'))
         })(),
         ruzhui: isRuzhui(node) ? ruzhuiText(node, list) : '',
+        chuzhui: chuzhuiText(node),
         name: fullName(node),
         elder: idx === 0,
         spouses,
@@ -1059,6 +1067,7 @@ function detailText(p) {
   }
   const parts = []
   if (p.ruzhui) parts.push(p.ruzhui)
+  if (p.chuzhui) parts.push(p.chuzhui)
   if (p.spouses) {
     for (const s of p.spouses) {
       const spTags = [s.tag, s.mark].filter(Boolean)
@@ -1375,6 +1384,7 @@ async function load() {
     junwang.value = fs.junwang || ''
     zuji.value = fs.zuji || ''
     xiuci.value = fs.xiuci || '重修'   // 修次（服务器设置，默认「重修」）
+    ruzhuiHangOn.value = fs.ruzhui_hang_father_in_law !== false // 入赘挂岳父（默认开）
   } catch (e) { /* ignore */ }
   // 谱头文化：谱序/凡例/祖训/族规 + 字辈派语
   try {

@@ -15,10 +15,10 @@
     <div v-if="missingNote" class="bp-err">{{ missingNote }}</div>
     <div v-else-if="!pages.length" class="bp-hint" style="padding:20px">暂无成员数据</div>
     <div v-for="(p, pi) in pages" :key="'p' + pi" class="bp-page"
-         :data-page-no="props.pageNoBase + pi"
+         :data-page-no="props.pageNoBase + pi" :data-vkey="pi"
          :class="{ 'page-flash': props.highlightPage != null && +props.highlightPage === props.pageNoBase + pi }">
       <BookPageChrome :title="tanghao" :meta="p.meta" :page-no="props.pageNoBase + pi" :ear-text="p.ear">
-        <svg :viewBox="`0 0 ${PAGE_W} ${PAGE_H}`" class="bp-svg" preserveAspectRatio="none">
+        <svg v-if="pageOn(pi)" :viewBox="`0 0 ${PAGE_W} ${PAGE_H}`" class="bp-svg" preserveAspectRatio="none">
           <defs>
             <clipPath :id="'bpclip' + pi">
               <rect x="0" y="0" :width="PAGE_W" :height="PAGE_H" />
@@ -71,17 +71,20 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUpdated, onBeforeUnmount, watch, nextTick } from 'vue'
 import api from '../api'
 import { memberKnown, lostContactText } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
+import { isRuzhui, isChuzhui, ruzhuiMark, chuzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
 import { spouseMaritalMark } from '../utils/spouseStatus'
 import { spouseTypeText } from '../utils/sonInLaw'
 import { lineageParentId } from '../utils/lineage'
+import { dedupeMembersById, safeParentOf, safeSubtreeIds, bookLayoutErrorText, unplacedBookNote } from '../utils/bookLayoutSafe'
+import { splitRoomPieces } from '../utils/bookRoomSplit'
 import { compareSiblings } from '../utils/rank'
-import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX } from '../utils/spouseGroups'
+import { groupChildrenByMother, motherGroupIndex as motherGroupIndexOf, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, crossedTextBottom } from '../utils/spouseGroups'
 import BookPageChrome from './BookPageChrome.vue'
+import { isPageOn, mergeNearPending, forcePageOn } from '../utils/pageWindow'
 
 const emit = defineEmits(['pages'])
 const props = defineProps({
@@ -95,11 +98,75 @@ const props = defineProps({
   highlightPage: { type: [Number, String], default: null }   // 目录点击后要高亮的页码
 })
 const rootRef = ref(null)
-const members = ref([])
+// ===== 性能: 书页窗口化 =====
+// 每页是逐字 SVG(人名/排行/生卒/配偶每字一个 <text>), 1800 人整本约数万 SVG 节点;
+// 旧版全量挂 DOM, content-visibility 只省离屏绘制。现页框(BookPageChrome, 固定
+// 1587x1123)常驻占位, SVG 只在接近视口时渲染(近 1500px 挂、远 4500px 卸);
+// 打印(按钮/Ctrl+P/宿主整本打印)先展开全量, 印后恢复。嵌入宿主(SuZhuTi)同理。
+const renderAllPages = ref(false)
+const nearPages = ref(new Set())
+function pageOn(pi) { return isPageOn(renderAllPages.value, nearPages.value, pi) }
+let nearIO = null, farIO = null, pendingNear = null, nearRaf = 0
+function flushNearPages() {
+  nearRaf = 0
+  const { next, changed } = mergeNearPending(nearPages.value, pendingNear)
+  pendingNear = null
+  if (changed) nearPages.value = next
+}
+function queueNearPage(pi, on) {
+  if (renderAllPages.value) return
+  if (!pendingNear) pendingNear = new Map()
+  pendingNear.set(pi, on)
+  if (!nearRaf) nearRaf = requestAnimationFrame(flushNearPages)
+}
+function observePageEls() {
+  if (!nearIO || !rootRef.value) return
+  rootRef.value.querySelectorAll('[data-vkey]').forEach((el) => {
+    if (el._vobs) return
+    el._vobs = 1
+    nearIO.observe(el)
+    farIO.observe(el)
+  })
+}
+function setupPageWindow() {
+  if (typeof IntersectionObserver === 'undefined') { renderAllPages.value = true; return }
+  nearIO = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) queueNearPage(Number(e.target.dataset.vkey), true) }),
+    { rootMargin: '1500px 0px' })
+  farIO = new IntersectionObserver((es) => es.forEach((e) => { if (!e.isIntersecting) queueNearPage(Number(e.target.dataset.vkey), false) }),
+    { rootMargin: '4500px 0px' })
+  observePageEls()
+}
+function refreshPageWindow() {
+  if (!nearIO || !rootRef.value) return
+  nearIO.disconnect(); farIO.disconnect()
+  rootRef.value.querySelectorAll('[data-vkey]').forEach((el) => { delete el._vobs })
+  observePageEls()
+}
+function onBeforePrintPages() { renderAllPages.value = true }
+function onAfterPrintPages() { renderAllPages.value = false; refreshPageWindow() }
+let printMq = null
+function onPrintMq(e) { if (!e.matches) onAfterPrintPages() }
+onUpdated(observePageEls)
+// 目录高亮目标页: 窗口外也要渲染出来(宿主已负责滚动定位)
+watch(() => props.highlightPage, (hp) => {
+  if (hp == null) return
+  const pi = Number(hp) - props.pageNoBase
+  if (pi >= 0) nearPages.value = forcePageOn(nearPages.value, pendingNear, pi)
+}, { immediate: true })
+onBeforeUnmount(() => {
+  if (nearIO) nearIO.disconnect()
+  if (farIO) farIO.disconnect()
+  if (nearRaf) cancelAnimationFrame(nearRaf)
+  window.removeEventListener('beforeprint', onBeforePrintPages)
+  window.removeEventListener('afterprint', onAfterPrintPages)
+  if (printMq) { try { printMq.removeEventListener('change', onPrintMq) } catch (e) { /* ignore */ } }
+})
+const members = shallowRef([]) // 1800 人规模：深响应式代理整表开销大，排版只读
 const errMsg = ref('')
 const loadErr = ref('')
 const loading = ref(false)
 const inferMotherLocal = ref(false)
+const ruzhuiHangOn = ref(true) // 入赘挂岳父开关（后台设置，默认开）
 const inferMother = computed(() => (props.inferMother === null ? inferMotherLocal.value : !!props.inferMother))
 
 /* ===== 纸张几何：1 SVG 单位 = 1 纸面 px =====
@@ -166,6 +233,7 @@ function markCols(m, hasKids) {
   else if (m.adopt_father_id) mark = adoptInMark(m, lineageParentId(m) > 0)
   else if (hasZu(m)) mark = zuMark(m)
   else if (isRuzhui(m)) mark = ruzhuiMark(m)
+  else if (isChuzhui(m)) mark = chuzhuiMark(m)
   else if (m.no_heir && !hasKids) mark = '无嗣'
   const cols = []
   String(mark).split('，').filter(Boolean).forEach((ph) => {
@@ -182,11 +250,14 @@ const SPAN = 5
 const pages = computed(() => {
   errMsg.value = ''
   try {
-    // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变
-    const list = decorateRuzhuiHang(members.value || [])
+    // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中字段不变，受显示开关控制
+    // 去重防重复行撑爆排版；父位成环时切断环边按独立根排，人不丢失、不溢出
+    const list = dedupeMembersById(ruzhuiHangOn.value ? decorateRuzhuiHang(members.value || []) : (members.value || []))
     if (!list.length) return []
     const genOf = m => Number(m.generation) || 0
     const byId = new Map(list.map(m => [m.id, m]))
+    const { parentOf, cutIds } = safeParentOf(list, (m) => lineageParentId(m))
+    if (cutIds.length) console.warn('[书页排版] 父位成环，已切断环边按独立根排版', cutIds)
     const childrenOf = new Map()
     list.forEach((m) => {
       const f = lineageParentId(m)
@@ -205,11 +276,7 @@ const pages = computed(() => {
     childrenOf.forEach(a => a.sort((x, y) =>
       motherGroupIndex(x) - motherGroupIndex(y) || compareSiblings(x, y)))
     const kidsOf = id => childrenOf.get(id) || []
-    const subtree = (id) => {           // 任意深度的后代
-      const out = [], st = [id]
-      while (st.length) { const c = st.pop(); out.push(c); kidsOf(c).forEach(k => st.push(k.id)) }
-      return out
-    }
+    const subtree = (id) => safeSubtreeIds(kidsOf, id) // 任意深度的后代（visited 防环）
     // 配偶列：一人一列；名字超过 3 字就折成并排两列（竖排 4 字会溢出到下一世，压住儿子名字）
     const SP_COL_MAX = 3
     const SP_COL_STEP = 16          // 同一配偶的第二列再往右移多少（15px 字最小 15，取 16 留缝）
@@ -241,24 +308,43 @@ const pages = computed(() => {
     }
 
     /* ===== 1. 房：单档排版（不折带），坐标以本房最左墨迹为 0 ===== */
-    function roomLayout(ids) {
+    function roomLayout(idsIn) {
+      const ids = [...new Set(idsIn)]
       const set = new Set(ids)
       const kidsIn = id => kidsOf(id).filter(k => set.has(k.id)).map(k => k.id)
       const nx = new Map()
       let cursor = 0
-      const place = (id) => {
-        const startC = cursor
-        const ks = kidsIn(id)
-        if (!ks.length) { nx.set(id, cursor + LP); cursor += LP + rpInk(id) + COL_GAP; return }
-        ks.forEach(k => place(k))
-        const xs = ks.map(k => nx.get(k))
-        let cx = (Math.min(...xs) + Math.max(...xs)) / 2
-        if (cx - LP < startC) cx = startC + LP     // 父名不能压住左边已经排好的内容
-        nx.set(id, cx)
-        cursor = Math.max(cursor, cx + rpInk(id) + COL_GAP)
+      // 迭代后序排版（原递归 place：父位成环/深链会 Maximum call stack size exceeded 整支丢失）
+      const place = (rootId) => {
+        const stack = [{ id: rootId, stage: 0, startC: 0, ks: null }]
+        const seen = new Set()
+        while (stack.length) {
+          const fr = stack[stack.length - 1]
+          if (fr.stage === 0) {
+            if (seen.has(fr.id)) { stack.pop(); continue }
+            seen.add(fr.id)
+            fr.startC = cursor
+            fr.ks = kidsIn(fr.id).filter(k => !seen.has(k))
+            if (!fr.ks.length) {
+              nx.set(fr.id, cursor + LP); cursor += LP + rpInk(fr.id) + COL_GAP
+              stack.pop(); continue
+            }
+            fr.stage = 1
+            for (let i = fr.ks.length - 1; i >= 0; i--) stack.push({ id: fr.ks[i], stage: 0, startC: 0, ks: null })
+          } else {
+            const xs = fr.ks.map(k => nx.get(k)).filter(v => v != null)
+            let cx = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : cursor + LP
+            if (cx - LP < fr.startC) cx = fr.startC + LP // 父名不能压住左边已经排好的内容
+            nx.set(fr.id, cx)
+            cursor = Math.max(cursor, cx + rpInk(fr.id) + COL_GAP)
+            stack.pop()
+          }
+        }
       }
-      const rootsIn = ids.filter(id => !set.has(lineageParentId(byId.get(id))))
+      let rootsIn = ids.filter(id => !set.has(parentOf(byId.get(id))))
+      if (!rootsIn.length && ids.length) rootsIn = [ids[0]] // 全员成环兜底（防环切边后正常不会走到）
       rootsIn.forEach((r, i) => { if (i) cursor += 20; place(r) })
+      ids.forEach(id => { if (!nx.has(id)) { nx.set(id, cursor + LP); cursor += LP + rpInk(id) + COL_GAP } }) // 没排到的补列，人不丢失
       const xmin = Math.min(...ids.map(id => nx.get(id) - lfInk(id)))
       const xmax = Math.max(...ids.map(id => nx.get(id) + rpInk(id)))
       const gs = ids.map(id => genOf(byId.get(id)))
@@ -268,53 +354,17 @@ const pages = computed(() => {
     }
 
     /* ===== 2. 单房装不进半个半幅时：按分支拆成几段；每段自带祖先链（chain），段内只画一次 ===== */
-    function splitRoom(ids, depth = 0, prefix = []) {
-      const L = roomLayout(ids)
-      // 装得下 / 不可再拆：原样成段（prefix 是本段的祖先链，[] = 房首段）
-      if (L.w <= BLOCK_AREA || ids.length <= 1 || depth > 6) {
-        return [{ ids, L, cont: false, parent: prefix[prefix.length - 1] || 0, chain: prefix }]
-      }
-      const set = new Set(ids)
-      const kidsIn = id => kidsOf(id).filter(k => set.has(k.id)).map(k => k.id)
-      const root = ids.find(id => !set.has(lineageParentId(byId.get(id))))
-      let node = root
-      let guard = 0
-      while (node && guard++ < 40) {
-        const ch = kidsIn(node)
-        if (ch.length >= 2) break
-        if (!ch.length) { node = null; break }
-        node = ch[0]
-      }
-      const ch = node ? kidsIn(node) : []
-      if (!node || ch.length < 2) return [{ ids, L, cont: false, parent: prefix[prefix.length - 1] || 0, chain: prefix }]
-      // 本房祖先链：房首 → 本次拆分点（含）
-      const localChain = []
-      {
-        let c2 = root
-        let g2 = 0
-        while (c2 && c2 !== node && g2++ < 40) { localChain.push(c2); const ks2 = kidsIn(c2); if (ks2.length !== 1) break; c2 = ks2[0] }
-        localChain.push(node)
-      }
-      const chain = prefix.concat(localChain)
-      // 子房按排行贪心装箱
-      const chunks = []
-      let cur = [], curW = 0
-      ch.forEach((c) => {
-        const sub = subtree(c).filter(id => set.has(id))
-        const Lc = roomLayout(sub)
-        if (!cur.length || curW + GAP_ROOM + Lc.w <= BLOCK_AREA) {
-          cur.push(sub); curW += (cur.length > 1 ? GAP_ROOM : 0) + Lc.w
-        } else {
-          chunks.push(cur); cur = [sub]; curW = Lc.w
-        }
+    function splitRoom(idsIn) {
+      // 拆分逻辑在 utils/bookRoomSplit（可单测）：多根 rest 房按根分区、
+      // 覆盖不到的人单独成段——旧实现只留首根一支，其余整支丢弃（11 人没排进书页根因）
+      return splitRoomPieces(idsIn, {
+        kidsIn: (id, set) => kidsOf(id).filter(k => set.has(k.id)).map(k => k.id),
+        parentIdOf: (id) => parentOf(byId.get(id)),
+        subtreeIds: (id) => subtree(id),
+        layoutOf: (ids) => roomLayout(ids),
+        maxWidth: BLOCK_AREA,
+        gap: GAP_ROOM
       })
-      if (cur.length) chunks.push(cur)
-      const out = []
-      chunks.forEach((chunk, i) => {
-        const parts = splitRoom(chunk.flat(), depth + 1, chain)
-        parts.forEach((pc, j) => out.push({ ...pc, cont: i > 0 || j > 0 || pc.cont }))
-      })
-      return out
     }
 
     /* ===== 3. 装段：同一窗口内的段「自右向左」塞进一个半幅，塞满换下一半幅。
@@ -393,7 +443,8 @@ const pages = computed(() => {
       // （带配偶列）在续段上方，让母子线仍能从各自配偶名下引出。
       const ginfo = groups.map((g) => {
         const ch = g.chain || []
-        const skip = ch.length > 0 && skipSet.has(ch[ch.length - 1])
+        // 只有整条链都已在上方画过才省；只画过末位祖先时省掉整链会让链上其他人没排进书页
+        const skip = ch.length > 0 && ch.every(id => skipSet.has(id))
         let chain = skip ? [] : ch
         let skipFrom = skip ? ch[ch.length - 1] : 0
         if (skip) {
@@ -443,128 +494,260 @@ const pages = computed(() => {
       let minX = 0, maxX = LABEL_COL          // 世代标签列本身占 [0, LABEL_COL]
       const rects = []
       // ===== 母子连线公共几何：单组沿用原画法；多组按母亲分组、独立横线分层，互不交叉 =====
-      // 文字墨迹下沿估算（最后一行基线 + 4）：给多组连线分层用，保证不压字
+      // 竖排文字墨迹下沿（最后一行基线 + 4）：只避让连线真正经过的文字列
       const inkBottom = (top, count, lh, start = 12) =>
         top + start + Math.max(0, count - 1) * lh + 4
-      const spouseInkBottom = (n, sp) => {
-        let b = inkBottom(n.top, 1, 17)
-        sp.cols.forEach(col => { b = Math.max(b, inkBottom(n.top, col.length, 17)) })
-        if (sp.typeChars.length) b = Math.max(b, inkBottom(n.top, sp.typeChars.length, 11, 6))
+      const spouseInkBottomAt = (top, sp) => {
+        let b = top + 16
+        sp.cols.forEach(col => { b = Math.max(b, inkBottom(top, col.length, 17)) })
+        if (sp.typeChars.length) b = Math.max(b, inkBottom(top, sp.typeChars.length, 11, 6))
         return b
       }
-      const nodeInkBottom = (n) => {
-        let b = inkBottom(n.top, Math.max(1, n.chars.length), NAME_LH)
-        if (n.rankChars.length) b = Math.max(b, inkBottom(n.top, n.rankChars.length, 15))
-        if (n.markCols.length) {
-          b = Math.max(b, inkBottom(n.top, Math.max(...n.markCols.map(c => c.length)), 14))
+      // 父节点（名/排行/标注）与配偶（姓名/名分＋婚姻括注）的竖排文字列（x=列中心，bottom=墨迹下沿）。
+      // 多配偶分线只避让「横线/端口竖线真正经过」的文字列；1.4.4 起配偶名分带「（离/改适）」，
+      // 旧口径把全部配偶文字下沿都算进来，导致额外横线「空间不足」整支回退父亲单线（宝塔式同因已修）。
+      const parentTextCols = (pid, px, ptop, sps, withMarks = true) => {
+        const m = byId.get(pid) || {}
+        const cols = []
+        const chars = Array.from(nm(m))
+        cols.push({ x: px, bottom: ptop + 12 + Math.max(0, chars.length - 1) * NAME_LH + 4 })
+        if (withMarks) {
+          const rk = rankChars(m)
+          if (rk.length) cols.push({ x: px - 16, bottom: ptop + 12 + Math.max(0, rk.length - 1) * 15 + 4 })
+          markCols(m, kidsOf(pid).length > 0).forEach((col, ci) => {
+            cols.push({ x: px - 32 - ci * 14, bottom: ptop + 12 + Math.max(0, col.length - 1) * 14 + 4 })
+          })
         }
-        ;(n.spouses || []).forEach(sp => { b = Math.max(b, spouseInkBottom(n, sp)) })
-        return b
+        sps.forEach((sp) => {
+          sp.cols.forEach((col, ci) => {
+            cols.push({ x: px + sp.dx + ci * 16, bottom: ptop + 12 + Math.max(0, col.length - 1) * 17 + 4 })
+          })
+          cols.push({
+            x: px + sp.dx + (sp.cols.length - 1) * 16 + 13,
+            bottom: ptop + 6 + Math.max(0, sp.typeChars.length - 1) * 11 + 4
+          })
+        })
+        return cols
       }
-      // 给一个父节点（普通节点 / 祖先链末节点）到它的子女节点画连线（2026-12-21 属主定）：
-      // · 正配组（与无母直连组合并）→ 完全沿用分组前老画法（父名 → 竖 → 横杠 → 各子）；
-      // · 继配/侧室组 → 在正配线更高一层（y 更小）各画一条独立横线，竖线从该配偶名下引下来；
-      // · 多配偶按配偶顺序逐层往上叠；空间不足/绕不开父竖线时才回退父亲单线。
-      const buildKidLines = (parent, kidNodes) => {
-        const lines = []
-        const kids = (kidNodes || []).filter(Boolean)
-        if (!kids.length) return { lines, bar: null }
-        const xsAll = kids.map(k => k.x)
-        const xMin = Math.min(...xsAll), xMax = Math.max(...xsAll)
-        const barY = Math.min(...kids.map(k => k.top)) - 22
-        const kidEnd = (k) => k.top - 14
-        const pBottom = parent.top + 12 + parent.chars.length * NAME_LH + 4
-        const sps = parent.spouses || []
-        const fatherRaw = byId.get(parent.id) || {}
-        const nodeOf = new Map(kids.map(k => [k.id, k]))
+      // 某父节点到其子女的分组/端口/跨度/避让高度（预排下移与实际画线共用，避免口径漂移）
+      const kidLineMetaOf = (pid, px, ptop, kids, withMarks = true) => {
+        const sps = spousePlan(pid)
+        const fatherRaw = byId.get(pid) || {}
         const rawGroups = groupChildrenByMother(
           kids.map(k => byId.get(k.id)).filter(Boolean),
           fatherRaw,
           { spouses: sps, allSpouses: fatherRaw.spouses || sps, infer: inferMother.value }
         )
-        const groups = rawGroups
-          .map(g => ({ si: g.si, line: g.line, spouse: g.spouse, kids: g.children.map(c => nodeOf.get(c.id)).filter(Boolean) }))
-          .filter(g => g.kids.length)
-        const drawFatherBar = () => {
-          lines.push(`M${parent.x} ${pBottom} L${parent.x} ${barY}`)
-          lines.push(`M${xMin} ${barY} L${xMax} ${barY}`)
-          kids.forEach(k => lines.push(`M${k.x} ${barY} L${k.x} ${kidEnd(k)}`))
-        }
-        if (groups.length === 1 && groups[0].si < 0) {
-          drawFatherBar()
-        } else {
-          // 正配组（与无母直连组合并）走老画法；继配/侧室组在更高一层另画独立横线
-          const drawOldBar = (list) => {
-            if (!list.length) return
-            const xs = list.map(k => k.x)
-            lines.push(`M${parent.x} ${pBottom} L${parent.x} ${barY}`)
-            lines.push(`M${Math.min(...xs, parent.x)} ${barY} L${Math.max(...xs, parent.x)} ${barY}`)
-            list.forEach(k => lines.push(`M${k.x} ${barY} L${k.x} ${kidEnd(k)}`))
+        const kidOfId = new Map(kids.map(k => [String(k.id), k]))
+        const groups = rawGroups.map(g => ({
+          si: g.si, line: g.line, spouse: g.spouse,
+          kids: g.children.map(c => kidOfId.get(String(c.id))).filter(Boolean)
+        })).filter(g => g.kids.length)
+        if (!groups.length) return null
+        if (groups.length === 1 && groups[0].si < 0) return { singleDirect: true }
+        const { base, extras } = splitMotherGroups(groups)
+        const baseKids = base.flatMap(g => g.kids)
+        const baseX = baseKids.length ? px : null
+        const extraInfos = extras.map(g => {
+          const sp = sps[g.si]
+          return {
+            g,
+            // 嗣父线（无配偶端口时）从父名靠子女那一侧另起竖线
+            port: {
+              x: sp ? px + sp.dx : (isFosterLineGroup(g) ? linePortX(g.kids.map(k => k.x), px) : px),
+              y: sp ? spouseInkBottomAt(ptop, sp) + 2 : ptop + 12 + Array.from(nm(fatherRaw)).length * NAME_LH + 4
+            },
+            kids: g.kids,
+            xs: g.kids.map(k => k.x)
           }
-          const { base, extras } = splitMotherGroups(groups)
-          const baseKids = base.flatMap(g => g.kids)
-          const baseX = baseKids.length ? parent.x : null
-          const extraInfos = extras.map(g => {
-            const sp = sps[g.si]
-            return {
-              g,
-              // 嗣父线（无配偶端口时）从父名靠子女那一侧另起竖线
-              port: { x: sp ? parent.x + sp.dx : (isFosterLineGroup(g) ? linePortX(g.kids.map(k => k.x), parent.x) : parent.x), y: sp ? spouseInkBottom(parent, sp) + 2 : pBottom },
-              kids: g.kids,
-              xs: g.kids.map(k => k.x)
+        })
+        const cols = parentTextCols(pid, px, ptop, sps, withMarks)
+        const extraSpans = extraInfos.map(info => {
+          const xs = info.xs.length ? info.xs : [info.port.x]
+          return { x1: Math.min(info.port.x, ...xs), x2: Math.max(info.port.x, ...xs) }
+        })
+        const extraPortSpans = extraInfos.map(info => ({ x1: info.port.x, x2: info.port.x }))
+        const topY = extraInfos.length
+          ? Math.max(...extraInfos.map(i => i.port.y), crossedTextBottom(cols, [...extraSpans, ...extraPortSpans])) + 2
+          : -Infinity
+        let baseSpan = null
+        if (baseKids.length) {
+          const xs = baseKids.map(k => k.x)
+          baseSpan = { x1: Math.min(px, ...xs), x2: Math.max(px, ...xs) }
+        }
+        const baseInk = baseSpan ? crossedTextBottom(cols, [baseSpan]) : -Infinity
+        return { singleDirect: false, baseKids, baseX, extraInfos, topY, baseInk }
+      }
+      // ===== 预排：多配偶分线所需的纵向空间 =====
+      // · 额外层全部在基准横杠之上，每层至少留 4px（与 planExtraLayers 同口径）；
+      // · split 模式的下层本组横杠要落在基准横杠下方，按组数留出 20+2k 的间距（竖线仍可见）；
+      // · 只对「确有额外线」的父节点按需把其下各世代整行下移（同宝塔式按需下移子嗣的思路），
+      //   无额外线的老数据坐标/连线不变。下移会让提段变高，分页机制照常顺延。
+      const shiftAfter = new Map()      // 父世代 → 该世代之后额外下移的像素
+      const lineTasks = []
+      placed.forEach(({ b, bx }) => {
+        const set = new Set(b.ids)
+        b.ids.forEach((id) => {
+          const ks = kidsOf(id).filter(k => set.has(k.id))
+          if (!ks.length) return
+          lineTasks.push({
+            pid: id, px: bx + b.L.X.get(id), withMarks: true,
+            kids: ks.map(k => ({ id: k.id, x: bx + b.L.X.get(k.id), gen: genOf(k) }))
+          })
+        })
+      })
+      {
+        let bi = 0
+        ginfo.forEach((info) => {
+          const myBlocks = info.g.pieces
+          const start = bi
+          bi += myBlocks.length
+          if (info.skipFrom || !info.chain.length) return
+          const heads = []
+          myBlocks.forEach((b, i) => {
+            const bx = placed[start + i].bx
+            const set = new Set(b.ids)
+            b.ids.filter(id => !set.has(lineageParentId(byId.get(id)))).forEach((id) => {
+              heads.push({ id, x: bx + b.L.X.get(id), gen: genOf(byId.get(id)) })
+            })
+          })
+          if (!heads.length) return
+          const cx = (Math.min(...heads.map(h => h.x)) + Math.max(...heads.map(h => h.x))) / 2
+          lineTasks.push({ pid: info.chain[info.chain.length - 1], px: cx, withMarks: false, kids: heads })
+        })
+      }
+      const tasksByGen = new Map()
+      lineTasks.forEach((t) => {
+        const pg = genOf(byId.get(t.pid))
+        if (!tasksByGen.has(pg)) tasksByGen.set(pg, [])
+        tasksByGen.get(pg).push(t)
+      })
+      let runShift = 0
+      for (let g = minG; g <= maxG; g++) {
+        let delta = 0
+        ;(tasksByGen.get(g) || []).forEach((t) => {
+          const ptop = yShift + (g - minG) * ROW_H + TOP_PAD + runShift
+          const kidTops = t.kids.map(k => ({ ...k, top: yShift + (k.gen - minG) * ROW_H + TOP_PAD + runShift }))
+          if (kidTops.some(k => k.gen <= g)) return
+          const meta = kidLineMetaOf(t.pid, t.px, ptop, kidTops, t.withMarks)
+          if (!meta || meta.singleDirect || !meta.extraInfos.length) return
+          const n = meta.extraInfos.length
+          const minKidTop = Math.min(...kidTops.map(k => k.top))
+          const barY0 = minKidTop - 22
+          let kSplit = 0
+          meta.extraInfos.forEach((info) => {
+            const pl = extraMotherLinePlan({
+              portX: info.port.x, kidXs: info.xs, baseX: meta.baseX,
+              yH: barY0 - 1, baseY: barY0, childBarY: barY0 + 4
+            })
+            if (pl && pl.ok && pl.mode === 'split') kSplit++
+          })
+          const below = kSplit > 1 ? 20 + 2 * kSplit : 22
+          const baseBarNeed = Math.max(barY0, meta.topY + (n + 1) * 4,
+            Number.isFinite(meta.baseInk) ? meta.baseInk + 2 : -Infinity)
+          const need = baseBarNeed + below - minKidTop
+          if (need > delta) delta = Math.ceil(need)
+        })
+        if (delta > 0) { shiftAfter.set(g, delta); runShift += delta }
+      }
+      const cumShiftMap = new Map()
+      {
+        let run = 0
+        for (let g = minG; g <= maxG; g++) {
+          cumShiftMap.set(g, run)
+          if (shiftAfter.has(g)) run += shiftAfter.get(g)
+        }
+      }
+      const cumShiftOf = (g) => (cumShiftMap.has(g) ? cumShiftMap.get(g) : 0)
+      const rowTopAt = (g) => yShift + (g - minG) * ROW_H + TOP_PAD + cumShiftOf(g)
+      // 给一个父节点（普通节点 / 祖先链末节点）到它的子女节点画连线（2026-12-21 属主定，2026-12-31 补空间/避让）：
+      // · 正配组（与无母直连组合并）→ 沿用分组前老画法（父名 → 竖 → 横杠 → 各子）；
+      // · 继配/侧室组 → 在正配线更高一层各画一条独立横线，竖线从该配偶名下引下来；
+      // · 多配偶按配偶顺序逐层往上叠；仅当几何上绕不开才回退父亲单线。
+      const buildKidLines = (parent, kidNodes, opts = {}) => {
+        const lines = []
+        const kids = (kidNodes || []).filter(Boolean)
+        if (!kids.length) return { lines, bar: null }
+        const xsAll = kids.map(k => k.x)
+        const xMin = Math.min(...xsAll), xMax = Math.max(...xsAll)
+        const minKidTop = Math.min(...kids.map(k => k.top))
+        const barYDefault = minKidTop - 22
+        const kidEnd = (k) => k.top - 14
+        const pBottom = parent.top + 12 + parent.chars.length * NAME_LH + 4
+        const drawFatherBar = (y = barYDefault) => {
+          lines.push(`M${parent.x} ${pBottom} L${parent.x} ${y}`)
+          lines.push(`M${xMin} ${y} L${xMax} ${y}`)
+          kids.forEach(k => lines.push(`M${k.x} ${y} L${k.x} ${kidEnd(k)}`))
+        }
+        const drawOldBar = (list, y = barYDefault) => {
+          if (!list.length) return
+          const xs = list.map(k => k.x)
+          lines.push(`M${parent.x} ${pBottom} L${parent.x} ${y}`)
+          lines.push(`M${Math.min(...xs, parent.x)} ${y} L${Math.max(...xs, parent.x)} ${y}`)
+          list.forEach(k => lines.push(`M${k.x} ${y} L${k.x} ${kidEnd(k)}`))
+        }
+        const meta = kidLineMetaOf(parent.id, parent.x, parent.top, kids, opts.withMarks !== false)
+        if (!meta) return { lines, bar: null }
+        if (meta.singleDirect) {
+          drawFatherBar()
+          return { lines, bar: { y: barYDefault, xL: xMin, xR: xMax } }
+        }
+        const { baseKids, extraInfos, baseX, topY, baseInk } = meta
+        if (!extraInfos.length) {
+          drawOldBar(baseKids)
+          return { lines, bar: { y: barYDefault, xL: xMin, xR: xMax } }
+        }
+        const parentGen = genOf(byId.get(parent.id))
+        const barY0 = Math.min(...kids.map(k =>
+          k.top - (cumShiftOf(genOf(byId.get(k.id))) - cumShiftOf(parentGen)))) - 22
+        const n = extraInfos.length
+        const barY = Math.max(barY0, topY + (n + 1) * 4,
+          Number.isFinite(baseInk) ? baseInk + 2 : -Infinity)
+        const childBarY = Math.min(barY + 4, minKidTop - 16)
+        const layerPlan = planExtraLayers(n, barY, topY)
+        let plans = null
+        if (layerPlan && childBarY > barY + 0.5) {
+          plans = []
+          let allOk = true
+          extraInfos.forEach((info, i) => {
+            const pl = extraMotherLinePlan({
+              portX: info.port.x, kidXs: info.xs, baseX,
+              yH: layerPlan.ys[i], baseY: barY, childBarY
+            })
+            if (!pl.ok) allOk = false
+            plans.push(pl)
+          })
+          if (!allOk) plans = null
+          if (plans && !staggerSplitChildBars(plans, {
+            baseY: barY, minChildEnd: Math.min(...kids.map(k => kidEnd(k))),
+            startOffset: 4, gap: 2, minMargin: 1
+          })) plans = null
+        }
+        let linkBarY = barY
+        if (!plans) {
+          console.warn('[世系圖] 多配偶连线空间不足，回退父亲单线', parent.id, extraInfos.length)
+          drawFatherBar()
+          linkBarY = barYDefault
+        } else {
+          drawOldBar(baseKids, barY)
+          extraInfos.forEach((info, i) => {
+            const pl = plans[i]
+            lines.push(`M${info.port.x} ${info.port.y} L${info.port.x} ${pl.y}`)
+            lines.push(`M${pl.x1} ${pl.y} L${pl.x2} ${pl.y}`)
+            if (pl.mode === 'bar') {
+              info.kids.forEach(k => lines.push(`M${k.x} ${pl.y} L${k.x} ${kidEnd(k)}`))
+            } else {
+              lines.push(`M${pl.dropX} ${pl.y} L${pl.dropX} ${pl.childBarY}`)
+              lines.push(`M${pl.barX1} ${pl.childBarY} L${pl.barX2} ${pl.childBarY}`)
+              info.kids.forEach(k => lines.push(`M${k.x} ${pl.childBarY} L${k.x} ${kidEnd(k)}`))
             }
           })
-          const topY = nodeInkBottom(parent) + 2
-          const childBarY = Math.min(barY + 4, Math.min(...kids.map(k => k.top)) - 16)
-          const layerPlan = extraInfos.length ? planExtraLayers(extraInfos.length, barY, topY) : { ys: [] }
-          let plans = null
-          if (extraInfos.length) {
-            if (layerPlan && childBarY > barY + 0.5) {
-              plans = []
-              let allOk = true
-              extraInfos.forEach((info, i) => {
-                const pl = extraMotherLinePlan({
-                  portX: info.port.x, kidXs: info.xs,
-                  baseX, yH: layerPlan.ys[i], baseY: barY, childBarY
-                })
-                if (!pl.ok) allOk = false
-                plans.push(pl)
-              })
-              if (!allOk) plans = null
-              if (plans && !staggerSplitChildBars(plans, {
-                baseY: barY, minChildEnd: Math.min(...kids.map(k => kidEnd(k))),
-                startOffset: 4, gap: 2, minMargin: 1
-              })) plans = null
-            }
-            if (!plans) {
-              console.warn('[世系圖] 多配偶连线空间不足，回退父亲单线', parent.id, extraInfos.length)
-              drawFatherBar()
-            }
-          }
-          if (!extraInfos.length || plans) {
-            drawOldBar(baseKids)
-            if (extraInfos.length) {
-              extraInfos.forEach((info, i) => {
-                const pl = plans[i]
-                lines.push(`M${info.port.x} ${info.port.y} L${info.port.x} ${pl.y}`)
-                lines.push(`M${pl.x1} ${pl.y} L${pl.x2} ${pl.y}`)
-                if (pl.mode === 'bar') {
-                  info.kids.forEach(k => lines.push(`M${k.x} ${pl.y} L${k.x} ${kidEnd(k)}`))
-                } else {
-                  lines.push(`M${pl.dropX} ${pl.y} L${pl.dropX} ${pl.childBarY}`)
-                  lines.push(`M${pl.barX1} ${pl.childBarY} L${pl.barX2} ${pl.childBarY}`)
-                  info.kids.forEach(k => lines.push(`M${k.x} ${pl.childBarY} L${k.x} ${kidEnd(k)}`))
-                }
-              })
-            }
-          }
         }
-        return { lines, bar: { y: barY, xL: xMin, xR: xMax } }
+        return { lines, bar: { y: linkBarY, xL: xMin, xR: xMax } }
       }
       const segBlocks = placed.map(({ b, bx }) => {
-        const dy = yShift + (b.L.minG - minG) * ROW_H
         const ax = (id) => bx + b.L.X.get(id)
-        const ay = (id) => dy + (genOf(byId.get(id)) - b.L.minG) * ROW_H + TOP_PAD
+        const ay = (id) => rowTopAt(genOf(byId.get(id)))
         const set = new Set(b.ids)
         const kidsIn = id => kidsOf(id).filter(k => set.has(k.id)).map(k => k.id)
         const nodes = b.ids.map((id) => {
@@ -596,7 +779,7 @@ const pages = computed(() => {
           const ks = kidsIn(id)
           if (!ks.length) return
           const nd = nodeById.get(id)
-          const res = buildKidLines(nd, ks.map(k => ({ id: k, x: ax(k), top: ay(k) })))
+          const res = buildKidLines(nd, ks.map(k => ({ id: k, x: ax(k), top: ay(k) })), { withMarks: true })
           res.lines.forEach(l => lines.push(l))
           if (res.bar) bars[id] = res.bar
         })
@@ -622,13 +805,15 @@ const pages = computed(() => {
               if (n) headNodes.push(n)
             })
           })
-          if (!headNodes.length) return
           if (info.skipFrom) { skipHooks.push({ fromId: info.skipFrom, heads: headNodes }); return }
           if (!info.chain.length) return
-          const cx = (Math.min(...headNodes.map(n => n.x)) + Math.max(...headNodes.map(n => n.x))) / 2
+          // 房首找不到时祖先链也要画出来，否则链上的人没排进书页
+          const cx = headNodes.length
+            ? (Math.min(...headNodes.map(n => n.x)) + Math.max(...headNodes.map(n => n.x))) / 2
+            : LABEL_COL + 70
           const cnodes = info.chain.map((id) => {
             const m = byId.get(id)
-            const top = yShift + (genOf(m) - minG) * ROW_H + TOP_PAD
+            const top = rowTopAt(genOf(m))
             const spousesOf = spousePlan(id)
             let lx = cx - nameHalf, rx = cx + nameHalf
             if (spousesOf.length) rx = Math.max(rx, cx + spousesOf[spousesOf.length - 1].right + 2)
@@ -647,31 +832,31 @@ const pages = computed(() => {
             // 祖先链节点以前不画配偶（spouses: []），李渊这类被拆成祖先链的节点看起来就「没有配偶」；
             // 现在补上配偶列，并让母子线先从配偶名下引出再落到各房首。
             const last = cnodes[cnodes.length - 1]
-            const res = buildKidLines(last, headNodes)
+            const res = buildKidLines(last, headNodes, { withMarks: false })
             res.lines.forEach(l => clines.push(l))
             if (res.bar) chainBars[last.id] = res.bar
           }
           chainCols.push({ x: 0, w: 0, nodes: cnodes, lines: clines })
         })
       }
-      const contText = (cont && remainChain.length) ? ('接前页' + (() => {
+      const contText = plan.label || ((cont && remainChain.length) ? ('接前页' + (() => {
         const p = blocks.find(b => b.parent)
         const pm = p ? byId.get(p.parent) : null
         return pm ? '　' + nm(pm) + '（' + genLabel(genOf(pm)) + '）' : ''
-      })()) : ''
+      })()) : '')
       if (contText) maxX = Math.max(maxX, 2 + contText.length * 12)   // 「接前页」小字也占宽
       // 世代标签行（本段唯一一套；首字基线对齐本行姓名的首字基线）
       const rows = []
       for (let g = minG; g <= maxG; g++) {
         const label = genLabel(g)
         const chars = Array.from(label)
-        const y = yShift + TOP_PAD + (g - minG) * ROW_H
+        const y = rowTopAt(g)
         rows.push({ y, y0: y + 14, label, chars })
       }
       // 段高：与「纯文字连线」同一口径——按「到最后一世的行首 + 最后一世姓名高度」算，
       // 配偶列那点溢出留给段间距吃掉（26px 间距 > 溢出 15px）。
-      const lastRowChars = Math.max(1, ...segBlocks.flatMap(b => b.nodes.filter(n => n.top >= (yShift + TOP_PAD + (maxG - minG) * ROW_H - 1)).map(n => n.chars.length)))
-      const h = yShift + TOP_PAD + (maxG - minG) * ROW_H + 12 + lastRowChars * NAME_LH + 8
+      const lastRowChars = Math.max(1, ...segBlocks.flatMap(b => b.nodes.filter(n => n.top >= rowTopAt(maxG) - 1).map(n => n.chars.length)))
+      const h = rowTopAt(maxG) + 12 + lastRowChars * NAME_LH + 8
       const bars = {}
       segBlocks.forEach((b) => Object.assign(bars, b.bars || {}))
       Object.assign(bars, chainBars)
@@ -681,7 +866,7 @@ const pages = computed(() => {
         let b = n.top + 12 + n.chars.length * NAME_LH + 4
         ;(n.spouses || []).forEach((sp) => {
           r = Math.max(r, n.x + sp.right + 2)
-          b = Math.max(b, spouseInkBottom(n, sp))
+          b = Math.max(b, spouseInkBottomAt(n.top, sp))
         })
         rects.push({ l: n.x - 9, r, t: n.top - 14, b })
       }))
@@ -706,7 +891,7 @@ const pages = computed(() => {
     const nextHalf = () => {
       if (half === 'R') { half = 'L'; yCur = 0; drawnPos = new Map(); drawnBars = new Map() } else newPage()
     }
-    segments.forEach((plan) => {
+    const placePlan = (plan) => {
       if (pageIdx < 0) newPage()
       const chainIds = [...new Set((plan.groups || []).flatMap(g => g.chain || []))]
       const mkSkip = () => new Set(chainIds.filter(id => drawnPos.has(id)))
@@ -754,23 +939,59 @@ const pages = computed(() => {
       }))
       out[pageIdx].segs.push(seg)
       yCur += seg.h + SEG_GAP
-    })
+    }
+    segments.forEach(placePlan)
+
+    /* ===== 6. 补排兜底：人不丢失 =====
+       正常拆分已保证全员排入（多根分区）；这里再自检一遍，万一仍有人没排进
+       （挂接异常/未来排版改动），按五世窗口分段补排到世系图末尾并横幅说明
+       哪部分、什么原因，而不是只报「没排进书页」让人找不到。 */
+    const placedIds = new Set()
+    out.forEach(pg => pg.segs.forEach(seg => seg.blocks.forEach(b => b.nodes.forEach(n => placedIds.add(n.id)))))
+    const unplaced = list.filter(m => !placedIds.has(m.id))
+    if (unplaced.length) {
+      console.warn('[世系圖] 未能按房支排入，已补排末尾', unplaced.map(m => m.id))
+      const byWin = new Map()
+      unplaced.forEach((m) => {
+        const w = Math.floor((genOf(m) - gMin) / STEP)
+        if (!byWin.has(w)) byWin.set(w, [])
+        byWin.get(w).push(m.id)
+      })
+      ;[...byWin.keys()].sort((a, b) => a - b).forEach((w) => {
+        const ids = byWin.get(w)
+        for (let i = 0; i < ids.length; i += 24) {
+          const chunk = ids.slice(i, i + 24)
+          placePlan({
+            label: '补排（未能按房支排入）',
+            groups: [{ chain: [], key: 'rescue', pieces: [{ ids: chunk, L: roomLayout(chunk), cont: false, parent: 0, chain: [] }] }]
+          })
+        }
+      })
+      out.rescueNote = unplacedBookNote(unplaced, {
+        byId, cutIds, nameOf: nm,
+        parentIdOf: (m) => lineageParentId(m)
+      }, true)
+    }
 
     return out
   } catch (e) {
-    errMsg.value = String((e && e.stack) || e)
+    errMsg.value = bookLayoutErrorText(e)
     return []
   }
 })
 
-// 自检：把「本库里所有成员」与「已经排进书页的成员」比一遍，漏了谁直接列出来
+// 自检：把「本库里所有成员」与「已经排进书页的成员」比一遍。
+// 补排兜底后正常无人丢失；横幅说明哪部分没能按房支排入、原因分类、已补排末尾。
 const missingNote = computed(() => {
-  const list = members.value || []
+  if (pages.value && pages.value.rescueNote) return pages.value.rescueNote
+  const list = dedupeMembersById(members.value || [])
   if (!list.length) return ''
   const placed = new Set()
   ;(pages.value || []).forEach((pg) => pg.segs.forEach((seg) => seg.blocks.forEach((b) => b.nodes.forEach((n) => placed.add(n.id)))))
   const miss = list.filter(m => !placed.has(m.id))
-  return miss.length ? `⚠ 有 ${miss.length} 人没排进书页：${miss.slice(0, 10).map(nm).join('、')}${miss.length > 10 ? '…' : ''}` : ''
+  if (!miss.length) return ''
+  const byId = new Map(list.map(m => [m.id, m]))
+  return unplacedBookNote(miss, { byId, nameOf: nm, parentIdOf: (m) => lineageParentId(m) }, false)
 })
 
 /* ===== 6. 居中：已改为「标签列贴左 + 每提同宽」，不再做渲染后测量平移
@@ -807,7 +1028,12 @@ function linkPath(seg, pi, si, lk) {
   return parts.join(' ')
 }
 
-function printAll() { window.print() }
+async function printAll() {
+  renderAllPages.value = true
+  await nextTick()
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  window.print()
+}
 function scrollTop() {
   window.scrollTo({ top: 0, behavior: 'smooth' })
   const el = document.scrollingElement || document.documentElement
@@ -818,14 +1044,19 @@ function goBack() {
 }
 
 onMounted(async () => {
+  setupPageWindow()
+  window.addEventListener('beforeprint', onBeforePrintPages)
+  window.addEventListener('afterprint', onAfterPrintPages)
+  try { printMq = window.matchMedia('print'); printMq.addEventListener('change', onPrintMq) } catch (e) { /* ignore */ }
   loading.value = true
   loadErr.value = ''
-  // 全局开关「无母归正配」（默认关）：宿主没传 prop 时自己取一次
-  if (props.inferMother === null) {
-    api.get('/settings/family-surname')
-      .then(({ data }) => { inferMotherLocal.value = !!(data && data.mother_default) })
-      .catch(() => {})
-  }
+  // 全局开关「无母归正配」（默认关，宿主没传 prop 时才用）/「入赘挂岳父」（默认开）：自己取一次
+  api.get('/settings/family-surname')
+    .then(({ data }) => {
+      if (props.inferMother === null) inferMotherLocal.value = !!(data && data.mother_default)
+      ruzhuiHangOn.value = !data || data.ruzhui_hang_father_in_law !== false
+    })
+    .catch(() => {})
   try {
     if (Array.isArray(props.membersIn) && props.membersIn.length) {
       members.value = props.membersIn
@@ -858,6 +1089,11 @@ watch(() => pages.value.length, (n) => emit('pages', n), { immediate: true })
 .bp-hint { color: #999; font-size: 12px; }
 .bp-err { background: #fff1f0; border: 1px solid #ffa39e; color: #a8071a; padding: 6px 10px; font-size: 12px; white-space: pre-wrap; margin-bottom: 10px; }
 .bp-page { background: #fff; margin-bottom: 16px; }
+/* 1800 人规模：SVG 窗口化渲染（见 setupPageWindow），页框常驻占位保页高；
+   content-visibility 再兜已挂载页的离屏绘制；打印展开全量后恢复 visible */
+@media screen {
+  .bp-page { content-visibility: auto; contain-intrinsic-height: auto 1123px; }
+}
 /* SVG 与 .page-body 同尺寸（1507×1087）：1 单位 = 1px，不 letterbox、不裁底 */
 .bp-svg { width: 100%; height: 100%; display: block; }
 .nm { font-family: "Songti SC", "SimSun", "STSong", "宋体", serif; }

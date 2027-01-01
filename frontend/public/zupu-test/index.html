@@ -101,7 +101,7 @@ body{
 .viewport::-webkit-scrollbar{display:none}
 .viewport.panning{cursor:grabbing}
 #stage{position:absolute;top:76px;left:0}
-#scaler{position:absolute;top:0;left:0;transform-origin:0 0;will-change:transform}   /* top 避开悬浮工具栏；缩放锚点数学已含此偏移 */
+#scaler{position:absolute;top:0;left:0;transform-origin:0 0}   /* 不加 will-change：1800 人舞台宽达十万 px，强制合成层会爆纹理内存/出空白块 */
 #lines{position:absolute;top:0;left:0;pointer-events:none}
 #lines path{fill:none;stroke:var(--line);stroke-width:1.5}
 #stage.v #lines path,.ps #lines path{stroke:#d5dde6}
@@ -142,7 +142,7 @@ body{
   font-style:normal;font-size:9px;color:#8fa0b5;
   background:#e3ebf2;border-radius:3px;padding:0 3px;margin-right:4px;vertical-align:1px;
 }
-/* 世代角标（卡片最左侧）：灰=按世系/族谱世代（权威）；蓝=无父系时按字辈字参考；橙⚠=字辈与世系不一致（仍按世系显示） */
+/* 世代角标（卡片最左侧）：灰=按世系/族谱世代（权威）；蓝=无父系时按字辈字参考；橙⚠=字辈字段与本代派语不一致（仍按世系显示） */
 .node-label .gen{
   display:inline-block;margin-right:7px;padding:0 6px;
   background:#eef2f7;border:1px solid #dbe3ec;border-radius:5px;
@@ -166,6 +166,8 @@ body{
 .node-label .heir.out{background:#fff;border-style:dashed;color:#b8842e}
 .node-label .heir.jian{background:#eaf4fb;border:3px double #7fb3d5;color:#2f6390}
 .node-label .heir.zu{background:#fff;border-style:dotted;color:#a2661b}
+/* 入赘挂岳父：赘婿挂在岳父名下（显示挂靠，同步不改生父） */
+.node-label .heir.ruzhui{background:#fdf6ec;border-color:#d9a441;color:#9a6a14}
 /* 承嗣父卡片：名下嗣子/养子/嗣孙（与孩子卡片上的「嗣」同色 = 同一次过继） */
 .node-label .heir-son{
   display:inline-block;margin-left:4px;padding:0 5px;
@@ -863,7 +865,7 @@ html{touch-action:manipulation}
       <tr><td>蓝色角标 / 橙色角标</td><td>出生年（<b>无排行时</b>自动排长幼）/ 排行称谓（最左为长；<b>有排行时以排行为准</b>）</td></tr>
       <tr><td>灰色世代角标</td><td>世代按<b>世系（父→子）</b>或族谱记录的世代推算（权威，灰色即使名字没用字辈字也照常显示）</td></tr>
       <tr><td>蓝色世代角标</td><td>没有父系世代信息时，才按<b>名字首字</b>（名首）的字辈字推算（仅供参考，不作权威）</td></tr>
-      <tr><td>橙色 <b>⚠</b> 世代角标</td><td>字辈与世系不一致：仍按<b>世系</b>显示，只提示、不改世代数据（悬停看说明）</td></tr>
+      <tr><td>橙色 <b>⚠</b> 世代角标</td><td>字辈字段与本代派语不一致（名字未用本代字辈不提示）：仍按<b>世系</b>显示，只提示、不改世代数据（悬停看说明）</td></tr>
       <tr><td>视图 ▾ 谱书竖排（古法）</td><td>世代成行、名字竖书（右→左）、行左标世数；导出图同款排版</td></tr>
       <tr><td>视图 ▾ 显示设置</td><td>世代基准（对齐谱书世数，如勤=23世填13）/ 配偶谱式（丁嘉→丁氏嘉）/ 姓氏周开关 / 世数用汉字</td></tr>
       <tr><td><kbd>▸ N</kbd></td><td>此支已折叠 N 位后代，点击展开</td></tr>
@@ -1042,6 +1044,7 @@ function displayName(n){
   if (n.heir === 'jian') s += '，兼祧';
   if (n.heir === 'zu') s += '，嗣孙';
   if (n.zhi) s += '，止';
+  if (n.ruzhuiHang) s += '，入赘（挂岳父' + (n.ruzhuiWifeName ? '，妻' + n.ruzhuiWifeName : '') + '）';
   return s + (n.spouses && n.spouses.length ? '（' + spousesText(n) + '）' : '');
 }
 /* 过继徽标提示 */
@@ -1086,6 +1089,10 @@ function numToCn(n){
   return CN_D[Math.floor(n / 10)] + '十' + (n % 10 ? CN_D[n % 10] : '');
 }
 function genLabel(g){ const v = g + genOffset(); return (cfg.cnNum ? numToCn(v) : v) + genUnit(); }
+/* 字辈派语起始世代：派语首字对应的世数（如 13 世起欣字辈，系统字辈派语 start_generation）。
+   缺省 1；取字辈一律 ziAtGen(世数)，名字字辈反推世数 = 下标 + 起始世代。 */
+function zbStart(){ const v = Math.trunc(Number(treeData && treeData.zibeiStart)); return (Number.isFinite(v) && v >= 1) ? v : 1; }
+function ziAtGen(gen, list){ const zb = Array.isArray(list) ? list : (Array.isArray(treeData.zibei) ? treeData.zibei : []); return zb[gen - zbStart()] || ''; }
 let FAM_SUR = '';   // 本谱姓氏：每轮渲染从成员名字首字自动统计（众数 ≥2 才认定），任意家族通用
 function computeFamSur(){
   const cnt = {};
@@ -1257,6 +1264,14 @@ function migrate(d){
     title: String((x && x.title) || '')
   })).filter(x => x.label);
   if (!('zhi' in d) || d.zhi !== true) d.zhi = false;   // 止：无传（谱书黑圈标），手动标记
+  // 显示挂靠防护标记（主站建树时写入）：入赘挂岳父 / 上辈不在当前视图当根。
+  // 同步靠它们保留原父母，migrate/保存必须原样保留，不能当未知字段清掉。
+  if (d.ruzhuiHang !== true) delete d.ruzhuiHang;
+  if (!/^m\d+$/.test(String(d.ruzhuiFatherId || ''))) delete d.ruzhuiFatherId;
+  if (!/^m\d+$/.test(String(d.ruzhuiWifeId || ''))) delete d.ruzhuiWifeId;
+  if (typeof d.ruzhuiWifeName !== 'string' || !d.ruzhuiWifeName) delete d.ruzhuiWifeName;
+  if (d.hangGuard !== 'parent-not-in-view' && d.hangGuard !== 'cycle') delete d.hangGuard;
+  if (!/^m\d+$/.test(String(d.guardParentId || ''))) delete d.guardParentId;
   if ('spRoles' in d && (typeof d.spRoles !== 'object' || d.spRoles === null || Array.isArray(d.spRoles))) delete d.spRoles;
   else if (d.spRoles){
     const cleanR = {};
@@ -1268,6 +1283,7 @@ function migrate(d){
   }
   if (typeof d.expanded !== 'boolean') d.expanded = true;
   if ('zibei' in d && !Array.isArray(d.zibei)) delete d.zibei;   // 字辈表（根节点字段，随文件走）
+  if ('zibeiStart' in d && !(Number.isFinite(Number(d.zibeiStart)) && Number(d.zibeiStart) >= 1)) delete d.zibeiStart;   // 派语起始世代
   if ('clan' in d && (typeof d.clan !== 'object' || d.clan === null || Array.isArray(d.clan))) delete d.clan;   // 谱序（堂号/源流）
   d.children.forEach(migrate);
   return d;
@@ -1299,7 +1315,7 @@ function computeGenerations(){
     else if (!FAM_SUR && g.length >= 3) g = g.slice(1);
     const ch = g[0];
     if (!ch) return null;
-    for (let i = 0; i < zb.length; i++) if (zb[i] && zb[i] === ch) return { gen: i + 1, zi: zb[i] };
+    for (let i = 0; i < zb.length; i++) if (zb[i] && zb[i] === ch) return { gen: i + zbStart(), zi: zb[i] };
     return null;
   };
   /* ① 自顶向下：有父系世代 → 父+1（权威）；没有父系世代时，先看族谱记录世代，最后才用字辈字 */
@@ -1372,24 +1388,31 @@ function computeGenerations(){
       enforce(c, e ? e.gen : null);
     });
   })(treeData, null);
-  /* ⑤ 冲突只记录、只提示：名字字辈与世系世代不一致时不改世代 */
+  /* ⑤ 冲突只记录、只提示：仅当成员「字辈」字段明确填写且与本代派语冲突时提示。
+     本人名字未用本代字辈是常态，名字首字恰好撞上其他世代派语字（如德海的德）
+     不是填错，绝不误报 ⚠。 */
   (function conflicts(n){
     if (isMember(n)){
       const e = map.get(n.id);
-      const zm = matchOf(n.name);
-      if (e && zm){
-        if (zm.gen === e.gen) e.zi = e.zi || zm.zi;
-        else { e.conflict = zm.gen; e.conflictZi = zm.zi; }
+      const gw = String(n.gw || '').trim();
+      if (e && gw){
+        const ziOfGen = ziAtGen(e.gen, zb);
+        if (ziOfGen && gw === ziOfGen) e.zi = e.zi || gw;
+        else if (ziOfGen) {
+          const idx = zb.indexOf(gw);
+          e.conflict = idx >= 0 ? idx + zbStart() : e.gen;
+          e.conflictZi = gw;
+        }
       }
     }
     if (n.children) n.children.forEach(conflicts);
   })(treeData);
   return map;
 }
-function genTitle(g, n){
-  const p = findParent(n.id);
+function genTitle(g, n, parent){
+  const p = parent !== undefined ? parent : findParent(n.id);
   const zbList = Array.isArray(treeData.zibei) ? treeData.zibei : [];
-  const ziOfGen = zbList[g.gen - 1] || '';
+  const ziOfGen = ziAtGen(g.gen, zbList) || '';
   const base = genOffset() ? '（谱书世数，应用自算第' + g.gen + '代）' : '';
   let s;
   switch (g.src){
@@ -1410,7 +1433,7 @@ function genTitle(g, n){
   }
   const usedOwnZi = g.src === 'match' || (g.zi && ziOfGen && g.zi === ziOfGen);
   if (!usedOwnZi && ziOfGen && g.conflict == null) s += '（本人名字未用本代字辈「' + ziOfGen + '」）';
-  if (g.conflict != null) s += '　⚠ 字辈与世系不一致：名字含字辈「' + g.conflictZi + '」本应属' + genLabel(g.conflict) + '，已按世系显示（仅提示，不改世代）';
+  if (g.conflict != null) s += '　⚠ 字辈与世系不一致：字辈字段填「' + g.conflictZi + '」与本代派语不一致（该字属' + genLabel(g.conflict) + '），已按世系显示（仅提示，不改世代）';
   if (g.dbConflict != null) s += '　⚠ 族谱记录世代为 ' + g.dbConflict + '，与世系推算不一致（显示按世系，未改库）';
   return s;
 }
@@ -1505,9 +1528,13 @@ function nodeCount(d){
 })();
 
 let _lastSaveOk = true;   // 最近一次落盘是否成功：存储被禁用/配额满时必须让用户看见（v15.31）
+let _lastSavedJson = '';
 function saveData(){
-  /* 每次渲染（即每次编辑）无条件下自动保存到本浏览器 —— 保存是无感的 */
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitize(treeData))); _lastSaveOk = true; }
+  /* 每次渲染自动保存；与上次落盘内容一致时跳过写入（显示设置/缩放重渲染
+     不必把 1800 人整树 JSON 再写一遍 localStorage 并惊动父页面判 dirty） */
+  const json = JSON.stringify(sanitize(treeData));
+  if (json === _lastSavedJson){ _lastSaveOk = true; return; }
+  try { localStorage.setItem(STORAGE_KEY, json); _lastSavedJson = json; _lastSaveOk = true; }
   catch(e){ _lastSaveOk = false; }
 }
 
@@ -1515,7 +1542,12 @@ function saveData(){
  * 快照是 sanitize 后的完整树 JSON 字符串，提交点只在真正改变数据的动作；
  * 同一节点的连续折叠/展开在 1 秒内合并成一条，防止刷满栈。 */
 const HIST_MAX = 100;
+const HIST_MAX_BYTES = 8 * 1024 * 1024;   // 1800 人快照约数百 KB，100 份就是几十 MB，必须按字节封顶
 let _undoStack = [], _redoStack = [];
+function trimHistory(stack){
+  let bytes = stack.reduce((a, x) => a + x.length, 0);
+  while (stack.length > 10 && bytes > HIST_MAX_BYTES){ bytes -= stack[0].length; stack.shift(); }
+}
 let _lastOpKey = '', _lastOpT = 0;
 function historySnapshot(){ return JSON.stringify(sanitize(treeData)); }
 function pushHistory(opKey){
@@ -1525,6 +1557,7 @@ function pushHistory(opKey){
   if (treeData && treeData.demo) delete treeData.demo;
   _undoStack.push(historySnapshot());
   if (_undoStack.length > HIST_MAX) _undoStack.shift();
+  trimHistory(_undoStack);
   _redoStack.length = 0;
   _lastOpKey = opKey || ''; _lastOpT = t;
   refreshUndoButtons();
@@ -1582,7 +1615,15 @@ function render(){
   const GENS = computeGenerations();
   LAST_GENS = GENS;
   const domMap = new Map();
-  function createDom(n, depth, orderIdx, orderTotal){
+  /* 后代数一次后序算完：旧实现每节点 countDescendants 全子树扫描，1800 人渲染是 O(n²) */
+  const descCount = new Map();
+  (function countAll(n){
+    let c = 0;
+    (n.children || []).forEach(k => { c += 1 + countAll(k); });
+    descCount.set(n.id, c);
+    return c;
+  })(treeData);
+  function createDom(n, depth, orderIdx, orderTotal, parent){
     const wrap = document.createElement('div');
     wrap.className = 'node g' + Math.min(depth, 5)
       + (selectedId === n.id ? ' selected' : '')
@@ -1598,7 +1639,7 @@ function render(){
         rk.textContent = String(yr);
         rk.title = '出生年 ' + yr + '：同辈无排行时按出生年自动排序（年长在左）；已有排行时以排行为准';
         wrap.appendChild(rk);
-      } else if (orderTotal > 1){
+      } else if (orderTotal > 1 && !n.ruzhuiHang){   /* 入赘女婿不计长幼，不标排行 */
         const rk = document.createElement('span');
         rk.className = 'rank';
         rk.textContent = rankWord(orderIdx);
@@ -1614,6 +1655,7 @@ function render(){
       (n.heir ? '<span class="heir' + (n.heir === 'out' ? ' out' : n.heir === 'jian' ? ' jian' : n.heir === 'zu' ? ' zu' : '') + '"' +
         (safeColor(n.heirColor) ? ' style="color:' + safeColor(n.heirColor) + ';border-color:' + safeColor(n.heirColor) + ';background:#fff"' : '') +
         ' title="' + esc(heirTitle(n)) + '">嗣</span>' : '') +
+      (n.ruzhuiHang ? '<span class="heir ruzhui" title="入赘：挂岳父名下承一门' + (n.ruzhuiWifeName ? '（妻' + esc(n.ruzhuiWifeName) + '）' : '') + '；显示挂靠，同步不改生父">赘</span>' : '') +
       (n.heirDots || []).filter(d => !(n.heir && n.heirColor && d.color === n.heirColor)).map(d =>
         '<i class="adopt-dot" style="background:' + safeColor(d.color) + '" title="' + esc(d.title || '过继关系') + '"></i>'
       ).join('') +
@@ -1629,22 +1671,22 @@ function render(){
     ).join('') + (meta ? '<span class="meta">' + esc(meta) + '</span>' : '');
     label.title = [displayName(n), fullDatesLine(n), meta, '双击备注行可编辑生卒年与备注'].filter(Boolean).join('\n');
 
-    /* 世代角标（最左侧）：灰=按世系/族谱世代（权威）；蓝=无父系时按字辈字参考；⚠=字辈与世系不一致 */
+    /* 世代角标（最左侧）：灰=按世系/族谱世代（权威）；蓝=无父系时按字辈字参考；⚠=字辈字段与本代派语不一致 */
     const genInfo = GENS.get(n.id);
     if (genInfo && n.id !== 'root'){
       const zbList = Array.isArray(treeData.zibei) ? treeData.zibei : [];
-      const zi = genInfo.zi || zbList[genInfo.gen - 1] || '';   // 推算代也标注本代字辈字
+      const zi = genInfo.zi || ziAtGen(genInfo.gen, zbList) || '';   // 推算代也标注本代字辈字
       const chip = document.createElement('span');
       chip.className = 'gen' + (genInfo.src === 'match' ? ' match' : '') + (genInfo.conflict != null ? ' conflict' : '');
       chip.textContent = genLabel(genInfo.gen) + (zi ? '·' + zi : '') + (genInfo.conflict != null ? '⚠' : '');
-      chip.title = genTitle(genInfo, n);
+      chip.title = genTitle(genInfo, n, parent || null);   /* 父节点直接传：旧实现 genTitle 内 findParent 全树扫，1800 人 O(n²) */
       label.insertBefore(chip, label.firstChild);
     }
 
     /* 快捷折叠/展开：有后代的卡片右侧常驻切换钮
        展开=「▾」一点收起；折叠=「▸ N」一点展开（N=后代数） */
     if (n.children && n.children.length){
-      const cnt = countDescendants(n);
+      const cnt = descCount.get(n.id) || 0;
       const pill = document.createElement('span');
       pill.className = 'fold';
       if (n.expanded){
@@ -1670,7 +1712,7 @@ function render(){
 
     /* 「＋父母」：没有生父的卡片（第一层 = 根的直接子节点）顶部常驻，
        点一下就在 TA 上方补父母 —— 可以从任意世代往上加，不用先有第一代 */
-    if (depth === 1){
+    if (depth === 1 && !n.ruzhuiHang){
       const pa = document.createElement('button');
       pa.className = 'parents-add';
       pa.textContent = '＋父母';
@@ -1681,7 +1723,7 @@ function render(){
     frag.appendChild(wrap);
     measureQueue.push({ label, depth });
 
-    if (n.expanded && n.children) n.children.forEach((c, i) => createDom(c, depth + 1, i, n.children.length));
+    if (n.expanded && n.children) n.children.forEach((c, i) => createDom(c, depth + 1, i, n.children.length, n));
   }
   const frag = document.createDocumentFragment();
   const measureQueue = [];
@@ -1711,47 +1753,44 @@ function render(){
     })(treeData, 0);
   }
 
-  /* 第二遍：递归布局（孩子居中时只移动子树，父节点不动） */
-  function shiftSubtree(m, dx){
-    m._x += dx;
-    if (m.children) m.children.forEach(c => shiftSubtree(c, dx));
-  }
-  function layout(n, depth, xStart){
+  /* 第二遍：布局两遍法——先自底向上算子树宽，再自顶向下分配 x。
+     旧实现父卡比子嗣总宽时 shiftSubtree 整支平移，链状/宽卡分支下是 O(n²)；
+     两遍法几何结果与旧实现完全一致（父居中于子树槽，子嗣槽居中于父槽）。 */
+  function subtreeWidth(n){
     const own = domMap.get(n.id).w;
     const kids = (n.expanded && n.children) ? n.children : [];
-    const myTop = V ? rowTop[depth] : depth * V_SPACE + PAD;
-    if (kids.length === 0){
-      n._w = Math.max(own, 80);
-      n._x = xStart + n._w / 2;
-      n._y = myTop;
-      return n._w;
-    }
+    if (!kids.length){ n._w = Math.max(own, 80); return n._w; }
     let cw = 0;
-    kids.forEach((c, i) => {
-      cw += layout(c, depth + 1, xStart + cw);
-      if (i < kids.length - 1) cw += H_SPACE;
-    });
-    const myW = Math.max(own, cw);
-    if (myW > cw) kids.forEach(k => shiftSubtree(k, (myW - cw) / 2));
-    n._w = myW;
-    n._x = xStart + myW / 2;
-    n._y = myTop;
-    return myW;
+    kids.forEach((c, i) => { cw += subtreeWidth(c); if (i < kids.length - 1) cw += H_SPACE; });
+    n._cw = cw;
+    n._w = Math.max(own, cw);
+    return n._w;
   }
-  layout(treeData, 0, PAD);
+  function assignX(n, depth, xStart){
+    const kids = (n.expanded && n.children) ? n.children : [];
+    n._x = xStart + n._w / 2;
+    n._y = V ? rowTop[depth] : depth * V_SPACE + PAD;
+    if (!kids.length) return;
+    let cx = xStart + (n._w - (n._cw || 0)) / 2;
+    kids.forEach(c => { assignX(c, depth + 1, cx); cx += c._w + H_SPACE; });
+  }
+  subtreeWidth(treeData);
+  assignX(treeData, 0, PAD);
 
   /* 包围盒：只扫已渲染的子树（折叠节点的子孙没有 DOM） */
-  let maxDepth = 0, minX = Infinity, maxX = -Infinity;
+  let maxDepth = 0, maxX = -Infinity, maxBottom = 0;
   (function scan(n, d){
     if (d > maxDepth) maxDepth = d;
-    const w = domMap.get(n.id).w;
-    if (n._x - w / 2 < minX) minX = n._x - w / 2;
-    if (n._x + w / 2 > maxX) maxX = n._x + w / 2;
+    const info = domMap.get(n.id);
+    if (n._x + info.w / 2 > maxX) maxX = n._x + info.w / 2;
+    if (n._y + info.lh > maxBottom) maxBottom = n._y + info.lh;
     if (n.expanded && n.children) n.children.forEach(c => scan(c, d + 1));
   })(treeData, 0);
-  const treeW = (maxX - minX) + PAD * 2;
+  /* 舞台尺寸必须覆盖节点绝对坐标：旧公式 (maxX-minX)+2*PAD 在 minX>PAD 时
+     舞台比内容右缘还窄，右侧节点被裁出滚动/适配范围。 */
+  const treeW = Math.ceil(maxX + PAD);
   const treeH = V ? (rowTop[maxDepth] + (rowH[maxDepth] || V_SPACE) + PAD)
-                  : (maxDepth + 1) * V_SPACE + PAD;
+                  : Math.ceil(maxBottom + PAD);
 
   stage.style.width  = treeW + 'px';
   stage.style.height = treeH + 'px';
@@ -1815,7 +1854,7 @@ function render(){
     for (let d = 1; d < rowTop.length; d++){
       const g = rowGen[d];
       if (!g) continue;
-      const zi = zbRows[g - 1] || '';
+      const zi = ziAtGen(g, zbRows) || '';
       const el = document.createElement('div');
       el.className = 'vrow';
       el.textContent = numToCn(g + genOffset()) + genUnit() + (zi ? '·' + zi : '');
@@ -1925,11 +1964,13 @@ function updateSaveState(){
   el.title = '所有修改都已自动保存在此浏览器 · 备份/换电脑见「文件 ▾」菜单';
 }
 
+let _selectedEl = null;
 function selectNode(id){
   selectedId = id;
-  document.querySelectorAll('.node').forEach(w => {
-    w.classList.toggle('selected', w.dataset.id === id);
-  });
+  /* 只动上一个/下一个选中元素：旧实现每次点击扫全部 .node（1800 个） */
+  if (_selectedEl && _selectedEl.isConnected) _selectedEl.classList.remove('selected');
+  _selectedEl = id ? document.querySelector('.node[data-id="' + id + '"]') : null;
+  if (_selectedEl) _selectedEl.classList.add('selected');
 }
 
 /* ---------- ⑤ 行内编辑 ---------- */
@@ -2011,7 +2052,7 @@ function pasteImport(){
     try {
       var d = JSON.parse(txt);
       if (!validTree(d)) throw new Error('结构不符：需要 {id,name,children[]} 树');
-      if ((!Array.isArray(d.zibei) || !d.zibei.length) && Array.isArray(treeData.zibei)) d.zibei = treeData.zibei;
+      if ((!Array.isArray(d.zibei) || !d.zibei.length) && Array.isArray(treeData.zibei)) { d.zibei = treeData.zibei; d.zibeiStart = treeData.zibeiStart; }
       pushHistory('import');
       treeData = migrate(d);
       selectedId = null;
@@ -2387,10 +2428,12 @@ function buildMenuItems(n){
   if (n.id === 'root'){
     ctxMenu.appendChild(mi('＋ 第一代', '', '', () => addChild(n)));
   } else {
-    ctxMenu.appendChild(mi('＋ 父母', '', '', () => addParents(n), '在该成员上方新建/挂接父母（可从任意世代往上补）'));
+    /* 入赘挂岳父：岳父不是生父——不给「＋父母/＋同辈」（会把岳父当父亲操作），
+       配偶/子女/档案照常；要改挂靠关系请在主站改入赘标记或父母字段。 */
+    if (!n.ruzhuiHang) ctxMenu.appendChild(mi('＋ 父母', '', '', () => addParents(n), '在该成员上方新建/挂接父母（可从任意世代往上补）'));
     ctxMenu.appendChild(mi('＋ 配偶', '', 'Ctrl+Shift+S', () => addSpouse(n)));
     ctxMenu.appendChild(mi('＋ 子女', '', 'Tab', () => addChild(n)));
-    ctxMenu.appendChild(mi('＋ 同辈', '', 'Enter', () => addSibling(n)));
+    if (!n.ruzhuiHang) ctxMenu.appendChild(mi('＋ 同辈', '', 'Enter', () => addSibling(n)));
     ctxMenu.appendChild(msep());
     ctxMenu.appendChild(mi('改名', '', 'F2', () => editName(n)));
     ctxMenu.appendChild(mi('档案', '', 'Ctrl+I', () => editDetails(n)));
@@ -2404,8 +2447,10 @@ function buildMenuItems(n){
     ctxMenu.appendChild(mi('删除', 'danger', '', () => deleteNode(n)));
   }
 }
+let _menuWrapEl = null;
 function openMenu(wrap, n){
-  document.querySelectorAll('.node').forEach(w => w.classList.remove('menu-open'));
+  if (_menuWrapEl && _menuWrapEl.isConnected) _menuWrapEl.classList.remove('menu-open');
+  _menuWrapEl = wrap;
   wrap.classList.add('menu-open');
   buildMenuItems(n);
   /* 先显示再测量：display:none 时 offsetWidth/Height 恒为 0（v12 定位失准根因） */
@@ -2422,7 +2467,9 @@ function openMenu(wrap, n){
 }
 function closeMenu(){
   ctxMenu.style.display = 'none';
-  document.querySelectorAll('.menu-open').forEach(w => w.classList.remove('menu-open'));
+  if (_menuWrapEl && _menuWrapEl.isConnected) _menuWrapEl.classList.remove('menu-open');
+  _menuWrapEl = null;
+  document.querySelectorAll('.tb-trigger.menu-open').forEach(w => w.classList.remove('menu-open'));
 }
 /* 点击任何空白区域关闭菜单（菜单项与「＋」都 stopPropagation，不会误关） */
 document.addEventListener('click', () => closeMenu());
@@ -2488,7 +2535,7 @@ document.getElementById('btnFile').addEventListener('click', e => {
 function hmIsOpen(){ return document.getElementById('__helpModal').classList.contains('open'); }
 function openHelp(){
   /* 字辈表网格：蓝框 = 族谱中有人用这个字辈 */
-  const lo = 1 + genOffset(), hi2 = lo + 39;
+  const lo = zbStart() + genOffset(), hi2 = lo + Math.max(39, (Array.isArray(treeData.zibei) ? treeData.zibei.length : 0) - 1);
   const range = cfg.cnNum ? numToCn(lo) + '–' + numToCn(hi2) : lo + '–' + hi2;
   document.getElementById('__zbTitle').textContent =
     '字辈表（第' + range + genUnit() + '，蓝框 = 族谱中已出现）';
@@ -2501,8 +2548,8 @@ function openHelp(){
     zb.forEach((z, i) => {
       const d = document.createElement('span');
       d.className = 'zb' + (z && all.includes(z) ? ' on' : '');
-      d.innerHTML = esc(z || '·') + '<small>第' + genLabel(i + 1) + '</small>';
-      d.title = '第' + genLabel(i + 1) + '字辈「' + (z || '?') + '」' + (all.includes(z) ? '（族谱中已出现）' : '');
+      d.innerHTML = esc(z || '·') + '<small>第' + genLabel(i + zbStart()) + '</small>';
+      d.title = '第' + genLabel(i + zbStart()) + '字辈「' + (z || '?') + '」' + (all.includes(z) ? '（族谱中已出现）' : '');
       host.appendChild(d);
     });
   } else {
@@ -2725,6 +2772,7 @@ function findNodeByName(name){
  *  - 已有生父：改为给父亲补一位配偶（＝该成员的母亲）。
  * 存在的改动都只落在本浏览器的树里，点「同步到族谱」才写回族谱系统。 */
 function addParents(n){
+  if (n.ruzhuiHang){ toast('「' + n.name + '」是入赘挂岳父显示，岳父不是生父；补父母请在主站成员档案里改'); return; }
   const p = findParent(n.id);
   if (p && p.id !== 'root'){
     uiPrompt('为「' + p.name + '」添加配偶（＝' + n.name + ' 的母亲）姓名：\n（留空=不改）').then(function(t){
@@ -2756,6 +2804,7 @@ function addParents(n){
         if (op) op.children = op.children.filter(c => c.id !== n.id);
         if (!Array.isArray(existed.children)) existed.children = [];
         existed.children.push(n);
+        delete n.hangGuard; delete n.guardParentId;   // 用户明确挂到新父亲：显示挂靠防护解除，按真实换父同步
         n.rank = '';   // 挂到新父亲名下（排最幼）：清掉旧排行
         existed.expanded = true;
         if (mname){
@@ -2845,6 +2894,7 @@ function collectNames(n){
 }
 
 function addSibling(n){
+  if (n.ruzhuiHang){ toast('入赘女婿的同辈请在岳父卡片上「＋ 子女」添加（岳父不是他的生父）'); return; }
   const p = findParent(n.id); if (!p) return;
   uiPrompt('添加一位与「' + n.name + '」同辈的成员（' + (p.id === 'root' ? '第一代' : '同父母') + '）：').then(function(t){
   if (t === null || !t.trim()) return;
@@ -2896,6 +2946,11 @@ function reparentNode(n, newParent){
   old.children = old.children.filter(c => c.id !== n.id);
   if (!Array.isArray(newParent.children)) newParent.children = [];
   newParent.children.push(n);
+  /* 用户明确拖到新父名下 = 真实换父：清显示挂靠防护标记，同步按新父写 */
+  delete n.hangGuard; delete n.guardParentId;
+  if (n.ruzhuiHang && n.ruzhuiFatherId !== newParent.id){
+    delete n.ruzhuiHang; delete n.ruzhuiFatherId; delete n.ruzhuiWifeId; delete n.ruzhuiWifeName;
+  }
   n.rank = '';   // 换父后清掉旧排行：在新生父同辈里按“排最幼”处理（有排行则排最后，无排行按新父的规则）
   n.expanded = true;
   newParent.expanded = true;
@@ -2917,7 +2972,7 @@ function reparentNode(n, newParent){
   function clearTarget(){
     if (dwellT){ clearTimeout(dwellT); dwellT = null; }
     clearHoverMarks();
-    if (drag) drag.targetId = null;
+    if (drag){ drag.targetId = null; drag.hoverMarked = null; }
   }
   /* 悬停 0.4 秒不动 → 该卡片亮起为「放到 TA 名下」目标 */
   function scheduleDwell(hoverId){
@@ -2925,7 +2980,7 @@ function reparentNode(n, newParent){
     dwellT = setTimeout(() => {
       dwellT = null;
       if (!drag || !drag.moved || drag.hoverId !== hoverId || drag.targetId === hoverId) return;
-      if (subtreeContains(drag.n, hoverId)) return;         // 自己的后代：拒绝
+      if (drag.idSet && drag.idSet.has(hoverId)) return;    // 自己的后代：拒绝
       clearHoverMarks();
       drag.targetId = hoverId;
       const w = wrapOf(hoverId);
@@ -2947,8 +3002,10 @@ function reparentNode(n, newParent){
     const id = wrap.dataset.id;
     if (id === 'root') return;
     if (isCopyNodeId(id)) return;   // 副本不拖动（改归属请在主站「归属」里选，或同步写回）
+    const _dn = findNode(id);
+    if (_dn && _dn.ruzhuiHang) return;   // 入赘挂岳父是显示挂靠：拖动会把岳父/新父写成生父，禁拖（子女可正常拖）
     if (hasCopyOfNode(id)) return;  // 兼祧/出继本人在其他房有副本：拖动本人会造成副本不同步，先禁拖
-    const n = findNode(id);
+    const n = _dn;
     const parent = findParent(id);
     if (!n || !parent) return;   // 独子也可拖：拖去别人名下（过继）；同辈多时左右拖=换长幼
     drag = {
@@ -2960,6 +3017,7 @@ function reparentNode(n, newParent){
       hoverId: null, targetId: null
     };
     (function collect(x){ drag.ids.push(x.id); if (x.children) x.children.forEach(collect); })(n);
+    drag.idSet = new Set(drag.ids);   /* 悬停命中用 Set 查：旧实现每 rect 调 subtreeContains 递归扫子树，1800 人单次 pointermove 百万级 */
   });
 
   document.addEventListener('pointermove', e => {
@@ -2978,7 +3036,8 @@ function reparentNode(n, newParent){
     /* 整个子树跟随平移（连线落位后重画） */
     drag.ids.forEach(iid => {
       const w = drag.els && drag.els.get(iid);
-      if (w && drag.baseLeft.has(iid)) w.style.left = (drag.baseLeft.get(iid) + dx) + 'px';
+      /* left 是世界坐标，dx 是屏幕像素：必须除以 scale，否则缩放后拖动跟不上/冲过头 */
+      if (w && drag.baseLeft.has(iid)) w.style.left = (drag.baseLeft.get(iid) + dx / scale) + 'px';
     });
     /* 指针换算画布坐标 */
     const rect = stage.getBoundingClientRect();
@@ -2988,22 +3047,20 @@ function reparentNode(n, newParent){
     /* —— 悬停命中：光标停在谁身上（数学命中，被拖子树 pointer-events:none）—— */
     let hover = null;
     nodeRects.forEach((r0, nid) => {
-      if (nid === drag.id || subtreeContains(drag.n, nid)) return;
+      if (drag.idSet.has(nid)) return;
       if (Math.abs(px - r0.x) <= r0.w / 2 + 4 && py >= r0.y - 4 && py <= r0.y + r0.h + 26) hover = nid;
     });
     if (drag.targetId && hover !== drag.targetId) clearTarget();
     drag.hoverId = hover;
-    if (hover && hover !== drag.targetId){
+    if (hover && hover !== drag.targetId && hover !== drag.hoverMarked){
       const w = wrapOf(hover);
-      if (w && !w.classList.contains('drop-bad')){
+      if (w){
         clearHoverMarks();
-        if (subtreeContains(drag.n, hover)){
-          w.classList.add('drop-bad');                    // 自己的后代：红框拒绝
-        } else {
-          scheduleDwell(hover);
-        }
+        drag.hoverMarked = hover;
+        scheduleDwell(hover);   /* 自己的后代已在命中扫描里用 idSet 排除，不会成为 hover */
       }
     }
+    if (!hover) drag.hoverMarked = null;
     if (drag.targetId){ return; }                          // 过继模式下不再更新插行线
 
     /* —— 兄弟换位逻辑（原有行为）—— */
@@ -3080,7 +3137,11 @@ function reparentNode(n, newParent){
 })();
 
 /* ---------- ⑩ 缩放 / 平移 ---------- */
+/* 与世系图同一口径（utils/treeFit.js）：手动缩放下限 0.02（大树可缩到整树全貌）；
+   初始适配整树 scale 低于可读阈值 0.5 时不硬缩，改聚焦顶部可读显示。 */
+const MIN_SCALE = 0.02, MAX_SCALE = 2.5, READABLE_SCALE = 0.5;
 let scale = 1;
+let _userAdjustedView = false;   // 用户手动缩放/平移过：窗口 resize 不再重置视图
 function applyZoom(recenter){
   const stEl = document.getElementById('stage');
   const scEl = document.getElementById('scaler');
@@ -3121,12 +3182,30 @@ function zoomAtAnchor(){
   vp.scrollTop  = Math.max(0, oy + wy * scale - my);
 }
 function zoomBy(d){
-  scale = Math.min(2.5, Math.max(0.12, scale + d));
+  /* 以视口中心为锚点缩放：旧实现只改 scale 不补偿滚动，画面中心内容会跳走 */
+  const vp = document.getElementById('viewport');
+  const rect = vp.getBoundingClientRect();
+  zoomAnchor = { cx: rect.left + vp.clientWidth / 2, cy: rect.top + vp.clientHeight / 2,
+                 sl: vp.scrollLeft, st: vp.scrollTop, s: scale };
+  scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale + d));
   targetScale = scale;
+  _userAdjustedView = true;
   applyZoom();
+  zoomAtAnchor();
+  zoomAnchor = null;
   return scale;
 }
-function resetZoom(){ scale = 1; targetScale = 1; applyZoom(); }
+function resetZoom(){
+  const vp = document.getElementById('viewport');
+  const rect = vp.getBoundingClientRect();
+  zoomAnchor = { cx: rect.left + vp.clientWidth / 2, cy: rect.top + vp.clientHeight / 2,
+                 sl: vp.scrollLeft, st: vp.scrollTop, s: scale };
+  scale = 1; targetScale = 1;
+  _userAdjustedView = true;
+  applyZoom();
+  zoomAtAnchor();
+  zoomAnchor = null;
+}
 function centerStage(){
   /* 按当前缩放把舞台在视口内居中：水平居中解决“靠左”，垂直居中让画布上下都有余量 */
   const stEl = document.getElementById('stage'), vp = document.getElementById('viewport');
@@ -3138,22 +3217,62 @@ function centerStage(){
 function fitToScreen(){
   const vp = document.getElementById('viewport');
   const st = document.getElementById('stage');
-  const w = st.offsetWidth, h = st.offsetHeight;
-  if (!w || !h) return;
-  scale = Math.max(0.12, Math.min((vp.clientWidth - 30) / w, (vp.clientHeight - 30) / h, 1.2));
+  /* 必须用未缩放基准尺寸：旧实现用 offsetWidth（已含当前 scale），
+     缩放后再点「适应屏幕」会算错一倍、来回横跳。 */
+  const w = st._baseW || st.offsetWidth, h = st._baseH || st.offsetHeight;
+  if (!w || !h || !vp.clientWidth || !vp.clientHeight) return;
+  const barTop = window.innerWidth <= 860 ? 120 : 76;
+  const availW = Math.max(50, vp.clientWidth - 30);
+  const availH = Math.max(50, vp.clientHeight - barTop - 46);   // 顶部工具栏 + 底部图例/提示条
+  const fitScale = Math.min(availW / w, availH / h);
+  _userAdjustedView = false;
+  if (fitScale >= READABLE_SCALE){
+    /* 小树：整树适配居中（行为与旧版一致） */
+    scale = Math.min(fitScale, 1.2);
+    targetScale = scale;
+    applyZoom();
+    centerStage();
+    vp.scrollLeft = 0; vp.scrollTop = 0;
+    return;
+  }
+  /* 大树（1800 人内容宽可达十万 px，整树 scale 约 0.01）：旧实现钳到 0.12 后
+     仍从左上角显示，始祖在屏外上万 px，首屏只剩左下角一小条甚至空白。
+     改为可读缩放聚焦顶部：锚到离舞台中心最近的第一层节点（多根时不锚根间空白）。 */
+  scale = READABLE_SCALE;
   targetScale = scale;
   applyZoom();
-  centerStage();
+  st.style.left = '0px';
+  st.style.top = barTop + 'px';
+  let focusX = (treeData && treeData._x) || w / 2;
+  const tops = (treeData && treeData.expanded && treeData.children) ? treeData.children : [];
+  if (tops.length){
+    let best = null;
+    tops.forEach(c => {
+      if (typeof c._x !== 'number') return;
+      if (!best || Math.abs(c._x - w / 2) < Math.abs(best._x - w / 2)) best = c;
+    });
+    if (best) focusX = best._x;
+  }
+  vp.scrollLeft = Math.max(0, Math.min(focusX * scale - vp.clientWidth / 2, w * scale - vp.clientWidth));
+  vp.scrollTop = 0;
 }
+/* 窗口/iframe 尺寸变化：没手动调整过就重新适配（旧实现无 resize 处理，
+   转屏/拖窗口后舞台位置与缩放停留在旧尺寸，内容偏出画面）；手动调整过则不动。 */
+let _resizeT = null;
+window.addEventListener('resize', () => {
+  if (_resizeT) clearTimeout(_resizeT);
+  _resizeT = setTimeout(() => { if (!_userAdjustedView) fitToScreen(); }, 120);
+});
 document.getElementById('viewport').addEventListener('wheel', e => {
   e.preventDefault();
   const vp = document.getElementById('viewport');
   const rect = vp.getBoundingClientRect();
+  _userAdjustedView = true;
   zoomAnchor = { cx: e.clientX, cy: e.clientY, sl: vp.scrollLeft, st: vp.scrollTop, s: scale };
   setTargetScale(scale * Math.exp(-e.deltaY * 0.0016));
 }, { passive: false });
 function setTargetScale(ns){
-  targetScale = Math.min(2.5, Math.max(0.12, ns));
+  targetScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, ns));
   animateZoom();
 }
 
@@ -3170,6 +3289,7 @@ function setTargetScale(ns){
   });
   window.addEventListener('pointermove', e => {
     if (!down) return;
+    if (Math.abs(e.clientX - sx) + Math.abs(e.clientY - sy) > 4) _userAdjustedView = true;
     vp.scrollLeft = sl - (e.clientX - sx);
     vp.scrollTop  = st - (e.clientY - sy);
   });
@@ -3234,7 +3354,8 @@ function setTargetScale(ns){
     if (pinch && e.touches.length === 2){
       e.preventDefault();
       // 直接设置缩放（不走 rAF 渐变动画，避免手指捏合滞后抖动）
-      scale = Math.min(2.5, Math.max(0.12, pinch.s0 * tdist(e.touches) / pinch.d0));
+      _userAdjustedView = true;
+      scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, pinch.s0 * tdist(e.touches) / pinch.d0));
       targetScale = scale;
       // 以 pinch 初始两指中点为缩放锚点
       zoomAnchor = { cx: pinch.cx0, cy: pinch.cy0, sl: pinch.sl0, st: pinch.st0, s: pinch.s0 };
@@ -3294,13 +3415,16 @@ function applySearchHighlight(){
     if (nodeMatches(n, q)) allIds.push(n.id);
     if (n.children) n.children.forEach(w);
   })(treeData);
-  /* 命中在折叠支内 → 自动展开其祖先链（搜索不该有盲区） */
+  /* 命中在折叠支内 → 自动展开其祖先链（搜索不该有盲区）。
+     父映射一次建好：旧实现每个命中 findParent 全树扫，1800 人多命中时卡顿。 */
+  const parentOf = new Map();
+  (function buildParents(n){ (n.children || []).forEach(c => { parentOf.set(c.id, n); buildParents(c); }); })(treeData);
   let expandedAny = false;
   allIds.forEach(id => {
-    let p = findParent(id);
+    let p = parentOf.get(id);
     while (p){
       if (!p.expanded){ p.expanded = true; expandedAny = true; }
-      p = findParent(p.id);
+      p = parentOf.get(p.id);
     }
   });
   if (expandedAny){ render(); return; }   // render 尾部会再次进入本函数完成高亮
@@ -3328,7 +3452,7 @@ function renderSbList(){
     item.className = 'sb-item' + (i === _sbSel ? ' sel' : '');
     const gen = LAST_GENS.get(id);
     const zb = Array.isArray(treeData.zibei) ? treeData.zibei : [];
-    const gtxt = gen ? (genLabel(gen.gen) + (gen.zi || zb[gen.gen - 1] ? '·' + (gen.zi || zb[gen.gen - 1]) : '')) : '';
+    const gtxt = gen ? (genLabel(gen.gen) + (gen.zi || ziAtGen(gen.gen, zb) ? '·' + (gen.zi || ziAtGen(gen.gen, zb)) : '')) : '';
     item.innerHTML = (gtxt ? '<span class="g">' + esc(gtxt) + '</span>' : '') +
       '<span class="nm">' + esc(dispName(n.name)) + (n.gender === 'f' ? '<i class="gx">女</i>' : '') + '</span>' +
       '<span class="sub">' + (metaLine(n) ? esc(metaLine(n)).slice(0, 14) : (gen ? genLabel(gen.gen) : '?')) + '</span>';
@@ -3339,6 +3463,17 @@ function renderSbList(){
   _sbSel = Math.min(_sbSel, _hitIds.length - 1);
   const sel = list.querySelector('.sb-item.sel');
   if (sel) sel.scrollIntoView({ block: 'nearest' });
+}
+function scrollToNodeCenter(n, r0){
+  const vp = document.getElementById('viewport');
+  const st = document.getElementById('stage');
+  /* 舞台 left/top 偏移（居中/工具栏避让）必须计入：旧实现漏掉，小树居中时定位偏一截 */
+  vp.scrollTo({
+    left: Math.max(0, st.offsetLeft + n._x * scale - vp.clientWidth / 2),
+    top:  Math.max(0, st.offsetTop + (n._y + (r0 ? r0.h / 2 : 0)) * scale - vp.clientHeight / 2),
+    behavior: 'smooth'
+  });
+  _userAdjustedView = true;
 }
 function jumpToHit(i){
   if (!_hitIds.length) return;
@@ -3354,13 +3489,7 @@ function jumpToHit(i){
   w.classList.add('hit-active');
   sbCount.textContent = (i + 1) + '/' + _hitIds.length;
   const n = findNode(id);
-  const r0 = nodeRects.get(id);
-  const vp = document.getElementById('viewport');
-  vp.scrollTo({
-    left: n._x * scale - vp.clientWidth / 2,
-    top:  (n._y + (r0 ? r0.h / 2 : 0)) * scale - vp.clientHeight / 2,
-    behavior: 'smooth'
-  });
+  scrollToNodeCenter(n, nodeRects.get(id));
   selectNode(id);
   renderSbList();
 }
@@ -3384,13 +3513,7 @@ function stepHit(dir){
   w.classList.add('hit-active');
   sbCount.textContent = (_hitIdx + 1) + '/' + _hitIds.length;
   const n = findNode(id);
-  const r0 = nodeRects.get(id);
-  const vp = document.getElementById('viewport');
-  vp.scrollTo({
-    left: n._x * scale - vp.clientWidth / 2,
-    top:  (n._y + (r0 ? r0.h / 2 : 0)) * scale - vp.clientHeight / 2,
-    behavior: 'smooth'
-  });
+  scrollToNodeCenter(n, nodeRects.get(id));
 }
 sbInput.addEventListener('input', () => setQuery(sbInput.value));
 sbInput.addEventListener('keydown', e => {
@@ -3441,7 +3564,7 @@ function exportShixilu(){
       const g = GENSX.get(n.id);
       rows.push({
         gen: g ? g.gen : null,
-        zi: g ? (g.zi || zb[g.gen - 1] || '') : '',
+        zi: g ? (g.zi || ziAtGen(g.gen, zb) || '') : '',
         name: n.name || '', ziname: n.zi || '', hao: n.hao || '',
         rank: ranks.has(n.id) ? rankWord(ranks.get(n.id)) : '',
         birth: (n.birth || '').trim(), death: (n.death || '').trim(),
@@ -3550,7 +3673,7 @@ document.getElementById('__importFile').addEventListener('change', function(){
       const d = JSON.parse(txt);
       if (!validTree(d)) throw new Error('结构不符：需要 {id,name,children[]} 树');
       if ((!Array.isArray(d.zibei) || !d.zibei.length) && Array.isArray(treeData.zibei))
-        d.zibei = treeData.zibei;   // 导入旧数据时保留本族字辈表
+        d.zibei = treeData.zibei; d.zibeiStart = treeData.zibeiStart;   // 导入旧数据时保留本族字辈表与起始世代
       pushHistory('import');
       treeData = migrate(d);
       selectedId = null;
@@ -3599,7 +3722,8 @@ function exportPalette(){
 }
 function exportTreeCanvas(){
   const stage = document.getElementById('stage');
-  let W = stage.offsetWidth, H = stage.offsetHeight;
+  /* 用未缩放基准：旧实现用 offsetWidth（已乘当前 scale），缩放后导出会裁掉大半棵树 */
+  let W = stage._baseW || stage.offsetWidth, H = stage._baseH || stage.offsetHeight;
   if (!W || !H) throw new Error('画布尚未渲染');
   {   /* 标题行宽度自适应：谱名（堂号）· 日期 在窄画布（竖排）下不被裁切 */
     const d0 = new Date(), p0 = n => String(n).padStart(2, '0');
@@ -3618,7 +3742,7 @@ function exportTreeCanvas(){
   ctx.fillStyle = '#16324f';
   ctx.font = '600 16px "PingFang SC","Microsoft YaHei",sans-serif';
   ctx.fillText(puTitle() + ' · ' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()), 20, 30);
-  ctx.translate((W - stage.offsetWidth) / 2, 46);   /* 加宽出的边距左右均分，树居中 */
+  ctx.translate((W - (stage._baseW || stage.offsetWidth)) / 2, 46);   /* 加宽出的边距左右均分，树居中 */
 
   const P = exportPalette();
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -3697,6 +3821,7 @@ function exportTreeCanvas(){
     seg(dispName(n.name), isRoot ? 16.5 : 16, '600', isRoot ? '#16324f' : (isNote ? '#a0a8b2' : '#29231c'));
     if (n.gender === 'f') seg('女', 11, '600', '#b04a72');
     if (n.heir) seg('嗣', 11, '700', safeColor(n.heirColor) || (n.heir === 'jian' ? '#2f6390' : (n.heir === 'out' ? '#b8842e' : '#a2661b')));
+    if (n.ruzhuiHang) seg('赘', 11, '700', '#9a6a14');
     if (n.zhi) seg('止', 11, '700', '#3c4a57');
     if (n.zi) seg('字' + n.zi, 11, '400', '#9aa9bb');
     if (n.hao) seg('号' + n.hao, 11, '400', '#9aa9bb');
@@ -3733,7 +3858,7 @@ function exportTreeCanvas(){
       const gen = GENS.get(n.id);
       let chipW = 0;
       if (gen){
-        const zi = gen.zi || zbList[gen.gen - 1] || '';
+        const zi = gen.zi || ziAtGen(gen.gen, zbList) || '';
         const conflict = gen.conflict != null;
         const t = genLabel(gen.gen) + (zi ? '·' + zi : '') + (conflict ? '⚠' : '');
         ctx.font = '600 10px ' + FONT;
@@ -3810,6 +3935,16 @@ function exportTreeCanvas(){
         ctx.textBaseline = 'alphabetic';
         tx += gw + 3;
       }
+      if (n.ruzhuiHang){
+        ctx.font = '700 9.5px ' + FONT;
+        const gw = ctx.measureText('赘').width + 7;
+        rr(tx + 3, nameY - 11, gw, 14, 4);
+        ctx.fillStyle = '#fdf6ec'; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = '#d9a441'; ctx.stroke();
+        ctx.fillStyle = '#9a6a14'; ctx.textBaseline = 'middle';
+        ctx.fillText('赘', tx + 3 + gw / 2, nameY - 4);
+        ctx.textBaseline = 'alphabetic';
+        tx += gw + 3;
+      }
       if (n.zhi){
         ctx.beginPath();
         ctx.arc(tx + 11, nameY - 4.5, 7.5, 0, Math.PI * 2);
@@ -3879,7 +4014,7 @@ function exportTreeCanvas(){
         if (n.expanded && n.children) n.children.forEach(c => ny(c, dd + 1));
       })(treeData, 0);
       if (minY !== null){
-        const zi = zbX[g - 1] || '';
+        const zi = ziAtGen(g, zbX) || '';
         const t = numToCn(g + genOffset()) + genUnit() + (zi ? '·' + zi : '');
         for (let i = 0; i < t.length; i++) ctx.fillText(t[i], 8, minY + 14 + i * 16);
       }
@@ -3960,18 +4095,21 @@ function buildPrintDomVertical(){
   clone.removeAttribute('id');
   clone.className = 'ps v';
   clone.style.transform = 'none';
-  clone.style.width = stage.offsetWidth + 'px';
-  clone.style.height = stage.offsetHeight + 'px';
+  const baseW = stage._baseW || stage.offsetWidth, baseH = stage._baseH || stage.offsetHeight;
+  clone.style.width = baseW + 'px';
+  clone.style.height = baseH + 'px';
   clone.style.left = '0';
   clone.style.top = '0';
+  const cloneScaler = clone.querySelector('#scaler');
+  if (cloneScaler) cloneScaler.style.transform = 'none';   /* 克隆带当前缩放会与打印缩放叠加裁切 */
   clone.querySelectorAll('.quick-add,.parents-add').forEach(q => q.remove());
   clone.querySelectorAll('.selected,.hit,.hit-active,.menu-open').forEach(el =>
     el.classList.remove('selected', 'hit', 'hit-active', 'menu-open'));
-  const s = Math.min(1, 700 / stage.offsetWidth, 1030 / stage.offsetHeight);   /* A4 纵向可打印区 ≈ 186×273mm */
+  const s = Math.min(1, 700 / baseW, 1030 / baseH);   /* A4 纵向可打印区 ≈ 186×273mm */
   const wrap = document.createElement('div');
   wrap.className = 'pstage-wrap';
-  wrap.style.width = Math.ceil(stage.offsetWidth * s) + 'px';
-  wrap.style.height = Math.ceil(stage.offsetHeight * s) + 'px';
+  wrap.style.width = Math.ceil(baseW * s) + 'px';
+  wrap.style.height = Math.ceil(baseH * s) + 'px';
   clone.style.transform = 'scale(' + s + ')';
   clone.style.transformOrigin = 'top left';
   wrap.appendChild(clone);
@@ -3994,6 +4132,7 @@ function printMemberRow(n, gen, rank){
   if (n.heir === 'jian') core += '（兼祧）';
   if (n.heir === 'zu') core += '（嗣孙）';
   if (n.zhi) core += '（止）';
+  if (n.ruzhuiHang) core += '（入赘）';
   const zx = [];
   if (n.zi) zx.push('字' + n.zi);
   if (n.hao) zx.push('号' + n.hao);

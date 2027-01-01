@@ -11,8 +11,9 @@ import (
 
 // 回归（实测「各视图都没有内容、搜索不出结果」）：
 // ListWithSpouses 不应引入逐成员/逐配偶的全表解析（PR 曾在 with-spouses
-// 里逐成员 normalizeSpouseLinks；我们按评审结论不往 with-spouses 加
-// linked 归一与子女数，保持它原本的一次查全 + 内存分发）。1400 人 /
+// 里逐成员 normalizeSpouseLinks）。世系筛选 areSpouses 需要 linked 时，
+// 只允许 ResolveSpouseLinkedMembers 一次快照解析（两条查询 + 内存匹配），
+// 不逐成员查库、不合成双向推导记录。1400 人 /
 // 700 位有配偶成员时应在 2 秒内返回且数据完整（含房支范围 +
 // include_ancestors）。
 func TestListWithSpousesScaleNoTimeout(t *testing.T) {
@@ -45,8 +46,8 @@ func TestListWithSpousesScaleNoTimeout(t *testing.T) {
 			}
 		}
 	}
-	// 一对同谱夫妻（双向各一条配偶记录）：with-spouses 原样返回，
-	// 不做 linked 归一/双向去重（成员详情页才做，见 GetWithSpouses）
+	// 一对同谱夫妻（双向各一条配偶记录）：with-spouses 只补 linked/partner
+	// 读时归一，不合成双向推导记录（条数不增）
 	if _, err := tx.Exec(`INSERT INTO members (id, generation, surname, given_name, name, gender, father_id, branch_id, branch, record_type, clan_type) VALUES
 		(1999, 10, '某', '某1999', '某某1999', 1, 0, 1, '甲沟', '内纪', '本生'),
 		(2000, 10, '某', '甲妻', '某甲妻', 2, 0, 1, '甲沟', '内纪', '本生')`); err != nil {

@@ -126,8 +126,15 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 		api.GET("/settings/family-surname", settingsPublic.GetFamilySurname)
 		api.GET("/settings/version", settingsPublic.GetVersion)
 		api.GET("/settings/book-order", settingsPublic.GetBookOrder)
+		api.GET("/settings/suzhu-hidden-units", settingsPublic.GetSuzhuHiddenUnits)
 		api.GET("/menu", settingsPublic.GetMenu)
 		api.GET("/settings/role-aliases", settingsPublic.GetRoleAliases)
+
+		// 「关于我们」赞助 / 感谢名单（公开，只含名单本身）：由服务端去更新网关取并缓存进数据库
+		// （同一个系统多人共享，服务端本地日期一天只打一次网关）；读不到时返回库里最近一次成功名单
+		// （stale=true），库里也没有才 source=none，前端 AboutView 保留内置静态名单（离线也不白屏）。
+		sponsorsPublic := &handler.SponsorsHandler{DB: db, Cfg: cfg}
+		api.GET("/about/sponsors", sponsorsPublic.Get)
 
 		// 微信数据采集（公开，无需登录）：只提供 token 校验、提交、查自己的提交进度；不暴露任何成员/管理数据
 		collectPublic := &handler.CollectHandler{DB: db, EncKey: encKey}
@@ -171,6 +178,7 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			authGroup.GET("/members/:id", handler.RequireRole(handler.RoleMember), member.Get)
 			authGroup.GET("/members/:id/detail", handler.RequireRole(handler.RoleMember), member.GetWithSpouses)
 			authGroup.GET("/members/:id/children", handler.RequireRole(handler.RoleMember), member.Children)
+			authGroup.PUT("/members/:id/children/order", handler.RequirePriv("member_edit"), member.SaveChildrenOrder)
 			authGroup.GET("/members/:id/spouses-for-mother", handler.RequireRole(handler.RoleMember), member.GetSpousesAsMothers)
 			authGroup.GET("/members/:id/dna-match", handler.RequireRole(handler.RoleChief), member.DNAMatch)
 			authGroup.POST("/members/dna-str-compare", handler.RequireRole(handler.RoleChief), member.CompareDNASTR)
@@ -181,6 +189,10 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			authGroup.PUT("/members/:id", handler.RequirePriv("member_edit"), member.Update)
 			authGroup.PUT("/members/:id/rename", handler.RequirePriv("member_edit"), member.Rename)
 			authGroup.PUT("/members/:id/flags", handler.RequirePriv("member_edit"), member.UpdateFlags)
+			authGroup.POST("/members/:id/mark-deceased", handler.RequirePriv("member_edit"), member.MarkMemberDeceased)
+			authGroup.POST("/members/:id/unmark-deceased", handler.RequirePriv("member_edit"), member.UnmarkMemberDeceased)
+			authGroup.POST("/members/:id/mark-ancestors-deceased", handler.RequirePriv("member_edit"), member.MarkAncestorsDeceased)
+			authGroup.POST("/members/mark-deceased-before-generation", handler.RequirePriv("member_edit"), member.MarkDeceasedBeforeGeneration)
 			authGroup.DELETE("/members/:id", handler.RequirePriv("member_edit"), member.Delete)
 
 			// 成员档案 Excel/CSV 导入导出（导出/模板：export 权限；导入：理事长及以上）
@@ -247,6 +259,8 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			authGroup.GET("/spouses/:id", handler.RequireRole(handler.RoleMember), spouse.Get)
 			authGroup.POST("/spouses", handler.RequirePriv("member_edit"), spouse.Create)
 			authGroup.PUT("/spouses/:id", handler.RequirePriv("member_edit"), spouse.Update)
+			authGroup.POST("/spouses/:id/mark-deceased", handler.RequirePriv("member_edit"), spouse.MarkSpouseDeceased)
+			authGroup.POST("/spouses/:id/unmark-deceased", handler.RequirePriv("member_edit"), spouse.UnmarkSpouseDeceased)
 			authGroup.DELETE("/spouses/:id", handler.RequirePriv("member_edit"), spouse.Delete)
 
 			// 版本历史 / 回滚（查看：族员；回滚：仅理事长与超级管理员）
@@ -293,6 +307,7 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			authGroup.DELETE("/branches/:id", handler.RequirePriv("member_edit"), branch.Delete)
 			authGroup.POST("/branches/set-members", handler.RequirePriv("member_edit"), branch.SetMemberBranch)
 			authGroup.POST("/branches/backfill", handler.RequireRole(handler.RoleChief), branch.Backfill)
+			authGroup.POST("/branches/:id/merge", handler.RequireRole(handler.RoleChief), branch.Merge)
 
 			// 家族大事记 / 谱序 / 祠墓（查询：族员；增改删：理事）
 			ev := &handler.EventHandler{DB: db}
@@ -424,6 +439,7 @@ func Setup(cfg *config.Config, db *sql.DB, scheduler *backup.Scheduler) *gin.Eng
 			settings := &handler.SettingsHandler{DB: db}
 			authGroup.PUT("/settings/family-name", handler.RequirePriv("system_settings"), settings.UpdateFamilyName)
 			authGroup.PUT("/settings/book-order", handler.RequirePriv("system_settings"), settings.UpdateBookOrder)
+			authGroup.PUT("/settings/suzhu-hidden-units", handler.RequirePriv("system_settings"), settings.UpdateSuzhuHiddenUnits)
 			authGroup.PUT("/settings/family-surname", handler.RequirePriv("system_settings"), settings.UpdateFamilySurname)
 			authGroup.PUT("/settings/role-aliases", handler.RequirePriv("system_settings"), settings.UpdateRoleAliases)
 			// 隐私与权限矩阵（读取/修改：理事长及以上）

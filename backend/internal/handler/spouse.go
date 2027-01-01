@@ -19,11 +19,17 @@ type Spouse struct {
 	MemberID int64 `json:"member_id"`
 	// 本人若同时是族内成员（上门女婿/族内女儿等），指向其 members 记录；0=谱外配偶/未认定。
 	// 由互证规则读时归一（见 db/spouse_link.go），前端提交的值不直接入库。
-	LinkedMemberID int64  `json:"linked_member_id"`
-	Surname        string `json:"surname"`
-	GivenName      string `json:"given_name"`
-	Name           string `json:"name"`
-	Type           string `json:"type"` // 正配/继配/侧室
+	LinkedMemberID int64 `json:"linked_member_id"`
+	// 「从已有成员选配偶」：本次保存明确选中的已有成员 id（0=未选，仍按互证规则读时归一）。
+	// 与 linked_member_id 不同：linked_member_id 是读时归一结果、前端提交不直接入库；
+	// link_member_id 是用户在弹窗里选了「从已有成员选」并选中某位成员后带上的，
+	// 服务端校验成员存在且非本人后写成 linked_member_id（已有同名/已关联的配偶记录只补关联，
+	// 不重复建记录）。只用于新增/编辑配偶的入参，不落库、不返回。
+	LinkMemberID int64  `json:"link_member_id,omitempty"`
+	Surname      string `json:"surname"`
+	GivenName    string `json:"given_name"`
+	Name         string `json:"name"`
+	Type         string `json:"type"` // 正配/继配/侧室
 	// 婚姻状态：""=未填（有卒年自动推断丧偶）/在婚/丧偶/离婚/改嫁/未详
 	MaritalStatus    string `json:"marital_status"`
 	MaritalEffective string `json:"marital_effective"` // 有效状态（未填+有卒年→丧偶）
@@ -224,6 +230,11 @@ func (h *SpouseHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	// 「从已有成员选配偶」：校验所选成员存在且不是本人
+	if msg := h.linkMemberProblem(s.MemberID, s.LinkMemberID); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+		return
+	}
 	// 理事提交 → 进入审核队列
 	if isElder(c) {
 		submitDraft(h.DB, "spouse", "create", 0, s, c)
@@ -240,8 +251,18 @@ func (h *SpouseHandler) Create(c *gin.Context) {
 
 // applyCreate 实际执行新增配偶
 func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName string) (*Spouse, error) {
-	// 自动设置全名 = 姓氏 + 名字
-	s.Name = s.Surname + s.GivenName
+	if s.LinkMemberID > 0 {
+		// 「从已有成员选配偶」：姓名取所选成员的档案（不另建成员档案）
+		if err := h.applyLinkMemberIdentity(s); err != nil {
+			return nil, err
+		}
+		if s.Name == "" {
+			s.Name = s.Surname + s.GivenName
+		}
+	} else {
+		// 自动设置全名 = 姓氏 + 名字
+		s.Name = s.Surname + s.GivenName
+	}
 	// 婚姻状态归一（未填留空；在婚/丧偶/离婚/改嫁/未详）
 	s.MaritalStatus = normalizeMaritalStatus(s.MaritalStatus)
 	// 女儿（女性成员）的配偶：名分固定为「正配」（老数据/草稿可能带 继配，这里兜底归一）
@@ -252,6 +273,14 @@ func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName stri
 	// apply 层再兜底校验一次（草稿审核 / 内部调用同样受名分优先规则约束）。
 	if err := validateSpouseSortOrder(h.DB, s.MemberID, 0, s.Type, s.SortOrder); err != nil {
 		return nil, err
+	}
+	// 「从已有成员选配偶」：已互为配偶 / 名下有同名未关联记录 → 复用并补关联，不重复建
+	if s.LinkMemberID > 0 {
+		if reused, err := h.reuseSpouseForLink(s, changedBy, changedByName); err != nil {
+			return nil, err
+		} else if reused != nil {
+			return reused, nil
+		}
 	}
 	requestedOrder := s.SortOrder // >0 = 指定名次；<=0 = 自动排本类最后
 	if requestedOrder <= 0 {
@@ -291,6 +320,13 @@ func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName stri
 	}
 	id, _ := res.LastInsertId()
 	s.ID = id
+	// 「从已有成员选配偶」：把所选成员写成关联（linked_member_id），一人两 ID 读时归一后
+	// 夫妻双向互链、成员页/配偶页都直达对方
+	if s.LinkMemberID > 0 {
+		if _, err := tx.Exec(`UPDATE spouses SET linked_member_id = ? WHERE id = ?`, s.LinkMemberID, id); err != nil {
+			return nil, err
+		}
+	}
 	// 女儿（女性成员）名下配偶 type 一并归一为 正配（仅本次保存所属成员，不做全库迁移），
 	// 这样老数据里遗留的「继配」不会把婚次排序/正配锁定第一位搞乱。
 	if err := normalizeDaughterSpouseTypesTx(tx, s.MemberID); err != nil {
@@ -306,7 +342,13 @@ func (h *SpouseHandler) applyCreate(s *Spouse, changedBy int, changedByName stri
 	}
 	// 关联成员读时归一：前端提交的 linked_member_id 不直接入库，
 	// 响应里按互证规则推导（不回填改库，对侧旧记录同样读时认定）。
-	s.LinkedMemberID = dbpkg.MatchSpouseLinkedMember(tx, s.MemberID, personName(s.Name, s.Surname, s.GivenName))
+	// 例外：「从已有成员选配偶」明确选中的 link_member_id 已在上方写入，直接沿用。
+	if s.LinkMemberID > 0 {
+		s.LinkedMemberID = s.LinkMemberID
+	} else {
+		s.LinkedMemberID = dbpkg.MatchSpouseLinkedMember(tx, s.MemberID, personName(s.Name, s.Surname, s.GivenName))
+	}
+	s.LinkMemberID = 0 // 仅入参：不写进版本快照/响应
 	if err := tx.QueryRow(`SELECT COALESCE(sort_order,0) FROM spouses WHERE id = ?`, id).Scan(&s.SortOrder); err != nil {
 		return nil, err
 	}
@@ -343,6 +385,11 @@ func (h *SpouseHandler) Update(c *gin.Context) {
 	// 继配/侧室不能排到第 1 任，也不能越过正配（要排第一请先把名分改为正配）。
 	if err := validateSpouseSortOrder(h.DB, mid, id, s.Type, s.SortOrder); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	// 「从已有成员选配偶」：校验所选成员存在且不是所属成员本人
+	if msg := h.linkMemberProblem(mid, s.LinkMemberID); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 		return
 	}
 	// DNA：仅超级管理员/理事长可改，其余角色保持库中原值（手机号理事及以上可改）
@@ -388,8 +435,19 @@ func (h *SpouseHandler) applyUpdate(id int64, s *Spouse, changedBy int, changedB
 		return err
 	}
 	typeChanged := oldType != s.Type
-	// 自动设置全名 = 姓氏 + 名字
-	s.Name = s.Surname + s.GivenName
+	if s.LinkMemberID > 0 {
+		// 「从已有成员选配偶」：姓名取所选成员的档案
+		s.MemberID = memberID
+		if err := h.applyLinkMemberIdentity(s); err != nil {
+			return err
+		}
+		if s.Name == "" {
+			s.Name = s.Surname + s.GivenName
+		}
+	} else {
+		// 自动设置全名 = 姓氏 + 名字
+		s.Name = s.Surname + s.GivenName
+	}
 	// 婚姻状态归一（未填留空；在婚/丧偶/离婚/改嫁/未详）
 	s.MaritalStatus = normalizeMaritalStatus(s.MaritalStatus)
 	// 女儿配偶的「入赘 / 女婿」标记：只有女性成员（女儿）的配偶保留；男性（儿子）的配偶恒为空
@@ -461,8 +519,15 @@ func (h *SpouseHandler) applyUpdate(id int64, s *Spouse, changedBy int, changedB
 	}
 	// 关联成员：前端提交的 linked_member_id 不直接入库。未改名保留库中关联；
 	// 改了名则旧关联可能已不成立，清零后按互证规则重新认定。
+	// 「从已有成员选配偶」明确选中（link_member_id>0）时，以所选成员为准写入关联。
 	s.LinkedMemberID = 0
-	if oldErr == nil && old != nil {
+	switch {
+	case s.LinkMemberID > 0:
+		if _, err := tx.Exec(`UPDATE spouses SET linked_member_id = ? WHERE id = ?`, s.LinkMemberID, id); err != nil {
+			return err
+		}
+		s.LinkedMemberID = s.LinkMemberID
+	case oldErr == nil && old != nil:
 		s.LinkedMemberID = old.LinkedMemberID
 		if personName(old.Name, old.Surname, old.GivenName) != s.Name {
 			if _, err := tx.Exec(`UPDATE spouses SET linked_member_id = 0 WHERE id = ?`, id); err != nil {
@@ -471,6 +536,7 @@ func (h *SpouseHandler) applyUpdate(id int64, s *Spouse, changedBy int, changedB
 			s.LinkedMemberID = dbpkg.MatchSpouseLinkedMember(tx, memberID, s.Name)
 		}
 	}
+	s.LinkMemberID = 0 // 仅入参：不写进响应/后续快照
 	if err := tx.Commit(); err != nil {
 		return err
 	}

@@ -93,7 +93,7 @@ func (h *MemberHandler) Children(c *gin.Context) {
 }
 
 // childrenOf 子女栏成员（含过继/出继/入赘女婿，女婿排尾）。
-// 长幼手动排序在子女排序批补齐，本批保持原有性别/id 顺序。
+// 长幼：手动顺序优先（member_child_order），自动长幼兜底，入赘女婿排尾。
 func childrenOf(db *sql.DB, id int64) ([]Member, error) {
 	h := &MemberHandler{DB: db}
 	// 关联成员读时归一：本次请求只解析一次，后面唯一配偶判断/过继挂靠/
@@ -224,6 +224,10 @@ func childrenOf(db *sql.DB, id int64) ([]Member, error) {
 		case isBio && len(adoptsByChild[ch.ID]) > 0:
 			ch.ChildAdoptKind = "出继"
 		}
+		// 出赘（本姓男子出赘外族）：在生父子女栏里标注（人不挪走，仍挂生父）
+		if ch.ChildAdoptKind == "" && isChuzhuiClanType(ch.ClanType) {
+			ch.ChildAdoptKind = "出赘"
+		}
 		// 子女母亲显示（称呼分清生母/嗣母/养母，查询时推导不写库）
 		fillChildMother(h.DB, id, &ch, relAdopt, motherLabelOf, resolved)
 		// 生母为配偶记录时带出名字：前端显示养/义/嗣子女的生父母名字
@@ -271,6 +275,8 @@ func childrenOf(db *sql.DB, id int64) ([]Member, error) {
 			children = append(children, m)
 		}
 	}
+	// 长幼：手动顺序优先（member_child_order），自动长幼兜底；入赘女婿排尾。
+	sortChildList(db, id, children)
 	return children, nil
 }
 
@@ -585,7 +591,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 
 	var total, alive, male, female, spouseCount, spouseAlive, spouseDead int
 	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+w, bargs...).Scan(&total)
-	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and("(COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = '')"), bargs...).Scan(&alive)
+	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and(aliveCondSQL), bargs...).Scan(&alive)
 	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and("gender = 1"), bargs...).Scan(&male)
 	h.DB.QueryRow(`SELECT COUNT(*) FROM members`+and("gender = 2"), bargs...).Scan(&female)
 
@@ -596,11 +602,11 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 	if bcond != "" {
 		sub := "member_id IN (SELECT id FROM members WHERE " + bcond + ")"
 		spW = " WHERE " + sub
-		spAliveW = " WHERE " + sub + " AND (COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = '') AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')"
-		spDeadW = " WHERE " + sub + " AND (COALESCE(death_gregorian,'') <> '' OR COALESCE(death_era,'') <> '')"
+		spAliveW = " WHERE " + sub + " AND " + aliveCondSQL + " AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')"
+		spDeadW = " WHERE " + sub + " AND " + deceasedCondSQL
 	} else {
-		spAliveW = " WHERE COALESCE(death_gregorian,'') = '' AND COALESCE(death_era,'') = '' AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')"
-		spDeadW = " WHERE COALESCE(death_gregorian,'') <> '' OR COALESCE(death_era,'') <> ''"
+		spAliveW = " WHERE " + aliveCondSQL + " AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')"
+		spDeadW = " WHERE " + deceasedCondSQL
 	}
 	h.DB.QueryRow(`SELECT COUNT(*) FROM spouses`+spW, bargs...).Scan(&spouseCount)
 	h.DB.QueryRow(`SELECT COUNT(*) FROM spouses`+spAliveW, bargs...).Scan(&spouseAlive)
@@ -636,7 +642,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		occMap := map[string]int{}
 		mq := `SELECT COALESCE(occupation,'') o FROM members`
 		if livingOnly {
-			mq += and("(death_gregorian = '' OR death_gregorian IS NULL)")
+			mq += and(aliveCondSQL)
 		} else {
 			mq += w
 		}
@@ -653,7 +659,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		conds := []string{}
 		if livingOnly {
 			// 在世统计里的「配偶」：已离婚 / 已改嫁的不再算本房在世配偶（与 spouse_alive 同口径）
-			conds = append(conds, "(death_gregorian = '' OR death_gregorian IS NULL) AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')")
+			conds = append(conds, aliveCondSQL+" AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')")
 		}
 		if bcond != "" {
 			conds = append(conds, "member_id IN (SELECT id FROM members"+w+")")
@@ -740,7 +746,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 			}
 		}
 	}
-	if rows, err := h.DB.Query(`SELECT COALESCE(birth_gregorian,'') b FROM members`+and("(death_gregorian = '' OR death_gregorian IS NULL)"), bargs...); err == nil {
+	if rows, err := h.DB.Query(`SELECT COALESCE(birth_gregorian,'') b FROM members`+and(aliveCondSQL), bargs...); err == nil {
 		for rows.Next() {
 			var b string
 			if rows.Scan(&b) == nil {
@@ -750,7 +756,7 @@ func (h *MemberHandler) Stats(c *gin.Context) {
 		rows.Close()
 	}
 	{
-		sq := `SELECT COALESCE(birth_gregorian,'') b FROM spouses WHERE (death_gregorian = '' OR death_gregorian IS NULL) AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')`
+		sq := `SELECT COALESCE(birth_gregorian,'') b FROM spouses WHERE ` + aliveCondSQL + ` AND COALESCE(marital_status,'') NOT IN ('离婚','改嫁')`
 		if bcond != "" {
 			sq += " AND member_id IN (SELECT id FROM members" + w + ")"
 		}

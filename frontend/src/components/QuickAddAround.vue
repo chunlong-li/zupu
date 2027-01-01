@@ -52,7 +52,7 @@
       @closed="onEditDialogClosed" />
 
     <!-- 配偶弹窗：与成员资料页共用同一个组件（正配/继配/婚次/婚姻状态规则一致） -->
-    <SpouseEditDialog ref="spouseDlg" :member-id="selectedId || 0" :member-gender="Number(selectedRawMember && selectedRawMember.gender) || 0" :spouses="selectedSpouses" @saved="onQuickSpouseSaved" />
+    <SpouseEditDialog ref="spouseDlg" :member-id="selectedId || 0" :member-gender="Number(selectedRawMember && selectedRawMember.gender) || 0" :spouses="selectedSpouses" :members="members" @saved="onQuickSpouseSaved" />
   </div>
 </template>
 

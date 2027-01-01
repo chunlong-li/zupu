@@ -203,3 +203,52 @@ func TestImportSpouseTypesMappedMismatchAndSingle(t *testing.T) {
 		}
 	})
 }
+
+// 女儿配偶婚配类型（入赘/招赘/嫖赘/由聘子/普通出嫁）在 CSV 导入导出的兼容：
+//   - 女性成员的「配偶类型」列直接写婚配字样 → 归 son_in_law_type，名分仍正配；
+//   - 新列「配偶婚配」显式写 → 落 son_in_law_type；
+//   - 男性成员的配偶即使写婚配字样也不落 son_in_law_type（按性别兜底清空）。
+func TestImportSpouseSonInLawTypeColumn(t *testing.T) {
+	h, database := newIOTestEnv(t)
+	mustExec(t, database, `INSERT OR REPLACE INTO settings(key, value) VALUES('family_surname', '李')`)
+	csvText := encodeCSV([][]string{
+		{"姓名", "姓", "名", "性别", "世代", "配偶", "配偶类型", "配偶婚配"},
+		{"李测女一", "李", "测女一", "女", "1", "王氏", "入赘", ""},
+		{"李测女二", "李", "测女二", "女", "1", "周氏", "", "招赘"},
+		{"李测女三", "李", "测女三", "女", "1", "吴氏、郑氏", "", "嫖赘、由聘子"},
+		{"李测女四", "李", "测女四", "女", "1", "冯氏", "", "普通出嫁"},
+		{"李测男一", "李", "测男一", "男", "1", "钱氏", "入赘", "入赘"},
+	})
+	if pv := previewCSV(t, h, csvText); len(pv.Rows) != 5 {
+		t.Fatalf("预览应识别 5 行，实际 %d", len(pv.Rows))
+	}
+	w := importCSV(t, h, csvText, map[string]string{"mode": "abort"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("导入失败: %d %s", w.Code, w.Body.String())
+	}
+	type want struct{ name, typ, sil string }
+	wants := []want{
+		{"李测女一", "正配", "入赘"},
+		{"李测女二", "正配", "招赘"},
+		{"李测女三", "正配", "嫖赘"},
+		{"李测女三", "正配", "由聘子"},
+		{"李测女四", "正配", "女婿"},
+		{"李测男一", "入赘", ""}, // 男性成员不落 son_in_law_type；type 沿用原值（不破坏旧口径）
+	}
+	for _, x := range wants {
+		var typ, sil string
+		err := database.QueryRow(`SELECT COALESCE(s.type,''), COALESCE(s.son_in_law_type,'') FROM spouses s JOIN members m ON m.id=s.member_id WHERE m.name=? AND s.name IN (?, ?, ?) AND COALESCE(s.son_in_law_type,'')=? LIMIT 1`,
+			x.name, "王氏", "周氏", "吴氏", x.sil).Scan(&typ, &sil)
+		if err != nil {
+			// 多配偶行需要按名字+婚配定位
+			err = database.QueryRow(`SELECT COALESCE(s.type,''), COALESCE(s.son_in_law_type,'') FROM spouses s JOIN members m ON m.id=s.member_id WHERE m.name=? AND COALESCE(s.son_in_law_type,'')=? LIMIT 1`, x.name, x.sil).Scan(&typ, &sil)
+		}
+		if err != nil {
+			t.Errorf("%s 未找到婚配=%q 的配偶：%v", x.name, x.sil, err)
+			continue
+		}
+		if typ != x.typ || sil != x.sil {
+			t.Errorf("%s 配偶 = type %q / son_in_law %q，期望 %q/%q", x.name, typ, sil, x.typ, x.sil)
+		}
+	}
+}

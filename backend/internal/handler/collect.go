@@ -82,9 +82,12 @@ type CollectSpouseReq struct {
 	Surname   string `json:"surname"`
 	GivenName string `json:"given_name"`
 	Type      string `json:"type"`
-	Birth     string `json:"birth"`
-	Death     string `json:"death"`
-	Remark    string `json:"remark"`
+	// 女儿配偶的婚配类型（spouses.son_in_law_type）：入赘/招赘/嫖赘/由聘子/女婿（普通出嫁）。
+	// 采集表单可选；作为男性成员配偶提交时后端按所属成员性别归一为空（spouseSonInLawType）。
+	SonInLawType string `json:"son_in_law_type"`
+	Birth        string `json:"birth"`
+	Death        string `json:"death"`
+	Remark       string `json:"remark"`
 }
 
 // CollectChildReq 采集表单里的子女
@@ -969,6 +972,7 @@ func normalizeCollectSpouses(list []CollectSpouseReq) ([]CollectSpouseReq, strin
 		s.Surname = strings.TrimSpace(s.Surname)
 		s.GivenName = strings.TrimSpace(s.GivenName)
 		s.Type = strings.TrimSpace(s.Type)
+		s.SonInLawType = normalizeSonInLawType(s.SonInLawType)
 		s.Birth = strings.TrimSpace(s.Birth)
 		s.Death = strings.TrimSpace(s.Death)
 		s.Remark = strings.TrimSpace(s.Remark)
@@ -1470,6 +1474,7 @@ func applyCollectFamily(h *DraftHandler, mh *MemberHandler, parent *Member, extr
 			Surname:        strings.TrimSpace(sp.Surname),
 			GivenName:      strings.TrimSpace(sp.GivenName),
 			Type:           strings.TrimSpace(sp.Type),
+			SonInLawType:   normalizeSonInLawType(sp.SonInLawType),
 			Remark:         strings.TrimSpace(sp.Remark),
 			BirthCalendar:  "solar",
 			BirthGregorian: birthG,

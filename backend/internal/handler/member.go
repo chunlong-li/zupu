@@ -45,6 +45,7 @@ type Member struct {
 	AdoptFatherID     int64              `json:"adopt_father_id"`              // 承嗣父（首个「嗣父」，没有则「养父」）——树图双向挂载用
 	AdoptKind         string             `json:"adopt_kind"`                   // 承嗣关系：「嗣父」/「养父」
 	ChildAdoptKind    string             `json:"child_adopt_kind,omitempty"`   // 只读（子女列表）：与列表主人的承嗣关系「嗣父」/「养父」/「嗣母」/「养母」，亲生已出继为「出继」
+	ChildSortOrder    *int               `json:"child_sort_order,omitempty"`   // 只读：生父名下手动长幼序（详情页拖动保存，树图/谱书共用）
 	ChildMotherLabel  string             `json:"child_mother_label,omitempty"` // 只读（子女列表）：母亲称呼 生母/嗣母/养母（查询时推导，不写库）
 	ChildMotherName   string             `json:"child_mother_name,omitempty"`
 	ChildMotherID     int64              `json:"child_mother_member_id,omitempty"` // 母亲为族内成员时直达成员页（一人一页）
@@ -52,6 +53,7 @@ type Member struct {
 	SonID             int64              `json:"son_id"`                           // 外纪：选儿子联动，非DB字段
 	AccountPassword   string             `json:"account_password,omitempty"`       // 新增成员时按姓名算出的初始密码（非DB字段，仅在创建响应里返回；账号在首次登录时才建）
 	BirthCalendar     string             `json:"birth_calendar"`                   // "solar" or "lunar"：录入/显示口径
+	DirectAncestor    bool               `json:"direct_ancestor,omitempty"`
 	BirthGregorian    string             `json:"birth_gregorian"`
 	BirthLunar        string             `json:"birth_lunar"`
 	BirthGanzhi       string             `json:"birth_ganzhi"`
@@ -181,6 +183,7 @@ func (h *MemberHandler) List(c *gin.Context) {
 	}
 
 	// 父母字段规范化（只改响应，不改库）：father_id 指向女性的历史数据按生母返回
+	attachChildSortOrders(h.DB, members)
 	applyParentRefFixList(h.DB, members)
 	// 解密敏感字段（出库后解密，再脱敏）
 	DecryptMembers(members, h.EncKey)

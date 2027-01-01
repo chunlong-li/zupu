@@ -3,7 +3,7 @@
 //   ② 妻由「他的子女的 mother_id」推断（多个生母取子女最多者）；
 //   ③ 主根：每个纪别只一个主根（世代最上 → 支系最大 → id 最小），入赘不算根；
 //      老数据单根仍返回该根（不改老显示）。
-import { isRuzhui, ruzhuiWifeId, ruzhuiShortLabel, ruzhuiText, isRuzhuiSuspect, ruzhuiSuspectWife, ruzhuiSuspectIds, decorateRuzhuiHang } from '../frontend/src/utils/ruzhui.js'
+import { isRuzhui, isChuzhui, chuzhuiMark, chuzhuiText, ruzhuiWifeId, ruzhuiShortLabel, ruzhuiText, ruzhuiMark, isRuzhuiSuspect, ruzhuiSuspectWife, ruzhuiSuspectIds, decorateRuzhuiHang } from '../frontend/src/utils/ruzhui.js'
 import { pickMainRootIds } from '../frontend/src/utils/mainRoot.js'
 import { lineageParentId } from '../frontend/src/utils/lineage.js'
 
@@ -11,7 +11,12 @@ let failed = 0
 const ok = (cond, msg) => { if (cond) console.log('✅ ' + msg); else { console.error('❌ ' + msg); failed++ } }
 
 for (const ct of ['入赘', '入贅', '招赘', '赘婿', '赘婿']) ok(isRuzhui({ clan_type: ct }), `clan_type=${ct} 视为入赘`)
-for (const ct of ['本生', '嗣子', '兼祧', '养子', '出继外姓', '']) ok(!isRuzhui({ clan_type: ct }), `clan_type=${ct} 不算入赘`)
+for (const ct of ['本生', '嗣子', '兼祧', '养子', '出继外姓', '', '出赘', '出贅']) ok(!isRuzhui({ clan_type: ct }), `clan_type=${ct} 不算入赘`)
+for (const ct of ['出赘', '出贅']) ok(isChuzhui({ clan_type: ct }), `clan_type=${ct} 视为出赘`)
+for (const ct of ['本生', '入赘', '招赘', '出继外姓', '']) ok(!isChuzhui({ clan_type: ct }), `clan_type=${ct} 不算出赘`)
+ok(chuzhuiMark({ clan_type: '出赘' }) === '出赘' && chuzhuiMark({ clan_type: '入赘' }) === '', '出赘图上标注 = 出赘（其它类型不标）')
+ok(chuzhuiText({ clan_type: '出赘' }).includes('妻儿子女不再入本姓谱'), '出赘正文含「妻儿子女不再入本姓谱」')
+ok(isRuzhuiSuspect({ id: 10, gender: 1, father_id: 0, clan_type: '出赘' }, [{ id: 10, gender: 1, clan_type: '出赘', father_id: 0 }, { id: 11, gender: 2 }, { id: 12, gender: 1, father_id: 10, mother_id: 11 }]) === false, '出赘者不报「疑似入赘」')
 
 // 妻推断：子女 father_id=入赘者，mother_id=本谱女性
 {
@@ -24,6 +29,11 @@ for (const ct of ['本生', '嗣子', '兼祧', '养子', '出继外姓', '']) o
   ok(ruzhuiWifeId(list[0], list) === 2, '妻据子女 mother_id 推断 = 李女')
   ok(ruzhuiShortLabel(list[0], list) === '入赘李氏', '关系格短标签 = 入赘李氏')
   ok(/入赘李氏（妻李女）/.test(ruzhuiText(list[0], list)), '资料格 = 入赘李氏（妻李女）')
+  // 招赘：同一套挂女方机制，关系格/图上标注按 clan_type 写「招赘」
+  const zz = list.map(x => x.id === 1 ? { ...x, clan_type: '招赘' } : x)
+  ok(ruzhuiShortLabel(zz[0], zz) === '招赘李氏', '招赘关系格短标签 = 招赘李氏')
+  ok(ruzhuiText(zz[0], zz).includes('招赘李氏（妻李女）'), '招赘资料格 = 招赘李氏（妻李女）')
+  ok(ruzhuiMark(zz[0]) === '招赘', '招赘图上标注 = 招赘')
 }
 
 // 自动识别「疑似入赘（赘婿）未标入赘」：
@@ -146,6 +156,12 @@ for (const ct of ['本生', '嗣子', '兼祧', '养子', '出继外姓', '']) o
   const adopted = base().concat([{ id: 9, name: '王父', gender: 1, generation: 1, record_type: '内纪' }])
     .map(x => x.id === 3 ? { ...x, adopt_father_id: 9, adoptions: [{ father_id: 9, kind: '嗣父' }] } : x)
   ok(!decorateRuzhuiHang(adopted).find(x => x.id === 3)._ruzhui_father_id, '入赘者已有可见嗣父/养父 → 不重挂')
+
+  // 出赘（男成员出去）不参与挂岳父
+  const cz = base().map(x => x.id === 3 ? { ...x, clan_type: '出赘', name: '王出' } : x)
+  const dcz = decorateRuzhuiHang(cz)
+  ok(!dcz.find(x => x.id === 3)._ruzhui_father_id, '出赘者不挂岳父（不误挂）')
+  ok(!(dcz.find(x => x.id === 3)._ruzhui_attach), '出赘者不带入赘挂岳父标记')
 
   // 老数据（无入赘）返回对象同一引用、世代不变
   const old = [

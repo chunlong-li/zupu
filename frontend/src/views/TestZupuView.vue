@@ -2,6 +2,7 @@
   <div class="test-zupu-page">
     <div class="toolbar">
       <span class="hint">🧪 传代树 · {{ canEdit() ? '数据联动自族谱系统，改动后点「同步到族谱」写回' : '数据联动自族谱系统（只读）' }}</span>
+      <span class="adopt-legend" title="标「赘」者为入赘女婿挂岳父显示（承岳父一门）；同步时保留其原父母，不会把岳父写成生父">赘 = 入赘挂岳父</span>
       <span v-if="hasAdopt" class="adopt-legend" title="出继/入继文字与圆点颜色相同 = 同一次过继；兼祧多条关系各用不同颜色">同色 = 同一次过继</span>
       <el-radio-group v-model="viewMode" size="small" @change="onViewModeChange">
         <el-radio-button value="内纪">内纪</el-radio-button>
@@ -60,22 +61,13 @@ import api from '../api'
 import { canEdit } from '../utils/auth'
 import { findUnassignedDescendants } from '../utils/branchTree'
 import { safeGeneration } from '../utils/memberGeneration'
-import { lineageParentId } from '../utils/lineage'
-import { rankNum, compareSiblings } from '../utils/rank'
-import { adoptMarksOf, adoptRowsAll, adoptRowColor, adoptRowLabel, adoptDisplayRow, isJiantiao, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
-import { daughterSpouseLabel } from '../utils/sonInLaw'
+import {
+  MEMBER_NODE_RE, isCopyNodeId, memberIdOfNodeId, yearOf, kindOfAdopt,
+  isTreeManagedAdopt, adoptRelFromRows, buildZupuTree, planTree,
+  syncGuardKind, normalizeTreeForDirty
+} from '../utils/testZupuTree'
 
 const STORAGE_KEY = 'zupu_data_v4'
-
-// 节点 id：本人 = m<成员id>；兼祧副本 = m<成员id>#out（生父支）/ m<成员id>#f<房号>（其余承嗣父那一房）
-// 副本 id 里带 '#' → iframe / 同步里可用 isCopyNodeId 认出来（副本不新建/不改本人，只挂它下面的子嗣）
-const COPY_NODE_RE = /^m(\d+)#/
-const MEMBER_NODE_RE = /^m(\d+)/
-function isCopyNodeId(id) { return COPY_NODE_RE.test(String(id || '')) }
-function memberIdOfNodeId(id) {
-  const mm = MEMBER_NODE_RE.exec(String(id || ''))
-  return mm ? parseInt(mm[1], 10) : 0
-}
 
 const frameKey = ref(0)
 const ready = ref(false)
@@ -99,245 +91,10 @@ let familySurname = ''
 let familyName = ''
 let cachedMembers = []
 let cachedGw = []
-let loadedAt = 0 // iframe 刚加载时 zaxchou 首次渲染会自动写一次 localStorage，静默期避免误标 dirty
+let ruzhuiHangOn = true // 系统设置「入赘挂岳父」（默认开，与世系图同一开关）
+let baselineNorm = ''   // 加载时树的归一化基线：iframe 回写与基线一致 = 没真编辑（展开/折叠不算）
+let displayedIds = new Set() // 本次实际显示的成员 id：删除检测只认显示过的，筛选外的人不会被误判删除
 const hasAdopt = ref(false)
-
-// 提取年份：支持 "1980"、"1980-05-20"、"1980年" 等，只取前 4 位数字
-function yearOf(s) {
-  if (!s) return ''
-  const m = String(s).match(/\d{1,4}/)
-  return m ? m[0] : ''
-}
-
-// 排行/出生解析统一走 utils/rank.js（与后端 rankNumber 及各世系视图同一口径：排行 → 出生 → id）
-const byRankThenId = compareSiblings
-
-// 后端配偶名分 → 传代树 spRoles 称谓（配/继配/侧室；空 = 按次序默认）
-function spouseRoleOfType(t) {
-  const v = String(t || '').trim()
-  if (v === '继配' || v === '繼配') return '继配'
-  if (v === '侧室' || v === '側室' || v === '妾') return '侧室'
-  if (v === '正配' || v === '原配') return '配'
-  return ''
-}
-
-// 传代树里的「嗣」标记与过继配对颜色：
-// 关系 id / 稳定键由 /members/with-spouses 的 adoptions 带出（与主站同一套 adoptInfo 算法），
-// 颜色随节点数据一起写进 iframe；iframe 不直接读接口，只渲染这些字段。
-function adoptHeirOf(m) {
-  const rows = adoptRowsAll(m)
-  if (!rows.length) return { heir: '', color: '', dots: [] }
-  const marks = adoptMarksOf(m)
-  const primary = adoptDisplayRow(m)
-  const treeParent = lineageParentId(m)
-  const kindOf = a => String((a && a.kind) || '').trim() || '嗣父'
-  const fosterRows = rows.filter(a => kindOf(a) === '嗣父')
-  const hasYang = rows.some(a => kindOf(a) === '养父')
-  const zuRows = rows.filter(a => kindOf(a) === '嗣祖')
-  let heir = ''
-  if (fosterRows.length >= 2) heir = 'jian'
-  else if (fosterRows.length === 1 || hasYang) {
-    // 树里挂在承嗣父下 = 入继此支；仍挂在生父下 = 出继他支
-    heir = (primary && Number(primary.father_id) === Number(treeParent)) ? 'in' : 'out'
-  } else if (zuRows.length) heir = 'zu'   // 只有嗣祖 → 嗣孙（传代树 v1.4.5.1225.x 起可直接编辑）
-  return { heir, color: marks.color, dots: marks.dots }
-}
-
-// 过继关系口径（与 utils/adoptInfo 一致：空 kind 按「嗣父」）
-function kindOfAdopt(a) { return String((a && a.kind) || '').trim() || '嗣父' }
-
-// 传代树只编辑「本谱嗣父/嗣祖」（member_adoptions.father_id>0）；养父与谱外关系保存时原样保留
-function isTreeManagedAdopt(a) {
-  const fid = Number(a && a.father_id) || 0
-  const kind = kindOfAdopt(a)
-  return fid > 0 && (kind === '嗣父' || kind === '嗣祖')
-}
-
-// 后端 adoptions → 传代树节点 adoptRel（{id, to:'m<承嗣人id>', kind, name}）
-function adoptRelFromRows(rows) {
-  return (Array.isArray(rows) ? rows : []).filter(isTreeManagedAdopt).map(a => ({
-    id: Number(a.id) || 0,
-    to: 'm' + Number(a.father_id),
-    kind: kindOfAdopt(a),
-    name: a.father_name || ''
-  }))
-}
-
-// 承嗣父一侧：名下有哪些嗣子/养子/嗣孙，各带自己那条关系的颜色（与孩子卡片上的「嗣」同色）
-function buildAdoptSonsMap(members) {
-  const ids = new Set(members.map(m => m.id))
-  const map = new Map()
-  for (const m of members) {
-    const rows = adoptRowsAll(m)
-    if (!rows.length) continue
-    const jt = isJiantiao(m)
-    const nm = m.name || ((m.surname || '') + (m.given_name || ''))
-    for (const a of rows) {
-      const fid = Number(a.father_id) || 0
-      if (!fid || !ids.has(fid)) continue
-      const kind = String(a.kind || '').trim() || '嗣父'
-      const label = kind === '养父' ? '养子' : (kind === '嗣祖' ? '嗣孙' : '嗣子')
-      const text = label + nm + (jt && kind === '嗣父' ? '（兼祧）' : '')
-      if (!map.has(fid)) map.set(fid, [])
-      map.get(fid).push({ label: text, color: adoptRowColor(m, a, rows), title: adoptRowLabel(a) })
-    }
-  }
-  return map
-}
-
-// 成员 → zaxchou 节点（id 用 "m"+id 保留映射）
-function memberToNode(m, adoptSonsByFather) {
-  const sps = (m.spouses || []).filter(s => s && String(s.name || '').trim())
-  const ah = adoptHeirOf(m)
-  const node = {
-    id: 'm' + m.id,
-    name: m.name || ((m.surname || '') + (m.given_name || '')),
-    // 库里的排行（1/2/3 或 行一/行二/长子…）。传代树据此判断同辈长幼：
-    // 有排行时以排行为准，保存档案不再按出生年自动重排（否则同步会把 rank 覆盖成出生顺序）。
-    rank: m.rank || '',
-    spouses: sps.map(s => s.name),
-    birth: yearOf(m.birth_gregorian),
-    death: yearOf(m.death_gregorian),
-    // 传代树的 note 是 members.biography 旧字段的编辑入口：接口的 biography 已是生平条目聚合文本，
-    // 原值在 biography_raw → 这里继续读写原值，避免把聚合文本写回旧字段。
-    note: m.biography_raw ?? m.biography ?? '',
-    zi: m.zi || '',
-    hao: m.hao || '',
-    expanded: true,
-    lineage_adoption_id: Number(m.lineage_adoption_id) || 0,
-    children: []
-  }
-  // 族谱记录的世代：传代树显示的世系起点（权威）。仅显示用，同步时不会用它/字辈推算覆盖库里的 generation。
-  // 空值不能当 0（Number(null)===0），外纪的 0 世是合法值必须保留。
-  const rawGen = m.generation
-  const dbGen = (rawGen === null || rawGen === undefined || rawGen === '') ? NaN : Number(rawGen)
-  if (Number.isFinite(dbGen) && dbGen >= 0) node.gen = Math.trunc(dbGen)
-  // 把库里的名分带进树（传代树编辑弹窗里能直接回显，同步时也不会丢掉名分）。
-  // 女儿（女性成员）的配偶不显示名分：一律带 入赘/女婿（未标=女婿），编辑弹窗也只给这两项。
-  const femaleOwner = Number(m.gender) === 2
-  const roles = {}
-  sps.forEach((s, i) => {
-    const r = femaleOwner ? daughterSpouseLabel(s) : spouseRoleOfType(s.type)
-    if (r) roles[i] = r
-  })
-  if (Object.keys(roles).length) node.spRoles = roles
-  // 后端 gender：1=男 2=女（其它=未填）。传代树内部只用 'f' 标女性，缺省=男
-  if (Number(m.gender) === 2) node.gender = 'f'
-  // 「止」（无嗣）对应后端 no_heir=1
-  if (Number(m.no_heir) === 1) node.zhi = true
-  // 过继：嗣子/嗣出/兼祧/嗣孙 + 关系颜色（iframe 只认这些字段，不在 iframe 里另算颜色）
-  if (ah.heir) { node.heir = ah.heir; node.heirColor = ah.color }
-  if (ah.dots.length) node.heirDots = ah.dots
-  // 可编辑的本谱承嗣关系（嗣父/嗣祖）；养父与谱外关系不在传代树里改，保存时原样保留
-  node.adoptRel = adoptRelFromRows(m.adoptions)
-  if (adoptRowsAll(m).some(a => kindOfAdopt(a) === '养父')) node.hasYang = true
-  const sons = adoptSonsByFather && adoptSonsByFather.get(m.id)
-  if (sons && sons.length) node.adoptSons = sons
-  return node
-}
-
-// 按房支筛选成员：'all' 全部；'unassigned' 未分房；数字=该房支（含额外显示的后代）
-function filterByBranch(members, branchId, extraIds) {
-  if (branchId === 'all') return members
-  if (branchId === 'unassigned') return members.filter(m => (m.branch_id || 0) === 0)
-  const extra = new Set(extraIds || [])
-  return members.filter(m => (m.branch_id || 0) === branchId || extra.has(m.id))
-}
-
-// 按挂树上辈构建嵌套树（有生父取生父，无生父取生母；根 = 上辈为空或指向不存在成员）；mode 决定只看内纪还是外纪；branchId 决定只看某房支
-// 同辈次序按「排行 → 出生 → id」排（与主界面一致），这样拖动改的长幼刷新后还在
-function buildTree(members, mode, branchId, extraIds) {
-  let filtered = filterByBranch(members, branchId, extraIds)
-  filtered = filtered.filter(m => mode === '外纪' ? m.record_type === '外纪' : m.record_type !== '外纪')
-  const byId = new Map(filtered.map(m => [m.id, m]))
-  const ids = new Set(filtered.map(m => m.id))
-  const roots = []
-  const adoptSonsByFather = buildAdoptSonsMap(filtered)
-  // 与 5 个世系视图同一套「挂载计划」：本人 + 生父支副本 + 每位承嗣父房副本；
-  // 子嗣按 lineage_adoption_id 挂到父亲对应的那一房（老数据按 lineage_side 兼容）。
-  const posOf = new Map()      // 成员 id → { self, bio, rooms: Map(房号→节点) }
-  const nodeOfId = new Map()   // 节点 id → 原成员（排序用）
-  const holders = []
-  const pending = []
-  const byRankThenIdNode = (a, b) => byRankThenId(nodeOfId.get(a.id), nodeOfId.get(b.id))
-  function makeNode(m, nodeId, extra) {
-    const node = memberToNode(m, adoptSonsByFather)
-    node.id = nodeId
-    Object.assign(node, extra || {})
-    node.children = []
-    nodeOfId.set(nodeId, m)
-    holders.push(node)
-    return node
-  }
-  filtered.forEach(m => {
-    const hang = adoptHangSlots(m, id => ids.has(id))
-    const plan = hang.plan
-    const pos = { self: null, bio: null, rooms: new Map() }
-    posOf.set(m.id, pos)
-    hang.slots.forEach(s => {
-      if (s.slot === 'self') {
-        // 本房/主嗣父那份：兼祧且挂主嗣父时，这一份下面挂的就是主嗣父那一房的子嗣
-        const roomForChildren = (plan.primary && isJiantiao(m)) ? (s.roomId || 0) : undefined
-        const node = makeNode(m, 'm' + m.id, roomForChildren !== undefined ? { roomId: roomForChildren } : {})
-        pos.self = node
-        if (s.roomId > 0) pos.rooms.set(s.roomId, node)
-        pending.push({ node, fatherId: s.fatherId, rel: s.rel, roomId: Number(m.lineage_adoption_id) || 0 })
-      } else if (s.slot === 'bio') {
-        // 生父支副本：这一份下面挂的是「本房/生父房」的子嗣（房号 0）
-        const node = makeNode(m, `m${m.id}#out`, { roomId: 0, copyOf: 'm' + m.id })
-        pos.bio = node
-        pending.push({ node, fatherId: s.fatherId, rel: s.rel, roomId: Number(m.lineage_adoption_id) || 0 })
-      } else {
-        // 其余每位承嗣父房：这一份下面挂的是「那一房」的子嗣
-        const rid = Number(s.roomId) || 0
-        const node = makeNode(m, `m${m.id}#f${rid || ('x' + (s.idx || 0))}`, { roomId: rid, copyOf: 'm' + m.id })
-        if (rid > 0) pos.rooms.set(rid, node)
-        pending.push({ node, fatherId: s.fatherId, rel: s.rel, roomId: Number(m.lineage_adoption_id) || 0 })
-      }
-    })
-  })
-  pending.forEach(({ node, fatherId, rel, roomId }) => {
-    const t = adoptHangTarget(fatherId, rel, posOf, byId, roomId)
-    if (t && t !== node) t.children.push(node)
-    else roots.push(node)
-  })
-  holders.forEach(n => n.children.sort(byRankThenIdNode))
-  roots.sort((a, b) => (Number(nodeOfId.get(a.id)?.generation) || 0) - (Number(nodeOfId.get(b.id)?.generation) || 0) || byRankThenIdNode(a, b))
-  // 兜底：数据成环 / 父位异常导致没挂上的那一份也别丢人 → 当根
-  {
-    const reach = new Set()
-    const walk = (n) => { if (reach.has(n)) return; reach.add(n); (n.children || []).forEach(walk) }
-    roots.forEach(walk)
-    // 已知树遍历了哪些节点（根是节点对象本身）
-    holders.forEach(n => { if (!reach.has(n)) { roots.push(n); walk(n) } })
-  }
-  return roots
-}
-
-// 构建 zaxchou 完整树（含 root / 谱序 / 字辈）
-function buildZupuTree(members, gw, name, mode, branchId, extraIds) {
-  let zibei = []
-  if (gw && gw.length) {
-    try { zibei = JSON.parse(gw[0].words_array || '[]') } catch (e) { /* ignore */ }
-  }
-  return {
-    id: 'root',
-    name,
-    spouses: [],
-    expanded: true,
-    mode,   // 内纪/外纪：传代树选承嗣人时按世代收窄候选
-    clan: { ming: name, tang: '', chain: '', yuanzu: '', shizu: '', qianzu: '', origin: '' },
-    zibei,
-    // 本谱成员索引：承嗣人下拉可跨房支选择（当前树只显示筛选后的成员）
-    memberIndex: (members || []).map(m => ({
-      id: 'm' + m.id,
-      name: m.name || ((m.surname || '') + (m.given_name || '')),
-      gen: Number.isFinite(Number(m.generation)) ? Math.trunc(Number(m.generation)) : null,
-      f: Number(m.gender) === 2
-    })),
-    children: buildTree(members, mode, branchId, extraIds)
-  }
-}
 
 async function loadZupuFromSystem() {
   loading.value = true
@@ -354,6 +111,7 @@ async function loadZupuFromSystem() {
     cachedGw = gwRes.data || []
     familyName = famRes.data.family_name || '族谱'
     familySurname = surnameRes.data.family_surname || ''
+    ruzhuiHangOn = !surnameRes.data || surnameRes.data.ruzhui_hang_father_in_law !== false
     branches.value = brRes.data || []
     rebuildTree()
   } catch (e) {
@@ -366,10 +124,18 @@ async function loadZupuFromSystem() {
 
 function rebuildTree() {
   hasAdopt.value = (cachedMembers || []).some(m => Array.isArray(m.adoptions) && m.adoptions.length > 0)
-  const tree = buildZupuTree(cachedMembers, cachedGw, familyName, viewMode.value, branchFilter.value, extraShowIds.value)
+  const tree = buildZupuTree(cachedMembers, cachedGw, familyName, viewMode.value, branchFilter.value, extraShowIds.value, { ruzhuiHangOn })
   localStorage.setItem(STORAGE_KEY, JSON.stringify(tree))
+  baselineNorm = normalizeTreeForDirty(tree)
+  displayedIds = new Set()
+  ;(function collect(n) {
+    for (const c of (n.children || [])) {
+      const mid = memberIdOfNodeId(c.id)
+      if (mid) displayedIds.add(mid)
+      collect(c)
+    }
+  })(tree)
   dirty.value = false
-  loadedAt = Date.now()
   frameKey.value++
   ready.value = true
 }
@@ -458,10 +224,18 @@ async function joinUnassigned() {
 
 // iframe 内 zaxchou 保存数据 → localStorage 变化 → 父页面收到 storage 事件
 function onStorage(e) {
-  if (e.key !== STORAGE_KEY) return
-  if (Date.now() - loadedAt < 1500) return // 首次渲染静默期
-  dirty.value = true
+  if (e.key !== STORAGE_KEY || !e.newValue) return
+  // 与加载基线归一化比较：首次渲染回写、展开/折叠、显示设置重渲染都不算编辑；
+  // 1800 人首次渲染再慢也不会误报，真编辑在加载后立刻发生也能识别。
+  try {
+    dirty.value = normalizeTreeForDirty(JSON.parse(e.newValue)) !== baselineNorm
+  } catch (err) {
+    dirty.value = true
+  }
 }
+
+// 世代下限：内纪 ≥1；外纪从 0 起编（外纪 1 世 = 0）
+function genFloor() { return viewMode.value === '外纪' ? 0 : 1 }
 
 // 按家族姓氏拆分姓名
 function splitName(name) {
@@ -485,8 +259,11 @@ async function updateMember(memberId, node, fatherId, current, ctx) {
   const death = node.death || ''
   const newParentId = fatherId || 0
   const parentIsFemale = !!(ctx && ctx.parentIsFemale)
-  const newFatherId = parentIsFemale ? 0 : newParentId
-  const newMotherId = parentIsFemale ? newParentId : (current.mother_id || 0)
+  // 显示挂靠防护（入赘挂岳父/上辈不在当前视图）：树上位置不是真实父子关系，
+  // 父母原样保留——岳父绝不能被写成生父，当根显示也不能把 father_id 清零。
+  const preserve = ctx && ctx.preserveParents
+  const newFatherId = preserve ? (Number(preserve.father_id) || 0) : (parentIsFemale ? 0 : newParentId)
+  const newMotherId = preserve ? (Number(preserve.mother_id) || 0) : (parentIsFemale ? newParentId : (current.mother_id || 0))
   // 世代防御（2026-12-24）：内纪必须 ≥1、外纪允许 0（外纪 1 世 = 0），绝不写 0/NaN/负数；
   // 原来 `(Number(current.generation) || 1)` 会把外纪 0 世当成 1，也会让 ctx.gen 的异常值直接入库。
   const minGen = genFloor()
@@ -582,8 +359,8 @@ function spouseTypeOf(node, i, fallback = '') {
   if (role === '继配') return '继配'
   if (role === '侧室' || role === '娶' || role === '聘') return '侧室'
   if (role === '配' || role === '原配') return '正配'
-  // 女儿（女性成员）的配偶：界面只显示 入赘/女婿，库里 type 固定为正配（后端同样兜底）
-  if (role === '入赘' || role === '女婿') return '正配'
+  // 女儿（女性成员）的配偶：界面只显示 普通出嫁/入赘/招赘/嫖赘/由聘子，库里 type 固定为正配（后端同样兜底）
+  if (['入赘', '招赘', '嫖赘', '由聘子', '女婿', '普通出嫁'].includes(role)) return '正配'
   if (fallback) return fallback
   return i === 0 ? '正配' : '继配'
 }
@@ -717,122 +494,6 @@ function remapAdoptRefs(node, fromId, toId) {
   }
 }
 
-// ── 同步前的规划：每个节点的目标世代 + 需要改写的排行 ──
-// 世代：
-//   1) 已有成员沿用库里的世代；
-//   2) 新节点 = 父节点世代 + 1；
-//   3) 挂在根上的新节点（「添加父母」建出来的祖先）= 子代世代 − 1；
-//   4) 若由此顶到 0 世或负数（给第 1 世加父母）→ 这一整支世代一起后移，保证最上的还是第 1 世。
-// 排行：树的兄弟次序与库里（排行→出生→id）不一致时，按树的次序写 rank=1..n（否则拖动换长幼刷新即丢）。
-// 世代下限：内纪 ≥1；外纪从 0 起编（外纪 1 世 = 0）。传代树同步/新增都按这个下限兜底。
-function genFloor() { return viewMode.value === '外纪' ? 0 : 1 }
-
-function planTree(tree, existing, minGen = 1) {
-  const out = new Map()
-  const memberOf = n => {
-    // 副本 id（m4#out / m4#f12）也指向同一成员：世代/排行规划按本人算，但 doSync 不会改副本本人
-    const mm = MEMBER_NODE_RE.exec(n.id || '')
-    return mm ? existing.get(parseInt(mm[1], 10)) || null : null
-  }
-  const gen = new Map()
-  const dbGen = new Map()  // 现有成员的库内世代
-
-  ;(function seed(n) {
-    for (const c of (n.children || [])) {
-      const m = memberOf(c)
-      if (m) dbGen.set(c.id, Math.max(minGen, Number(m.generation) || minGen))
-      seed(c)
-    }
-  })(tree)
-
-  // 自顶向下算世代：
-  //  - 没换父亲的现有成员：沿用库内世代，但继承祖先的位移（过继/加父母导致的整支后移）；
-  //  - 换了父亲的现有成员：按新父 +1 重算，delta 传给后代；
-  //  - 新节点：父 +1；挂在根上的新祖先按子树已知最早世代 −1 推（没线索就 1）。
-  // parentMemberId=null 表示父是合成 root（或父节点未知，不做换父判断）；-1 表示父是新节点（必然换父）。
-  function walk(node, parentGen, parentMemberId, parentDelta) {
-    for (const c of (node.children || [])) {
-      const cm = memberOf(c)
-      let g
-      let delta = 0
-      if (cm) {
-        const d = dbGen.has(c.id) ? dbGen.get(c.id) : minGen
-        const moved = parentMemberId != null && lineageParentId(cm) !== parentMemberId
-        if (parentMemberId != null && (moved || parentDelta !== 0)) {
-          g = moved ? (parentGen == null ? d : parentGen + 1) : d + parentDelta
-          delta = g - d
-        } else {
-          g = d
-        }
-      } else {
-        if (parentGen != null) {
-          g = parentGen + 1
-        } else {
-          // 根层新节点（新祖先）：按子树里已知的最早世代 − 1 推算
-          const known = []
-          ;(function collect(x) {
-            for (const k of (x.children || [])) {
-              const km = memberOf(k)
-              if (km) known.push(dbGen.has(k.id) ? dbGen.get(k.id) : minGen)
-              collect(k)
-            }
-          })(c)
-          g = known.length ? Math.min(...known) - 1 : minGen
-        }
-      }
-      gen.set(c.id, g)
-      walk(c, g, cm ? cm.id : -1, delta)
-    }
-  }
-  walk(tree, null, null, 0)
-
-  // 3) 顶到下限以下（内纪 0 世/负数、外纪负数）→ 该支整体后移，最上的仍是最小合法世代
-  const shifted = []
-  for (const c of (tree.children || [])) {
-    const g = gen.get(c.id)
-    if (g != null && g < minGen) {
-      const shift = minGen - g
-      ;(function bump(n) {
-        for (const k of (n.children || [])) {
-          gen.set(k.id, (gen.get(k.id) == null ? minGen : gen.get(k.id)) + shift)
-          bump(k)
-        }
-      })(c)
-      gen.set(c.id, minGen)
-      shifted.push({ node: c, shift })
-    }
-  }
-
-  // 4) 兄弟次序 → rank
-  function planRanks(node) {
-    const kids = node.children || []
-    if (kids.length >= 2) {
-      const items = kids.map(c => ({ c, m: memberOf(c) }))
-      const curOrder = items.filter(x => x.m).map(x => x.m.id)
-      const sorted = items.filter(x => x.m).map(x => x.m).sort(byRankThenId).map(m => m.id)
-      const newIdx = items.map((x, i) => (x.m ? -1 : i)).filter(i => i >= 0)
-      // 现有成员次序一致、且新成员都在队尾（新 id 递增，天然排最后）→ 不用动排行
-      const tailOk = newIdx.every(i => i >= kids.length - newIdx.length)
-      const orderOk = curOrder.join(',') === sorted.join(',') && tailOk
-      if (!orderOk) {
-        kids.forEach((c, i) => {
-          const cur = out.get(c.id) || {}
-          const m = memberOf(c)
-          if (m && rankNum(m.rank) === i + 1) return  // 已是这个名次，不重复写
-          out.set(c.id, { ...cur, rank: String(i + 1) })
-        })
-      }
-    }
-    kids.forEach(planRanks)
-  }
-  planRanks(tree)
-
-  for (const [id, g] of gen) {
-    out.set(id, { ...(out.get(id) || {}), gen: g })
-  }
-  return { plan: out, shifted }
-}
-
 // 被删成员姓名（弹窗展示，最多前 5 个）
 const deletedNamesShown = computed(() => {
   const names = syncDeleted.value
@@ -841,7 +502,8 @@ const deletedNamesShown = computed(() => {
   return names.slice(0, 5).join('，')
 })
 
-// 检测被删成员：当前视图模式下，缓存成员中不在 iframe 树里的
+// 检测被删成员：只认本次实际显示过、且现在不在 iframe 树里的人。
+// 旧口径按房支/纪别范围推算，显示层带进来的女婿一支、或没显示的人都可能误判。
 function detectDeleted() {
   const raw = localStorage.getItem(STORAGE_KEY)
   if (!raw) return []
@@ -855,18 +517,12 @@ function detectDeleted() {
       walk(c)
     })
   })(tree)
+  if (displayedIds.size) {
+    return cachedMembers.filter(m => displayedIds.has(m.id) && !treeIds.has(m.id))
+  }
   const mode = viewMode.value
-  const bid = branchFilter.value
-  const extra = new Set(extraShowIds.value || [])
-  return cachedMembers.filter(m => {
-    const inMode = mode === '外纪' ? m.record_type === '外纪' : m.record_type !== '外纪'
-    const inBranch = bid === 'all'
-      ? true
-      : bid === 'unassigned'
-        ? (m.branch_id || 0) === 0
-        : ((m.branch_id || 0) === bid || extra.has(m.id))
-    return inMode && inBranch && !treeIds.has(m.id)
-  })
+  return cachedMembers.filter(m =>
+    (mode === '外纪' ? m.record_type === '外纪' : m.record_type !== '外纪') && !treeIds.has(m.id))
 }
 
 async function syncToSystem() {
@@ -941,6 +597,16 @@ async function doSync() {
         const ctx = { ...(plan.get(child.id) || {}), parentIsFemale }
         let curId = memberId
         const exists = !!(memberId && existing.has(memberId))
+        // 显示挂靠防护：入赘挂岳父 / 上辈不在当前视图当根 —— 同步保留原父母/世代/排行，
+        // 只同步本人档案字段（改名/配偶/生卒等）与他下面的子嗣。
+        const guardKind = exists ? syncGuardKind(child, fatherId || 0) : null
+        if (guardKind) {
+          const cur0 = existing.get(memberId) || {}
+          ctx.preserveParents = { father_id: cur0.father_id || 0, mother_id: cur0.mother_id || 0 }
+          ctx.gen = cur0.generation
+          delete ctx.rank
+          delete ctx.roomId
+        }
         // 归属房：副本下 → 按那一房；本人那份（兼祧主嗣父）下 → 只给新建子女或老数据 side=嗣父 的子女补写
         let desiredRoom = null
         if (parentRoom !== null) {
@@ -954,11 +620,11 @@ async function doSync() {
             desiredRoom = parentRoom
           }
         }
-        if (desiredRoom !== null) ctx.roomId = desiredRoom
+        if (desiredRoom !== null && !guardKind) ctx.roomId = desiredRoom
 
         if (exists) {
           // 「＋父母」新建的父亲：把母亲（父亲的第一位配偶）回填为该成员的生母，父母 id 都落全
-          if (!parentIsFemale && newMemberIds.has(fatherId) && !Number(existing.get(memberId).mother_spouse_id)) {
+          if (!guardKind && !parentIsFemale && newMemberIds.has(fatherId) && !Number(existing.get(memberId).mother_spouse_id)) {
             const fatherSpouses = spouseListOf.get(fatherId) || []
             if (fatherSpouses.length) ctx.motherSpouseId = fatherSpouses[0].id
           }
@@ -1065,6 +731,7 @@ async function doSync() {
     }
     // 回写 adoptRel 的新 id / 清理无效引用
     localStorage.setItem(STORAGE_KEY, JSON.stringify(tree))
+    baselineNorm = normalizeTreeForDirty(tree)
     dirty.value = false
     syncDeleted.value = []
     const extra = []
@@ -1101,17 +768,18 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 8px 16px;
   background: #fff;
   border-bottom: 1px solid #e6ddd0;
 }
-.hint { font-size: 13px; color: #6b5d4a; }
+.hint { font-size: 13px; color: #6b5d4a; min-width: 0; }
 .adopt-legend { font-size: 12px; color: #8a7f6d; white-space: nowrap; }
-.dirty { font-size: 12px; color: #c0392b; }
+.dirty { font-size: 12px; color: #c0392b; white-space: nowrap; }
 .actions { margin-left: auto; display: flex; gap: 8px; }
 .error-bar { flex-shrink: 0; padding: 6px 16px; background: #fdf0ef; color: #c0392b; font-size: 12px; }
-.frame-wrap { flex: 1; overflow: hidden; position: relative; }
+.frame-wrap { flex: 1; min-height: 0; overflow: hidden; position: relative; }
 .zupu-frame { width: 100%; height: 100%; border: none; display: block; }
 .loading { display: flex; align-items: center; justify-content: center; height: 100%; color: #9a8b74; font-size: 14px; }
 .sync-confirm { font-size: 14px; line-height: 1.7; }

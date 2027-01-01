@@ -2,6 +2,14 @@
   <div class="member-detail">
     <el-button @click="$router.back()" style="margin-bottom: 16px">← 返回</el-button>
 
+    <!-- 首次提示（只显示一次）：先辈全部已故按钮在页面最底部右下角 -->
+    <el-alert v-if="showAncestorsTip" type="info" show-icon closable class="ancestors-tip" @close="dismissAncestorsTip">
+      <template #title>
+        「此人先辈全部已故」按钮在页面最底部右下角
+        <el-button size="small" text type="primary" @click="locateAncestorsBtn">定位按钮</el-button>
+      </template>
+    </el-alert>
+
     <el-row :gutter="16">
       <!-- 左侧主体 -->
       <el-col :xs="24" :md="16">
@@ -12,7 +20,8 @@
                 <el-avatar v-if="member.portrait" :src="thumbUrl(member.portrait, 120)" :size="48" shape="square" class="avatar" />
                 <span class="serif">{{ member.name || (member.surname || '') + (member.given_name || '') }}</span>
                 <el-button v-if="canEdit()" size="small" text type="primary" @click="openRename">改名</el-button>
-                <el-tag v-if="isRuzhui(member)" type="warning" effect="dark" size="small" class="ruzhui-tag">入赘/赘婿</el-tag>
+                <el-tag v-if="isRuzhui(member)" type="warning" effect="dark" size="small" class="ruzhui-tag">{{ ruzhuiKindLabel(member) === '入赘' ? '入赘/赘婿' : ruzhuiKindLabel(member) }}</el-tag>
+                <el-tag v-else-if="isChuzhui(member)" type="warning" effect="dark" size="small" class="ruzhui-tag" title="出赘（本姓男子出赘外族）：妻儿子女不再入本姓谱">出赘</el-tag>
                 <el-tag v-else-if="ruzhuiSuspectWifeMember" type="warning" effect="plain" size="small" class="ruzhui-tag" title="疑似入赘（赘婿）：无生父、子女母亲为本谱女性，宗法未标「入赘」；点「编辑」可一键标记">疑似入赘</el-tag>
                 <span class="tag" v-else-if="member.clan_type !== '本生'">{{ member.clan_type }}</span>
               </div>
@@ -23,12 +32,17 @@
                 </span>
               </el-tooltip>
               <el-button v-if="canEdit()" type="primary" size="small" @click="openEdit">编辑</el-button>
+              <el-button v-if="canEdit()" type="warning" plain size="small" @click="toggleDeceased">{{ isDeceased(member) ? '撤销已故' : '设已故' }}</el-button>
               <el-button size="small" text @click="openVersions">修改历史</el-button>
               <el-button v-if="canViewDNA()" size="small" text type="primary" @click="openDNAMatch">DNA 比对</el-button>
             </div>
           </template>
 
           <div class="info-grid">
+            <!-- 名（页首姓名）→ 字 → 号 → 排行 → 世次/字辈：与谱书行传「名—字—號—行」同一阅读顺序 -->
+            <div class="info-item"><span class="label">字</span><span>{{ member.zi || '—' }}</span></div>
+            <div class="info-item"><span class="label">号</span><span>{{ member.hao || '—' }}</span></div>
+            <div class="info-item"><span class="label">排行</span><span>{{ member.rank || '—' }}</span></div>
             <div class="info-item"><span class="label">世代</span><span>{{ genLabel(member) }}</span></div>
             <div class="info-item"><span class="label">字辈</span><span>{{ member.generation_word || '—' }}</span></div>
             <div class="info-item" v-if="member.former_name"><span class="label">曾用名</span><span class="former-name">{{ member.former_name }}</span></div>
@@ -36,14 +50,12 @@
             <div class="info-item" v-if="member.dna_haploid"><span class="label">单倍体</span><span>{{ member.dna_haploid }}</span></div>
             <div class="info-item" v-if="member.dna_diploid"><span class="label">二倍体</span><span>{{ member.dna_diploid }}</span></div>
             <div class="info-item" v-if="member.dna_mito"><span class="label">线粒体</span><span>{{ member.dna_mito }}</span></div>
-            <div class="info-item"><span class="label">字</span><span>{{ member.zi || '—' }}</span></div>
-            <div class="info-item"><span class="label">号</span><span>{{ member.hao || '—' }}</span></div>
-            <div class="info-item"><span class="label">排行</span><span>{{ member.rank || '—' }}</span></div>
             <div class="info-item"><span class="label">房支</span><span>{{ branchName(member.branch_id) || member.branch || '—' }}</span></div>
             <div class="info-item"><span class="label">性别</span><span>{{ genderText(member.gender) }}</span></div>
             <div class="info-item" v-if="member.zodiac"><span class="label">生肖</span><span>{{ member.zodiac }}</span></div>
             <div class="info-item"><span class="label">宗法类型</span><span>{{ member.clan_type }}</span></div>
-            <div class="info-item" v-if="isRuzhui(member)"><span class="label">入赘</span><span>赘婿</span></div>
+            <div class="info-item" v-if="isRuzhui(member)"><span class="label">{{ ruzhuiKindLabel(member) }}</span><span>{{ ruzhuiKindLabel(member) === '入赘' ? '赘婿（改女方姓，谱挂男线）' : (ruzhuKindLabel(member) === '招赘' ? '招赘（不改姓，谱挂女子线）' : '赘婿') }}</span></div>
+            <div class="info-item" v-if="isChuzhui(member)"><span class="label">出赘</span><span>本姓男子出赘外族；妻儿子女不再入本姓谱</span></div>
             <div class="info-item" v-for="sp in partnerItems" :key="'partner'+sp.key"><span class="label">{{ spouseCardTitle }}</span><span class="clickable" @click="sp.memberId ? goMember(sp.memberId) : goSpouse(sp.spouseId)">{{ sp.name }}<em v-if="sp.generation" class="derived-tag">第{{ sp.generation }}世</em></span></div>
             <div class="info-item" v-if="!isRuzhui(member) && ruzhuiSuspectWifeMember"><span class="label">疑似入赘</span><span>无生父，子女母亲为「{{ ruzhuiSuspectWifeName }}」（本谱女性）；未标入赘时谱书可能视为该支始祖</span></div>
             <div class="info-item"><span class="label">族谱分类</span><span>{{ member.record_type || '内纪' }}</span></div>
@@ -238,13 +250,22 @@
               <el-button v-if="canEdit()" type="primary" size="small" :disabled="!!member.no_heir" @click="openAddChild">添加子女</el-button>
             </div>
           </template>
-          <div class="child-item" v-for="ch in children" :key="ch.id">
+          <div class="child-item" v-for="(ch, ci) in children" :key="ch.id"
+               :class="{ 'child-dragging': dragChildIdx === ci }"
+               @dragover.prevent="onChildDragOver(ci)" @drop.prevent="onChildDrop">
+            <span v-if="canEdit() && ch.child_adopt_kind !== '入赘'" class="child-handle" draggable="true"
+                  title="拖动调整长幼顺序" @dragstart="onChildDragStart(ci, $event)" @dragend="onChildDragEnd">⠿</span>
+            <span v-if="childSeniority(ch)" class="child-rank">{{ childSeniority(ch) }}</span>
             <router-link :to="`/member/${ch.id}`" class="child-link">{{ ch.name || (ch.surname || '') + (ch.given_name || '') }}</router-link>
             <span class="child-sub">{{ ch.generation_word ? `字辈${ch.generation_word}` : '' }} {{ ch.gender === 1 ? '儿子' : ch.gender === 2 ? '女儿' : genderText(ch.gender) }}</span>
             <span class="child-sub" v-if="childMother(ch)">{{ childMother(ch).label }} <span class="clickable" @click="childMother(ch).memberId ? goMember(childMother(ch).memberId) : goSpouse(childMother(ch).spouseId)">{{ childMother(ch).name }}</span></span>
             <!-- 养/义/嗣子女：类型标签之外生父母名字也显示 -->
             <span class="child-sub" v-for="bp in childBirthParentsFor(ch)" :key="bp.label">{{ bp.label }} <span v-if="bp.memberId || bp.spouseId" class="clickable" @click="bp.memberId ? goMember(bp.memberId) : goSpouse(bp.spouseId)">{{ bp.name }}</span><span v-else>{{ bp.name }}</span></span>
             <el-tag v-if="ch.child_adopt_kind" size="small" :type="ch.child_adopt_kind === '出继' ? 'info' : 'warning'" style="margin-left:6px">{{ childAdoptLabel(ch) }}</el-tag>
+            <span v-if="canEdit() && ch.child_adopt_kind !== '入赘'" class="child-move">
+              <el-button size="small" text :disabled="ci === 0" title="上移" @click="moveChild(ci, -1)">↑</el-button>
+              <el-button size="small" text :disabled="ci >= lastMovableChildIdx" title="下移" @click="moveChild(ci, 1)">↓</el-button>
+            </span>
             <el-tag v-if="childSideLabel(ch)" size="small" :type="ch.lineage_side === '嗣父' ? 'warning' : 'info'" style="margin-left:6px">{{ childSideLabel(ch) }}</el-tag>
           </div>
           <!-- 承嗣祖辈名下：嗣孙Y（多位用「、」） -->
@@ -259,6 +280,10 @@
         </el-card>
       </el-col>
     </el-row>
+
+    <div v-if="canEdit()" ref="ancestorsBtnRef" class="ancestors-deceased" :class="{ 'ancestors-highlight': ancestorsHighlight }">
+      <el-button size="small" text type="warning" :loading="ancestorsBusy" @click="markAncestorsDeceased">此人先辈全部已故</el-button>
+    </div>
 
     <!-- 编辑成员弹窗 -->
     <!-- 编辑/新增成员：与成员管理列表共用同一个弹窗组件（MemberEditDialog） -->
@@ -276,7 +301,7 @@
     <HanziPicker v-model="hanziVisible" @pick="onHanziPick" />
 
     <!-- 配偶编辑弹窗（与宝塔式方位快捷添加共用同一个组件） -->
-    <SpouseEditDialog ref="spouseDlg" :member-id="memberId" :member-gender="Number(member.gender) || 0" :spouses="spouses" @saved="onSpouseSaved" />
+    <SpouseEditDialog ref="spouseDlg" :member-id="memberId" :member-gender="Number(member.gender) || 0" :spouses="spouses" :members="allMembers" @saved="onSpouseSaved" />
 
     <!-- 改名弹窗 -->
     <el-dialog v-model="renameVisible" title="成员改名" width="480px">
@@ -500,13 +525,14 @@ import { genderText } from '../utils/gender'
 import MemberEditDialog from '../components/MemberEditDialog.vue'
 import SpouseEditDialog from '../components/SpouseEditDialog.vue'
 import { isJiantiao, zuNames, childRoomLabel } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiWife, ruzhuiSuspectWife } from '../utils/ruzhui'
+import { isRuzhui, isChuzhui, ruzhuiKindLabel, ruzhuiWife, ruzhuiSuspectWife } from '../utils/ruzhui'
 import { normalizeMemberGeneration } from '../utils/memberGeneration'
+import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
 import { sortSpousesByOrder, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, spouseTypeRank, spouseOrderRange } from '../utils/spouseStatus'
 import { spouseDisplayType } from '../utils/sonInLaw'
 import { createMemberLabeler } from '../utils/memberLabel'
 import { burialMapUrl } from '../utils/geo'
-import { childAdoptLabel, childBirthParents, relationBirthParents } from '../utils/childAdoptDisplay'
+import { childAdoptLabel, childBirthParents, relationBirthParents, childSeniorityMap } from '../utils/childAdoptDisplay'
 
 const buildId = __BUILD_ID__ || 'dev'
 const acctPw = ref({ visible: false, name: '', password: '' })
@@ -589,6 +615,60 @@ const member = reactive({})
 const memberMapUrl = computed(() => burialMapUrl(member.burial_lng, member.burial_lat, member.burial_place))
 const spouses = ref([])
 const children = ref([])
+// 子女长幼：同性别内按当前列表顺序计数（入赘女婿不计长幼、排最后），
+// 拖动后标签即时重算。顺序后端已排（手动优先、自动长幼），此处只标称谓。
+const childSeniorityById = computed(() => childSeniorityMap(children.value))
+function childSeniority(ch) { return childSeniorityById.value[ch.id] || '' }
+const lastMovableChildIdx = computed(() => {
+  let last = -1
+  children.value.forEach((ch, i) => { if (ch.child_adopt_kind !== '入赘') last = i })
+  return last
+})
+// 拖动/上下移调整长幼：乐观更新，保存失败回滚
+const dragChildIdx = ref(-1)
+let dragSnapshot = null
+function onChildDragStart(ci, ev) {
+  dragChildIdx.value = ci
+  dragSnapshot = children.value.slice()
+  if (ev && ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move'
+}
+function onChildDragOver(ci) {
+  const from = dragChildIdx.value
+  if (from < 0 || from === ci || ci > lastMovableChildIdx.value) return
+  const list = children.value.slice()
+  const [moved] = list.splice(from, 1)
+  list.splice(ci, 0, moved)
+  children.value = list
+  dragChildIdx.value = ci
+}
+function onChildDragEnd() {
+  if (dragChildIdx.value < 0) return
+  dragChildIdx.value = -1
+  const snap = dragSnapshot
+  dragSnapshot = null
+  if (snap && snap.map(c => c.id).join() !== children.value.map(c => c.id).join()) saveChildrenOrder(snap)
+}
+function onChildDrop() { /* 顺序已在 dragover 实时调整，dragend 统一保存 */ }
+function moveChild(ci, dir) {
+  const to = ci + dir
+  if (to < 0 || to > lastMovableChildIdx.value) return
+  const snap = children.value.slice()
+  const list = children.value.slice()
+  const [moved] = list.splice(ci, 1)
+  list.splice(to, 0, moved)
+  children.value = list
+  saveChildrenOrder(snap)
+}
+async function saveChildrenOrder(snapshot) {
+  const ids = children.value.filter(c => c.child_adopt_kind !== '入赘').map(c => c.id)
+  try {
+    await api.put(`/members/${memberId}/children/order`, { child_ids: ids })
+    ElMessage.success('长幼顺序已保存')
+  } catch (e) {
+    children.value = snapshot
+    ElMessage.error('顺序保存失败，已恢复：' + (e?.response?.data?.error || e.message))
+  }
+}
 const allMembers = ref([])
 const memberLabel = computed(() => createMemberLabeler(allMembers.value))
 const branches = ref([])
@@ -724,7 +804,7 @@ const aiGenLength = ref('中')     // 生成小传的篇幅
 const levelOptions = [0, 25, 50, 75, 100]
 const aiConstraint = ref(50) // 约束等级（越低越严）
 const aiDegree = ref(50) // 润色程度（越高改动越大）
-const clanTypes = ['本生', '嗣子', '兼祧', '入赘', '养子', '出继外姓']
+const clanTypes = ['本生', '嗣子', '兼祧', '入赘', '招赘', '出赘', '养子', '出继外姓']
 
 // 修改历史 / 版本回滚
 const versionsVisible = ref(false)
@@ -840,9 +920,9 @@ const fatherSpouses = ref([])           // 父亲的配偶（用于显示生母�
 const editMotherCandidates = ref([])    // 编辑时生母下拉选项
 
 const isFemaleMember = computed(() => Number(member.gender) === 2)
-// 类型标签配色：女儿配偶 → 入赘/女婿；男性配偶 → 正配/继配/侧室
+// 类型标签配色：女儿配偶 → 入赘/招赘/嫖赘/由聘子（warning）/ 普通出嫁（info）；男性配偶 → 正配/继配/侧室
 function spouseTypeTone(s) {
-  if (isFemaleMember.value) return spouseDisplayType(s, 2) === '入赘' ? 'warning' : 'info'
+  if (isFemaleMember.value) return ['入赘', '招赘', '嫖赘', '由聘子'].includes(spouseDisplayType(s, 2)) ? 'warning' : 'info'
   return s.type === '正配' ? 'danger' : s.type === '继配' ? 'warning' : 'info'
 }
 // 继配排序：继配在原配之后
@@ -925,6 +1005,61 @@ async function toggleLostContact(val) {
   } catch (e) {
     ElMessage.error('操作失败')
   }
+}
+
+// 设已故 / 撤销已故（点错恢复在世）：只撤销标记型，有具体去世日期的去编辑里改
+async function toggleDeceased() {
+  if (isDeceased(member)) {
+    if (!isMarkerOnlyDeceased(member)) { ElMessage.warning('有具体去世日期/标记，不能直接撤销，请在编辑里修改'); return }
+    try {
+      await ElMessageBox.confirm(`确定撤销「${member.name || ''}」的已故标记，恢复在世？`, '撤销已故', { type: 'warning' })
+    } catch { return }
+    try {
+      const { data } = await api.post(`/members/${memberId}/unmark-deceased`)
+      ElMessage.success(data.updated ? '已撤销已故，恢复在世' : '未改动')
+      load()
+    } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`确定把「${member.name || ''}」设为已故（卒年不详）？已有具体卒年的不会被覆盖。`, '设为已故', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await api.post(`/members/${memberId}/mark-deceased`)
+    ElMessage.success(data.updated ? '已设为已故' : '已是已故，未改动')
+    load()
+  } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+}
+// 此人先辈全部已故：先 dry-run 计数确认
+const ancestorsBusy = ref(false)
+// 首次打开详情页提示按钮位置，只显示一次（localStorage 标记；关闭或定位后写入）
+const ANCESTORS_TIP_KEY = 'ancestorsDeceasedTipShown'
+const showAncestorsTip = ref(canEdit() && !localStorage.getItem(ANCESTORS_TIP_KEY))
+const ancestorsBtnRef = ref(null)
+const ancestorsHighlight = ref(false)
+function dismissAncestorsTip() {
+  localStorage.setItem(ANCESTORS_TIP_KEY, '1')
+  showAncestorsTip.value = false
+}
+function locateAncestorsBtn() {
+  dismissAncestorsTip()
+  ancestorsBtnRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  ancestorsHighlight.value = true
+  setTimeout(() => { ancestorsHighlight.value = false }, 2000)
+}
+async function markAncestorsDeceased() {
+  ancestorsBusy.value = true
+  try {
+    const { data: dry } = await api.post(`/members/${memberId}/mark-ancestors-deceased`, { dry_run: true })
+    await ElMessageBox.confirm(
+      `将把「${member.name || ''}」的全部先辈（生父母、嗣/养父母，含配偶记录母亲，递归向上）设为已故（卒年不详）：成员 ${dry.members_updated} 人、配偶 ${dry.spouses_updated} 人将被设置；已故跳过 ${dry.skipped} 人（已有卒年不覆盖）${dry.excluded ? `；其他房支先辈 ${dry.excluded} 人无权处理、不会设置` : ''}。确定执行？`,
+      '先辈全部已故', { type: 'warning', confirmButtonText: '确定执行' })
+    const { data } = await api.post(`/members/${memberId}/mark-ancestors-deceased`, { dry_run: false })
+    ElMessage.success(`已设置先辈：成员 ${data.members_updated} 人、配偶 ${data.spouses_updated} 人；跳过 ${data.skipped} 人${data.excluded ? `；其他房支未处理 ${data.excluded} 人` : ''}`)
+    load()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message))
+  } finally { ancestorsBusy.value = false }
 }
 
 async function load() {  try {
@@ -1777,7 +1912,13 @@ onMounted(async () => {
 .derived-tag { color: #909399; font-style: normal; font-size: 12px; margin-left: 6px; }
 .spouse-extra { font-size: 12px; color: #8c5a3c; margin-top: 4px; }
 .spouse-actions { margin-top: 4px; text-align: right; }
-.child-item { padding: 6px 0; border-bottom: 1px solid #f0ebe0; display: flex; justify-content: space-between; align-items: center; }
+.child-item { padding: 6px 0; border-bottom: 1px solid #f0ebe0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.child-item.child-dragging { opacity: .55; background: #faf3e6; }
+.child-handle { cursor: grab; color: #b8a888; user-select: none; padding: 0 2px; }
+.child-handle:active { cursor: grabbing; }
+.child-rank { color: #8c5a3c; font-size: 12px; border: 1px solid #e3d5bd; border-radius: 4px; padding: 0 4px; white-space: nowrap; }
+.child-move { margin-left: auto; white-space: nowrap; }
+.child-move .el-button { padding: 2px 4px; }
 .child-link { color: #3a3226; text-decoration: none; font-weight: 500; }
 .child-link:hover { color: #8c5a3c; }
 .child-sub { font-size: 12px; color: #8c5a3c; }
@@ -1788,6 +1929,9 @@ onMounted(async () => {
 .diff-old { color: #c45656; }
 .diff-new { color: #67c23a; }
 .hz-inline { display: flex; align-items: center; gap: 4px; width: 100%; }
+.ancestors-deceased { text-align: right; margin-top: 4px; padding: 4px 8px; border-radius: 6px; transition: background .3s, box-shadow .3s; }
+.ancestors-tip { margin-bottom: 16px; }
+.ancestors-highlight { background: #fdf6ec; box-shadow: 0 0 0 2px #e6a23c; }
 </style>
 
 <style scoped>

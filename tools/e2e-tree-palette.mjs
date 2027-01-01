@@ -175,11 +175,11 @@ ok(infoSon?.nameFill === rgb(C.nameAlive) && infoDaughter?.nameFill === rgb(C.na
 ok(infoSonDead?.badgeFill === rgb(C.badgeFill) && infoDaughterDead?.badgeFill === rgb(C.badgeFill), `卒标底色 ${infoSonDead?.badgeFill}`)
 ok(/translate\(/.test(infoSonDead?.badgeTransform || ''), `卒标位置（头像左下角）transform=${infoSonDead?.badgeTransform}`)
 
-// 配偶框：不按性别染色、已故配偶靠（卒）括注
+// 配偶框：不按性别染色；PR #9 口径：视图内丧偶不再出「（卒）」括注
 const spD = infoDaughter?.spouses?.[0]
 const spS = infoSonDead?.spouses?.[0]
 ok(spD && spD.fill === rgb(C.spouseFill) && spD.stroke === rgb(C.spouseStroke) && !spD.badge && spD.text.includes('入赘'), `女儿配偶框保持浅米色 + 入赘（不随女儿粉）：${spD?.text}`)
-ok(spS && spS.fill === rgb(C.spouseFill) && spS.stroke === rgb(C.spouseStroke) && !spS.badge && spS.text.includes('正配') && spS.text.includes('卒'), `儿子配偶框保持浅米色；已故配偶以（卒）括注表达：${spS?.text}`)
+ok(spS && spS.fill === rgb(C.spouseFill) && spS.stroke === rgb(C.spouseStroke) && !spS.badge && spS.text.includes('正配') && !spS.text.includes('卒'), `儿子配偶框保持浅米色；视图内丧偶不出（卒）括注：${spS?.text}`)
 
 await shot('tree-palette-01-four-nodes.png')
 // 放大一档截近景（验证四色在正常字号下也清晰）

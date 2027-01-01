@@ -24,7 +24,10 @@ import (
 //   审核：财务管理（新增职位）/ 理事长 / 超级管理员（单人通过即可）
 //   管理账本：财务管理 / 理事长 / 超级管理员；管理「理账名单」：理事长 / 超级管理员
 //   查看：族员及以上（只看已审核公开的账目）
-// 账目记录带「审核人」；捐款必须关联成员，默认实名，可单独关闭（匿名）。
+// 账目记录带「审核人」；捐款人两用（2026-12-31 属主要求）：
+//   - 选族内成员：member_id 存成员 id，donor 存成员姓名快照；默认实名公示，可单独关闭（匿名）；
+//   - 自由输入：member_id=0，donor 存自定义姓名文本（族外/外姓/宗亲会等），无匿名开关。
+// 自定义文本只影响展示与功德碑按文本汇总，不影响成员关联口径。
 
 // AccountHandler 收支公示处理器
 type AccountHandler struct {
@@ -73,6 +76,7 @@ type AccountEntry struct {
 	Vouchers        []string `json:"vouchers"`
 	MemberID        int64    `json:"member_id"`
 	MemberName      string   `json:"member_name"`
+	Donor           string   `json:"donor"` // 捐款人姓名：自定义文本，或所选成员姓名快照（member_id 为准）
 	DonorPublic     bool     `json:"donor_public"`
 	Status          string   `json:"status"` // pending | approved | rejected
 	SubmittedBy     int      `json:"submitted_by"`
@@ -151,6 +155,29 @@ func splitVouchers(s string) []string {
 		}
 	}
 	return out
+}
+
+// donorSnapshot 归一「捐款人姓名」入库值：
+//   - 选了族内成员（member_id > 0）：以成员当前姓名作快照（member_id 为准，成员重命名后刷新快照）；
+//     成员不存在 → 报错（避免存下指向空壳的 id）；
+//   - 未选成员：用自定义输入文本（去首尾空格，可留空）。
+func (h *AccountHandler) donorSnapshot(memberID int64, donor string) (string, error) {
+	donor = strings.TrimSpace(donor)
+	if memberID <= 0 {
+		return donor, nil
+	}
+	var name string
+	err := h.DB.QueryRow(`SELECT COALESCE(name,'') FROM members WHERE id = ?`, memberID).Scan(&name)
+	if err == sql.ErrNoRows {
+		return "", fmt.Errorf("所选成员不存在（可能已被删除），请重新选择")
+	}
+	if err != nil {
+		return "", err
+	}
+	if n := strings.TrimSpace(name); n != "" {
+		return n, nil
+	}
+	return donor, nil
 }
 
 // accountFundBase 家族资金基数（初始注入额，settings.account_fund_base）
@@ -725,7 +752,7 @@ func (h *AccountHandler) ListEntries(c *gin.Context) {
 	uid := c.GetInt("user_id")
 	q := `SELECT e.id, e.book_id, COALESCE(e.kind,'in'), COALESCE(e.amount,0), COALESCE(e.category,''),
 		COALESCE(e.entry_date,''), COALESCE(e.summary,''), COALESCE(e.handler,''), COALESCE(e.voucher,''),
-		COALESCE(e.member_id,0), COALESCE(m.name,''), COALESCE(e.donor_public,1), COALESCE(e.status,''),
+		COALESCE(e.member_id,0), COALESCE(m.name,''), COALESCE(e.donor,''), COALESCE(e.donor_public,1), COALESCE(e.status,''),
 		COALESCE(e.submitted_by,0), COALESCE(e.submitted_by_name,''), COALESCE(e.reviewer_by,0),
 		COALESCE(e.reviewer_name,''), COALESCE(e.reason,''), COALESCE(datetime(e.created_at,'localtime'),''), COALESCE(datetime(e.reviewed_at,'localtime'),'')
 		FROM account_entries e LEFT JOIN members m ON m.id = e.member_id WHERE e.book_id = ?`
@@ -761,15 +788,20 @@ func scanAccountEntry(r rowLike, reveal bool) (*AccountEntry, error) {
 	var vouchers, mname string
 	var pub int
 	if err := r.Scan(&e.ID, &e.BookID, &e.Kind, &e.Amount, &e.Category, &e.EntryDate, &e.Summary, &e.Handler,
-		&vouchers, &e.MemberID, &mname, &pub, &e.Status, &e.SubmittedBy, &e.SubmittedByName,
+		&vouchers, &e.MemberID, &mname, &e.Donor, &pub, &e.Status, &e.SubmittedBy, &e.SubmittedByName,
 		&e.ReviewerBy, &e.ReviewerName, &e.Reason, &e.CreatedAt, &e.ReviewedAt); err != nil {
 		return nil, err
 	}
 	e.Vouchers = splitVouchers(vouchers)
 	e.DonorPublic = pub == 1
 	if e.MemberID > 0 {
+		// 成员被删除（联表无姓名）→ 回退到入库时的姓名快照，避免整行空白
+		if strings.TrimSpace(mname) == "" {
+			mname = e.Donor
+		}
 		if !reveal && !e.DonorPublic {
 			e.MemberName = "热心宗亲"
+			e.Donor = "" // 匿名捐款：非审核层不得从姓名快照还原出成员姓名
 		} else {
 			e.MemberName = mname
 		}
@@ -786,7 +818,7 @@ func (h *AccountHandler) ListPending(c *gin.Context) {
 	}
 	rows, err := h.DB.Query(`SELECT e.id, e.book_id, COALESCE(e.kind,'in'), COALESCE(e.amount,0), COALESCE(e.category,''),
 		COALESCE(e.entry_date,''), COALESCE(e.summary,''), COALESCE(e.handler,''), COALESCE(e.voucher,''),
-		COALESCE(e.member_id,0), COALESCE(m.name,''), COALESCE(e.donor_public,1), COALESCE(e.status,''),
+		COALESCE(e.member_id,0), COALESCE(m.name,''), COALESCE(e.donor,''), COALESCE(e.donor_public,1), COALESCE(e.status,''),
 		COALESCE(e.submitted_by,0), COALESCE(e.submitted_by_name,''), COALESCE(e.reviewer_by,0),
 		COALESCE(e.reviewer_name,''), COALESCE(e.reason,''), COALESCE(e.created_at,''), COALESCE(e.reviewed_at,'')
 		FROM account_entries e LEFT JOIN members m ON m.id = e.member_id
@@ -847,6 +879,12 @@ func (h *AccountHandler) CreateEntry(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请填写摘要"})
 		return
 	}
+	donor, derr := h.donorSnapshot(e.MemberID, e.Donor)
+	if derr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": derr.Error()})
+		return
+	}
+	e.Donor = donor
 	uid, uname := currentUser(c)
 	newStatus := "pending"
 	revBy, revName := 0, ""
@@ -855,10 +893,10 @@ func (h *AccountHandler) CreateEntry(c *gin.Context) {
 		revBy, revName = uid, uname // 审核层直接记账，审核人记为自己
 	}
 	res, err := h.DB.Exec(`INSERT INTO account_entries
-		(book_id, kind, amount, category, entry_date, summary, handler, voucher, member_id, donor_public, status, submitted_by, submitted_by_name, reviewer_by, reviewer_name)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		(book_id, kind, amount, category, entry_date, summary, handler, voucher, member_id, donor, donor_public, status, submitted_by, submitted_by_name, reviewer_by, reviewer_name)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		bookID, e.Kind, e.Amount, e.Category, e.EntryDate, e.Summary, e.Handler,
-		strings.Join(e.Vouchers, ","), e.MemberID, boolToInt(e.DonorPublic), newStatus, uid, uname, revBy, revName)
+		strings.Join(e.Vouchers, ","), e.MemberID, donor, boolToInt(e.DonorPublic), newStatus, uid, uname, revBy, revName)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -919,8 +957,13 @@ func (h *AccountHandler) UpdateEntry(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "金额需大于 0"})
 		return
 	}
-	_, err = h.DB.Exec(`UPDATE account_entries SET kind=?, amount=?, category=?, entry_date=?, summary=?, handler=?, voucher=?, member_id=?, donor_public=? WHERE id=?`,
-		e.Kind, e.Amount, e.Category, e.EntryDate, e.Summary, e.Handler, strings.Join(e.Vouchers, ","), e.MemberID, boolToInt(e.DonorPublic), id)
+	donor, derr := h.donorSnapshot(e.MemberID, e.Donor)
+	if derr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": derr.Error()})
+		return
+	}
+	_, err = h.DB.Exec(`UPDATE account_entries SET kind=?, amount=?, category=?, entry_date=?, summary=?, handler=?, voucher=?, member_id=?, donor=?, donor_public=? WHERE id=?`,
+		e.Kind, e.Amount, e.Category, e.EntryDate, e.Summary, e.Handler, strings.Join(e.Vouchers, ","), e.MemberID, donor, boolToInt(e.DonorPublic), id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

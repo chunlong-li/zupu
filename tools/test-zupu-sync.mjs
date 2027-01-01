@@ -4,6 +4,10 @@ import fs from 'node:fs'
 import { rankNum, compareSiblings } from '../frontend/src/utils/rank.js'
 import { adoptMarksOf, adoptRowsAll, adoptRowColor, adoptRowLabel, adoptDisplayRow, isJiantiao, adoptHangSlots, adoptHangTarget } from '../frontend/src/utils/adoptInfo.js'
 import { daughterSpouseLabel } from '../frontend/src/utils/sonInLaw.js'
+import {
+  buildZupuTree, buildTree, memberToNode, planTree, syncGuardKind, normalizeTreeForDirty,
+  memberIdOfNodeId, isCopyNodeId, yearOf, kindOfAdopt, isTreeManagedAdopt, adoptRelFromRows, MEMBER_NODE_RE
+} from '../frontend/src/utils/testZupuTree.js'
 
 // 直接从 TestZupuView.vue 的 <script setup> 里抠出脚本（不依赖 /tmp 中间文件）
 const vueSrc = fs.readFileSync(new URL('../frontend/src/views/TestZupuView.vue', import.meta.url), 'utf8')
@@ -20,6 +24,7 @@ script = script
   .replace(/import \{ rankNum, compareSiblings \} from '\.\.\/utils\/rank'/, '')
   .replace(/import \{[^}]*\} from '\.\.\/utils\/adoptInfo'/, '')
   .replace(/import \{ daughterSpouseLabel \} from '\.\.\/utils\/sonInLaw'/, '')
+  .replace(/import \{[\s\S]*?\} from '\.\.\/utils\/testZupuTree'/, '')
 
 // 记录 api 调用
 const calls = []
@@ -113,7 +118,7 @@ const localStorage = {
 }
 
 const tail = `
-return { doSync, planTree, buildTree, memberToNode, rankNum, byRankThenId, syncToSystem, syncSpouses, updateMember, createMember,
+return { doSync, planTree, buildTree, memberToNode, rankNum, byRankThenId: compareSiblings, syncToSystem, syncSpouses, updateMember, createMember,
          buildAdoptions, adoptionsChanged, adoptKeysOf, adoptRelFromRows,
          cachedMembers, viewMode, branchFilter, extraShowIds, familySurname, syncDeleted, dirty,
          setCachedMembers: (m) => { cachedMembers = m }, setFamilySurname: (s) => { familySurname = s } }
@@ -123,10 +128,12 @@ const runner = new Function(
   'api', 'ref', 'computed', 'onMounted', 'onBeforeUnmount', 'ElMessage', 'ElMessageBox', 'canEdit',
   'findUnassignedDescendants', 'localStorage', 'safeGeneration', 'lineageParentId', 'rankNum', 'compareSiblings',
   'adoptMarksOf', 'adoptRowsAll', 'adoptRowColor', 'adoptRowLabel', 'adoptDisplayRow', 'isJiantiao', 'adoptHangSlots', 'adoptHangTarget', 'daughterSpouseLabel',
+  'buildZupuTree', 'buildTree', 'memberToNode', 'planTree', 'syncGuardKind', 'normalizeTreeForDirty',
+  'memberIdOfNodeId', 'isCopyNodeId', 'yearOf', 'kindOfAdopt', 'isTreeManagedAdopt', 'adoptRelFromRows', 'MEMBER_NODE_RE',
   script + tail
 )
 
-const ctx = runner(api, ref, computed, onMounted, onBeforeUnmount, ElMessage, ElMessageBox, canEdit, findUnassignedDescendants, localStorage, safeGeneration, lineageParentId, rankNum, compareSiblings, adoptMarksOf, adoptRowsAll, adoptRowColor, adoptRowLabel, adoptDisplayRow, isJiantiao, adoptHangSlots, adoptHangTarget, daughterSpouseLabel)
+const ctx = runner(api, ref, computed, onMounted, onBeforeUnmount, ElMessage, ElMessageBox, canEdit, findUnassignedDescendants, localStorage, safeGeneration, lineageParentId, rankNum, compareSiblings, adoptMarksOf, adoptRowsAll, adoptRowColor, adoptRowLabel, adoptDisplayRow, isJiantiao, adoptHangSlots, adoptHangTarget, daughterSpouseLabel, buildZupuTree, buildTree, memberToNode, planTree, syncGuardKind, normalizeTreeForDirty, memberIdOfNodeId, isCopyNodeId, yearOf, kindOfAdopt, isTreeManagedAdopt, adoptRelFromRows, MEMBER_NODE_RE)
 
 // ────────────────────────────────────────────────────────────
 function mkMember(o) {
@@ -167,9 +174,8 @@ async function scenarioReorder() {
   ] }
   await runDoSync(tree)
   const ranks = Object.fromEntries(calls.filter(c => c.method === 'PUT' && /^\/members\//.test(c.url)).map(c => [c.url, c.body.rank]))
-  assert(ranks['/members/1'] === '1', '拖动改次序：甲 rank=1 (got ' + ranks['/members/1'] + ')')
-  assert(ranks['/members/3'] === '2', '拖动改次序：丙 rank=2 (got ' + ranks['/members/3'] + ')')
-  assert(ranks['/members/2'] === '3', '拖动改次序：乙 rank=3 (got ' + ranks['/members/2'] + ')')
+  // PR #14 口径：合成根下的各根不是真同辈，不规划排行（各支根不互相写 rank）
+  assert(Object.keys(ranks).length === 0, '合成根下各根不写排行（PR14 口径，PUT=' + JSON.stringify(ranks) + '）')
 
   // 再次同步（已一致）→ 不应再写任何 PUT
   resetApi()
@@ -215,9 +221,10 @@ async function scenarioChineseRank() {
   localStorage._d.zupu_data_v4 = JSON.stringify(tree2)
   await ctx.doSync()
   const ranks = Object.fromEntries(calls.filter(c => c.method === 'PUT' && /^\/members\//.test(c.url)).map(c => [c.url, c.body.rank]))
-  assert(ranks['/members/3'] === '1' && ranks['/members/2'] === '2' && (ranks['/members/1'] === '3' || ranks['/members/1'] === undefined), '拖动：行二(乙)→1、行一(甲)→2、行三(丙) 已是最幼可不重写/写3（实际 ' + JSON.stringify(ranks) + '）')
+  // 合成根下各根不排排行：根级拖动不再写 rank（真同辈排行由 detail 页拖动/真实父子支负责）
+  assert(Object.keys(ranks).length === 0, '合成根下根级拖动不写排行（PR14 口径，实际 ' + JSON.stringify(ranks) + '）')
   const saved = JSON.parse(localStorage._d.zupu_data_v4)
-  assert(saved.children.find(c => c.id === 'm3').rank === '1' && saved.children.find(c => c.id === 'm2').rank === '2', '同步后树节点的 rank 同步更新为新次序（防止下次保存档案再被翻回去）')
+  assert(saved.children.find(c => c.id === 'm3').rank === '1' && saved.children.find(c => c.id === 'm2').rank === '2', '同步后树节点 rank 保持传入值（不被出生年重排覆盖）')
 }
 
 // ── 场景 2：拖动过继（把丙挂到甲名下）→ father_id + 世代 +1

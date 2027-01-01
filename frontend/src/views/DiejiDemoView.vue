@@ -3,6 +3,7 @@
     <!-- 工具栏（打印时隐藏） -->
     <div class="toolbar no-print">
       <span class="serif title">{{ isLand ? '横版牒记式' : '竖排牒记式' }}</span>
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
       <span class="lbl">修次</span>
       <el-select v-model="xiuci" size="small" class="no-print" style="width:130px" filterable allow-create default-first-option @change="saveXiuci">
         <el-option v-for="o in XIUCI_OPTS" :key="o" :label="o" :value="o" />
@@ -31,8 +32,6 @@
       <el-button v-if="currentFontCustom" class="no-print" size="small" type="danger" plain @click="deleteCurrentFont">删除</el-button>
       <input ref="fontInput" type="file" accept=".ttf,.otf,.woff,.woff2"
              class="font-file-input" @change="onFontFile" />
-      <span class="mult-label no-print">无母归正配</span>
-      <el-switch v-model="inferMother" class="no-print" size="small" @change="onMotherDefaultChange" />
       <span class="mult-label no-print">装订</span>
       <el-switch v-model="bind" class="no-print" size="small" />
       <el-button type="primary" @click="exportPDF">🖨️ 打印 / 导出 PDF</el-button>
@@ -107,9 +106,9 @@
            因此续页容量更大（竖版用完整竖格高、横版用整宽列数），见 splitBioCols。
            横带高 / 右列宽由 JS 先算好（bioHeadH / BIO_SIDE_W）再经 CSS 变量落成真实尺寸，
            保证「算出来的每页容量」与「真实渲染高度」一致，正文绝不溢出裁字。 -->
-      <div class="preface preface-long bio-long is-bio" v-for="(pg, bi) in bioPages" :key="'bio' + bi" :data-page-no="bi + 1"
+      <div class="preface preface-long bio-long is-bio" v-for="(pg, bi) in bioPages" :key="'bio' + bi" :data-page-no="bi + 1" :data-vkey="'bio' + bi"
            :class="{ 'page-flash': highlightPageNo === bi + 1 }">
-        <div class="preface-inner bio-inner" :data-cont="pg.total > 1 ? (pg.seq + 1) + '/' + pg.total : ''" :class="{ 'bio-cont': !pg.isFirst }"
+        <div v-if="pageOn('bio' + bi)" class="preface-inner bio-inner" :data-cont="pg.total > 1 ? (pg.seq + 1) + '/' + pg.total : ''" :class="{ 'bio-cont': !pg.isFirst }"
              :style="{
                '--bio-head-h': pg.headH + 'px', '--bio-grid-h': pg.gridH + 'px',
                '--bio-portrait-w': BIO_PORTRAIT_W + 'px', '--bio-portrait-h': BIO_PORTRAIT_H + 'px',
@@ -138,8 +137,9 @@
 
       <!-- 圖片展示（多條目）：傳記之後、譜頭/世系之前；每個條目各自佈局/圖說，按條目順序連續續頁 -->
       <div class="preface gallery-page" v-for="(gp, gi) in galleryPages" :key="'gal' + gp.entryIndex + '-' + gp.partNo"
-           :data-page-no="bioPages.length + gi + 1"
+           :data-page-no="bioPages.length + gi + 1" :data-vkey="'gal' + gi"
            :class="{ 'page-flash': highlightPageNo === bioPages.length + gi + 1 }">
+        <template v-if="pageOn('gal' + gi)">
         <div class="preface-inner gallery-inner">
           <div class="gallery-doc" :class="'g' + gp.per">
             <div class="gallery-grid">
@@ -152,12 +152,14 @@
         </div>
         <div class="preface-cat">{{ gp.title }}</div>
         <div class="preface-no">第 {{ gp.partNo }} / {{ gp.partTotal }} 页</div>
+        </template>
       </div>
 
       <template v-for="(pg, pi) in prefacePages" :key="'pp'+pi">
         <!-- 凡例（短篇）：与成员表完全同构，每条占一列——关系格空、姓名格放标题、资料格放整条正文（格内竖排换行，不跨格） -->
-        <div v-if="pg.type === 'grid'" class="sheet rule-sheet" :data-page-no="bioPages.length + galleryPageCount + pi + 1"
+        <div v-if="pg.type === 'grid'" class="sheet rule-sheet" :data-page-no="bioPages.length + galleryPageCount + pi + 1" :data-vkey="'pp' + pi"
              :class="{ 'page-flash': highlightPageNo === bioPages.length + galleryPageCount + pi + 1 }">
+          <template v-if="pageOn('pp' + pi)">
           <div class="col-title">凡例</div>
           <div class="person-col rule-col" v-for="(it, ci) in pg.items" :key="'rc'+pi+'-'+ci" :style="{ '--rule-name-h': pg.nameH + 'px' }">
             <div class="cell-name"><span class="vtext rule-name">{{ it.title }}</span></div>
@@ -167,15 +169,16 @@
             <div class="cell-name"></div>
             <div class="cell-detail"></div>
           </div>
+          </template>
         </div>
         <!-- 谱序/祖训/族规长页：直接复用 EventsPage（与大事记同版式，仅换内容/页标题） -->
-        <div v-else-if="pg.type === 'long-event'" class="preface sg-page ep-page epc-page" :data-page-no="bioPages.length + galleryPageCount + pi + 1"
+        <div v-else-if="pg.type === 'long-event'" class="preface sg-page ep-page epc-page" :data-page-no="bioPages.length + galleryPageCount + pi + 1" :data-vkey="'pp' + pi"
              :class="{ 'page-flash': highlightPageNo === bioPages.length + galleryPageCount + pi + 1 }">
-          <div class="preface-inner sg-inner" :data-cont="pg.total > 1 ? pg.part + '/' + pg.total : ''"><EventsPage :items="[{ title: '', year: '', content: pg.text }]" :page-title="(pg.category ? pg.category + ' · ' : '') + pg.title" :part="pg.part" :total="pg.total" variant="dieji" :per-page="isLand ? 28 : 23" :content-h="isLand ? 667 : 974" :page-no="bioPages.length + galleryPageCount + pi + 1" /></div>
+          <div v-if="pageOn('pp' + pi)" class="preface-inner sg-inner" :data-cont="pg.total > 1 ? pg.part + '/' + pg.total : ''"><EventsPage :items="[{ title: '', year: '', content: pg.text }]" :page-title="(pg.category ? pg.category + ' · ' : '') + pg.title" :part="pg.part" :total="pg.total" variant="dieji" :per-page="isLand ? 28 : 23" :content-h="isLand ? 667 : 974" :page-no="bioPages.length + galleryPageCount + pi + 1" /></div>
         </div>
         <!-- 长篇整页：谱序/祖训/族规（横排大标题）；凡例长条目（竖排标题右起、正文紧凑） -->
-        <div v-else class="preface preface-long" :class="{ 'rule-long': pg.kind === 'rule', 'page-flash': highlightPageNo === bioPages.length + galleryPageCount + pi + 1 }" :data-page-no="bioPages.length + galleryPageCount + pi + 1">
-          <div class="preface-inner" :class="{ 'with-head': pg.isFirst && pg.kind !== 'rule' }">
+        <div v-else class="preface preface-long" :class="{ 'rule-long': pg.kind === 'rule', 'page-flash': highlightPageNo === bioPages.length + galleryPageCount + pi + 1 }" :data-page-no="bioPages.length + galleryPageCount + pi + 1" :data-vkey="'pp' + pi">
+          <div v-if="pageOn('pp' + pi)" class="preface-inner" :class="{ 'with-head': pg.isFirst && pg.kind !== 'rule' }">
             <template v-if="pg.isFirst && pg.kind !== 'rule'">
               <div class="preface-cat">{{ pg.article.category }}</div>
               <div class="preface-title">{{ pg.article.title }}</div>
@@ -190,9 +193,9 @@
       </template>
 
       <div class="preface genword" v-for="(g, gi) in nonEmptyGenerationWords" :key="'gw'+g.id"
-           :data-page-no="bioPages.length + galleryPageCount + prefacePages.length + gi + 1"
+           :data-page-no="bioPages.length + galleryPageCount + prefacePages.length + gi + 1" :data-vkey="'gw' + gi"
            :class="{ 'page-flash': highlightPageNo === bioPages.length + galleryPageCount + prefacePages.length + gi + 1 }">
-        <div class="preface-inner">
+        <div v-if="pageOn('gw' + gi)" class="preface-inner">
           <div class="preface-cat">字辈派语</div>
           <div class="genword-branch">{{ g.branch || '总谱' }}</div>
           <div class="genword-poem">{{ g.poem }}</div>
@@ -204,9 +207,9 @@
 
       <!-- 五服圖（服制圖）：字輩派語之後、世系之前 —— 譜頭文化之後、五世一圖之前（與垂珠體同序）。
            整頁一幅 SVG 矢量圖，佔正文頁碼（頁碼由 .preface 的 bookpage 計數自動給出），並進目錄。 -->
-      <div class="preface fivefu-page" :data-page-no="prePageCount + 1"
+      <div class="preface fivefu-page" :data-page-no="prePageCount + 1" data-vkey="fivefu"
            :class="{ 'page-flash': highlightPageNo === prePageCount + 1 }">
-        <div class="preface-inner ff-inner">
+        <div v-if="pageOn('fivefu')" class="preface-inner ff-inner">
           <div class="ff-head">
             <span class="ff-title">五服圖</span>
             <span class="ff-meta">{{ tanghao ? tanghao + '　' : '' }}本宗九族服制（斬衰·齊衰·大功·小功·緦麻）</span>
@@ -217,35 +220,36 @@
 
       <!-- 家族大事记（五服圖之后、祠宇/世系之前） -->
       <div class="preface sg-page ep-page epc-page" v-for="(ep, ei) in eventPages" :key="'ev' + ei"
-           :data-page-no="prePageCount + 2 + ei"
+           :data-page-no="prePageCount + 2 + ei" :data-vkey="'ev' + ei"
            :class="{ 'page-flash': highlightPageNo === prePageCount + 2 + ei }">
-        <div class="preface-inner sg-inner" :data-cont="ep.total > 1 ? ep.part + '/' + ep.total : ''"><EventsPage :items="ep.items" :part="ep.part" :total="ep.total" variant="dieji" :per-page="isLand ? 28 : 23" :content-h="isLand ? 667 : 974" :page-no="prePageCount + 2 + ei" /></div>
+        <div v-if="pageOn('ev' + ei)" class="preface-inner sg-inner" :data-cont="ep.total > 1 ? ep.part + '/' + ep.total : ''"><EventsPage :items="ep.items" :part="ep.part" :total="ep.total" variant="dieji" :per-page="isLand ? 28 : 23" :content-h="isLand ? 667 : 974" :page-no="prePageCount + 2 + ei" /></div>
       </div>
 
       <!-- 祠宇志（每个祠宇独立起页；有图则正文页 + 图版页） → 茔墓志 → 世系 -->
       <div class="preface sg-page sg-fs16" v-for="(sp, si) in shrinePageList" :key="'sh'+si"
-           :data-page-no="prePageCount + 2 + eventPages.length + si"
+           :data-page-no="prePageCount + 2 + eventPages.length + si" :data-vkey="'sh' + si"
            :class="{ 'page-flash': highlightPageNo === prePageCount + 2 + si, 'sg-plate-page': sp.mode === 'image' }">
-        <div class="preface-inner sg-inner"><ShrinePage :shrine="sp.item" :mode="sp.mode" :part="sp.part || 'all'"
+        <div v-if="pageOn('sh' + si)" class="preface-inner sg-inner"><ShrinePage :shrine="sp.item" :mode="sp.mode" :part="sp.part || 'all'"
                         :inline-photo="sp.inlinePhoto || ''" :images="sp.images || []" :image-kind="sp.imageKind || 'photo'" :layout="isLand ? 'cols' : 'rows'" variant="dieji" /></div>
       </div>
       <div class="preface sg-page sg-fs16" v-for="(gp, gi) in gravePageList" :key="'gr'+gi"
-           :data-page-no="prePageCount + 2 + eventPages.length + shrinePageList.length + gi"
+           :data-page-no="prePageCount + 2 + eventPages.length + shrinePageList.length + gi" :data-vkey="'gr' + gi"
            :class="{ 'page-flash': highlightPageNo === prePageCount + 2 + eventPages.length + shrinePageList.length + gi }">
-        <div class="preface-inner sg-inner"><GravePage :grave="gp.item" variant="dieji" :stack="!isLand" /></div>
+        <div v-if="pageOn('gr' + gi)" class="preface-inner sg-inner"><GravePage :grave="gp.item" variant="dieji" :stack="!isLand" /></div>
       </div>
 
       <div class="sheet" v-for="(sheet, si) in sheets" :key="si"
-           :data-page-no="prePageCount + 2 + eventPages.length + shrinePageList.length + gravePageList.length + si"
+           :data-page-no="prePageCount + 2 + eventPages.length + shrinePageList.length + gravePageList.length + si" :data-vkey="'sheet' + si"
            :class="{ 'page-flash': highlightPageNo === prePageCount + 2 + eventPages.length + shrinePageList.length + gravePageList.length + si }">
+        <template v-if="pageOn('sheet' + si)">
         <!-- 谱名列（最右，row-reverse 下首项居最右） -->
         <div class="col-title">{{ sheet.colTitle || familyTitle }}</div>
         <!-- 人物列：关系小格 / 姓名大字 / 资料格（竖排，黑条起首） -->
         <div class="person-col" :data-person-key="memberKey(p)" :class="{ cont: p.isCont }" v-for="(p, ci) in sheet.persons" :key="'p'+ci" :style="{ 'flex-grow': p.span || 1, '--p-font': p.font || 1 }">
-          <div class="cell-rel"><span class="rel2" v-if="relParts(p.rel).f"><span class="rel2-f">{{ relParts(p.rel).f }}</span><span class="rel2-r" v-if="relParts(p.rel).r">{{ relParts(p.rel).r }}</span></span></div>
+          <div class="cell-rel"><span class="rel2" v-if="p.relF"><span class="rel2-f">{{ p.relF }}</span><span class="rel2-r" v-if="p.relR">{{ p.relR }}</span></span></div>
           <div class="cell-name" :class="{ 'cont-name': p.isCont }"><span class="vtext">{{ p.isCont ? '续' : p.name }}</span></div>
-          <div class="cell-detail" :data-chunk-len="Array.from(p.contText || detailText(p)).length">
-            <span v-if="p.elder && !p.isCont" class="gen-bar">{{ p.waiji ? '外纪' : '' }}{{ cn(p.gen) }}世</span><TcyText :text="p.contText || detailText(p)" />
+          <div class="cell-detail" :data-chunk-len="p.chunkLen">
+            <span v-if="p.elder && !p.isCont" class="gen-bar">{{ p.waiji ? '外纪' : '' }}{{ cn(p.gen) }}世</span><TcyText :text="p.contText" />
           </div>
         </div>
         <!-- 空白列：补满框线 -->
@@ -254,6 +258,7 @@
           <div class="cell-name"></div>
           <div class="cell-detail"></div>
         </div>
+        </template>
       </div>
 
       <!-- 牌記（版權頁）：全書末頁 —— 三行小字（堂號／修次／紀年）＋「X堂藏板」。
@@ -323,11 +328,12 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUpdated, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ArrowUp } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import { readDiejiPreviewScale, saveDiejiPreviewScale, hasUserZoomPref, DIEJI_SCALE_KEY } from '../utils/viewZoomPrefs'
+import { isPageOn, mergeNearPending, forcePageOn } from '../utils/pageWindow'
 import { uploadFontWithRecovery } from '../utils/fontUpload'
 import { formatLifeDates, displayBirthRaw, displayDeathRaw } from '../utils/dateFormat'
 import { dateDisplayMode } from '../utils/dateDisplay'
@@ -338,7 +344,7 @@ import { spouseMaritalMark } from '../utils/spouseStatus'
 import { daughterSpouseLabel } from '../utils/sonInLaw'
 import { motherSpouseOf } from '../utils/spouseGroups'
 import { lineageParentId } from '../utils/lineage'
-import { isRuzhui, ruzhuiShortLabel, ruzhuiText, ruzhuiWife, decorateRuzhuiHang } from '../utils/ruzhui'
+import { isRuzhui, isChuzhui, ruzhuiShortLabel, ruzhuiText, chuzhuiMark, chuzhuiText, ruzhuiWife, decorateRuzhuiHang } from '../utils/ruzhui'
 import { pickMainRootIds } from '../utils/mainRoot'
 import { compareSiblings } from '../utils/rank'
 import { fetchAllSources, groupSourcesByMember, sourceFoot } from '../utils/memberSources'
@@ -415,7 +421,71 @@ const props = defineProps({
 const isLand = computed(() => props.orient === 'landscape')
 
 const book = ref(null)
-const members = ref([])
+const members = shallowRef([]) // 整表替换才触发；深代理 1800 人+配偶纯属浪费
+
+// ===== 性能根治: 书页窗口化(虚拟化) =====
+// 1800 人 = 竖版约 150 页 / 横版约 95 页世系表 + 谱头各页。旧版整本书全部挂 DOM
+// (约 2 万节点 + 1800 个 TcyText 组件), 且任何响应式变化(加载分步赋值/预览缩放/
+// 回到顶部按钮…)都要对整本书做 VNode 创建+diff; content-visibility 只省离屏
+// 布局/绘制, 省不掉 Vue 渲染与 DOM 内存, 手机/低配机上就是"加载很慢/出不来"。
+// 现在: 每页外框(.sheet/.preface, 固定纸高+页码 counter)常驻占位, 页内内容只在
+// 接近视口时渲染(IntersectionObserver 双阈值: 近 1700px 挂载、远 5200px 卸载),
+// 屏幕上恒定只有约 5 页真实 DOM; 滚动条高度/目录跳转/页码计数与全量时一致。
+// 打印/导出: beforeprint 与 exportPDF 先展开全量(renderAllPages)再印, 印后恢复窗口。
+const renderAllPages = ref(false)
+const nearPages = ref(new Set())
+function pageOn(key) { return isPageOn(renderAllPages.value, nearPages.value, key) }
+let nearIO = null, farIO = null, pendingNear = null, nearRaf = 0
+function flushNearPages() {
+  nearRaf = 0
+  const { next, changed } = mergeNearPending(nearPages.value, pendingNear)
+  pendingNear = null
+  if (changed) nearPages.value = next
+}
+function queueNearPage(key, on) {
+  if (renderAllPages.value) return // 打印展开期间 IO 几何是打印版面, 不污染屏幕窗口
+  if (!pendingNear) pendingNear = new Map()
+  pendingNear.set(key, on)
+  if (!nearRaf) nearRaf = requestAnimationFrame(flushNearPages)
+}
+function observePageEls() {
+  if (!nearIO || !book.value) return
+  book.value.querySelectorAll('[data-vkey]').forEach((el) => {
+    if (el._vobs) return
+    el._vobs = 1
+    nearIO.observe(el)
+    farIO.observe(el)
+  })
+}
+function setupPageWindow() {
+  if (typeof IntersectionObserver === 'undefined' || !book.value) { renderAllPages.value = true; return }
+  nearIO = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) queueNearPage(e.target.dataset.vkey, true) }),
+    { root: book.value, rootMargin: '1700px 0px' })
+  farIO = new IntersectionObserver((es) => es.forEach((e) => { if (!e.isIntersecting) queueNearPage(e.target.dataset.vkey, false) }),
+    { root: book.value, rootMargin: '5200px 0px' })
+  observePageEls()
+}
+function refreshPageWindow() {
+  // 打印恢复后: 重新观察, IO 立即按当前滚动位置回报一轮, 窗口自愈
+  if (!nearIO || !book.value) return
+  nearIO.disconnect(); farIO.disconnect()
+  book.value.querySelectorAll('[data-vkey]').forEach((el) => { delete el._vobs })
+  observePageEls()
+}
+function onBeforePrintPages() { renderAllPages.value = true; measureDetailCap() }
+function onAfterPrintPages() { renderAllPages.value = false; refreshPageWindow() }
+let printMq = null
+function onPrintMq(e) { if (!e.matches) onAfterPrintPages() } // 部分浏览器 afterprint 不可靠, matchMedia 兜底恢复
+onUpdated(observePageEls) // 页数变化(取数完成/字号/开关)后新页框补观察; 已观察的跳过, 开销≈一次 querySelectorAll
+onBeforeUnmount(() => {
+  if (nearIO) nearIO.disconnect()
+  if (farIO) farIO.disconnect()
+  if (nearRaf) cancelAnimationFrame(nearRaf)
+  window.removeEventListener('beforeprint', onBeforePrintPages)
+  window.removeEventListener('afterprint', onAfterPrintPages)
+  if (printMq) { try { printMq.removeEventListener('change', onPrintMq) } catch (e) { /* ignore */ } }
+})
+const hasAncestors = computed(() => (members.value || []).some(m => m.direct_ancestor)) // 房支筛选带直系祖先链时界面注明
 const familyName = ref('')
 const branchList = ref([])
 const surname = ref('')
@@ -446,7 +516,8 @@ const coverTitleStyle = computed(() => {
 const junwang = ref('')
 const zuji = ref('')
 const diejiShowSisters = ref(true)   // 牒记式本支条目显示姐妹/女儿（家族设置，默认开）
-const inferMother = ref(false)       // 无母归正配（家族设置 mother_default，默认关，保持旧外观）
+const inferMother = ref(false)       // 无母归正配（全局设置 mother_default；开关已收进垂珠体「谱书设置」弹窗，本页只读并生效）
+const ruzhuiHangOn = ref(true)       // 入赘挂岳父开关（后台设置 ruzhui_hang_father_in_law，默认开）
 const bind = ref(false)               // 装订：true=打印时左侧预留装订线/活页孔栏
 
 // ===== 五世一提 · 书页版（垂珠体，A3 横版）：全屏弹窗里挂独立分页视图 =====
@@ -615,11 +686,9 @@ function measurePaperW() {
   if (!bk) return
   // .book 上掛著 zoom；紙張本地寬 = 設備寬 / zoom（本地寬與 zoom 無關，故一次量測即收斂，不會抖動）
   const z = parseFloat(getComputedStyle(bk).zoom) || 1
-  let mx = 0
-  bk.querySelectorAll('.cover, .preface, .sheet').forEach((el) => {
-    const w = el.getBoundingClientRect().width / z
-    if (w > mx) mx = w
-  })
+  // 各页型共用同一 --paper-w, 只量第一页即可; 逐页量会强制离屏页逐个布局(整本书)
+  const el = bk.querySelector('.cover, .sheet, .preface')
+  const mx = el ? el.getBoundingClientRect().width / z : 0
   if (mx > 100) paperW.value = Math.min(2000, mx)
 }
 
@@ -796,17 +865,20 @@ function measureLongCap() {
   const sz = isLand.value ? (scaleVal.value || 1) : 1
   const first = Math.max(8, Math.floor((contentH - titleH) / step * SAFETY / sz))
   const cont  = Math.max(10, Math.floor((contentH - 24) / step * SAFETY / sz))
-  longCap.value = { first, cont, step }
+  const lc = longCap.value
+  if (!lc || lc.first !== first || lc.cont !== cont || lc.step !== step) longCap.value = { first, cont, step }
   // 每竖行横向占宽 = .vcol 的 line-height（竖排下即行距），列宽不够一行时字会被横切
   const innerW = inner.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
   const adv = parseFloat(csCol.lineHeight) || parseFloat(csCol.fontSize) * 1.2
   const colPadH = parseFloat(csCol.paddingLeft) + parseFloat(csCol.paddingRight)
   if (innerW > 0 && adv > 0) {
-    longCols.value = Math.max(3, Math.min(40, Math.floor(innerW / (adv + colPadH))))
+    const lc2 = Math.max(3, Math.min(40, Math.floor(innerW / (adv + colPadH))))
+    if (longCols.value !== lc2) longCols.value = lc2
     // 名人传记：竖版竖格占整宽；横版先扣掉右侧「头像+资料」竖列（宽 BIO_SIDE_W + 间距）再算列数
-    bioCols.value = longCols.value
-    bioColsLand.value = Math.max(3, Math.min(40,
+    if (bioCols.value !== lc2) bioCols.value = lc2
+    const bl = Math.max(3, Math.min(40,
       Math.floor(Math.max(adv + colPadH, innerW - BIO_SIDE_W - BIO_SIDE_GAP) / (adv + colPadH))))
+    if (bioColsLand.value !== bl) bioColsLand.value = bl
   }
 }
 // 成员资料格容量：测每字竖向步长/横向列步长/单列宽，算出每基础列能装多少字（含换列）
@@ -845,7 +917,8 @@ function measureDetailCap() {
   // 兩者單元寬不同：不修正的話大字形下跨度偏大（每頁人少、末頁留幾列空框）
   const perReal = Math.max(1, PERSON_COLS.value || 1)
   const unitFix = Math.min(1.5, Math.max(0.7, 15 / perReal))
-  charsPerBase.value = Math.max(8, Math.floor(contentH * baseCW * unitFix / (vStep * hStep) * 0.92))
+  const cpb = Math.max(8, Math.floor(contentH * baseCW * unitFix / (vStep * hStep) * 0.92))
+  if (charsPerBase.value !== cpb) charsPerBase.value = cpb
 }
 // 渲染后实测“真实长篇页竖格高度”：竖格是 flex 撑满（高度与字数无关）→ 量一次即稳定，不会反复抖动
 function measureRealGrid() {}   // 已废弃：竖格高改为公式算（见 longGridCss），不再依赖渲染后测量
@@ -874,7 +947,8 @@ const SHORT_MAX = 120
 // 竖排每字约 24px（17px 字号 × 1.3 行高，留余量）。同一页各列标题格等高、正文起点对齐。
 const RULE_NAME_CHAR_H = 24
 watch(prefaceArticles, scheduleMeasure)
-onMounted(() => { scheduleMeasure();  window.addEventListener('beforeprint', measureDetailCap); updatePreviewViewW(); window.addEventListener('resize', () => { scheduleMeasure(); updatePreviewViewW() }); loadServerFonts(); loadGallery()
+let resizeTimer = null
+onMounted(() => { scheduleMeasure();  window.addEventListener('beforeprint', onBeforePrintPages); window.addEventListener('afterprint', onAfterPrintPages); try { printMq = window.matchMedia('print'); printMq.addEventListener('change', onPrintMq) } catch (e) { /* ignore */ } setupPageWindow(); updatePreviewViewW(); window.addEventListener('resize', () => { scheduleMeasure(); clearTimeout(resizeTimer); resizeTimer = setTimeout(updatePreviewViewW, 150) }); loadServerFonts(); loadGallery()
   // 回到顶部按钮：监听本视图的滚动容器 .book
   if (book.value) book.value.addEventListener('scroll', onScrollTopBtn, { passive: true })
 })
@@ -1156,7 +1230,7 @@ const familyTitle = computed(() => {
 // 谱序：世代升序，代内 DFS 先根序（长房先、男先女后、兄弟按排行长幼）
 const people = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代；库中 generation/father_id 不变
-  const list = decorateRuzhuiHang(members.value)
+  const list = ruzhuiHangOn.value ? decorateRuzhuiHang(members.value) : members.value
   if (!list.length) return []
 
   // 建索引：挂父子、区分儿女
@@ -1212,6 +1286,36 @@ const people = computed(() => {
   })
   const genList = Object.keys(genMap).map(Number).sort((a, b) => a - b)
 
+  // 预索引(一次 O(n)): 承嗣子/承嗣孫按嗣父、姐妹按上辈分组。
+  // 旧版每人对全表 list.filter 三遍(嗣子/嗣孫/姐妹)=1800 人约 970 万次迭代,
+  // 设置开关/取数分步赋值每重算一次 people 就全额重付; 分组保持 list 原序, 结果逐字不变。
+  const adoptSonsByFather = new Map(), adoptZuByFather = new Map(), sistersByParent = new Map()
+  const pushIdx = (map, k, v) => { const a = map.get(k); if (a) a.push(v); else map.set(k, [v]) }
+  for (const m2 of list) {
+    if (m2.adoptions && m2.adoptions.length) {
+      const seenSon = new Set(), seenZu = new Set()
+      for (const a of m2.adoptions) {
+        if (!a.father_id) continue
+        if (String(a.kind || '').trim() === '嗣祖') { if (!seenZu.has(a.father_id)) { seenZu.add(a.father_id); pushIdx(adoptZuByFather, a.father_id, m2) } }
+        else if (!seenSon.has(a.father_id)) { seenSon.add(a.father_id); pushIdx(adoptSonsByFather, a.father_id, m2) }
+      }
+    }
+    if (m2.gender === 2) { const pp = lineageParentId(m2); if (pp) pushIdx(sistersByParent, pp, m2) }
+  }
+  // 入赘文案缓存: ruzhuiText/ruzhuiShortLabel/ruzhuiWife 每次都全表建 Map 找妻,
+  // 同一人关系格+资料格+配偶列要算 2~3 次; 本轮 people 内按 id 只算一次。
+  const ruzhuiCache = new Map()
+  const ruzhuiInfo = (node) => {
+    let v = ruzhuiCache.get(node.id)
+    if (!v) {
+      v = isRuzhui(node)
+        ? { text: ruzhuiText(node, list), label: ruzhuiShortLabel(node, list), wife: ruzhuiWife(node, list) }
+        : { text: '', label: '', wife: null }
+      ruzhuiCache.set(node.id, v)
+    }
+    return v
+  }
+
   // 组装牒记人物（结构与原 PEOPLE 一致）
   const out = []
   genList.forEach(g => {
@@ -1246,8 +1350,8 @@ const people = computed(() => {
         adoptText = adoptText ? adoptText + '，' + zuText : zuText
       }
       // 承嗣子（嗣父/養父）與承嗣孫（嗣祖）分開列；嗣祖不能算成嗣子
-      const adoptSons = list.filter(m2 => (m2.adoptions || []).some(a => a.father_id === node.id && String(a.kind || '').trim() !== '嗣祖'))
-      const adoptZuSons = list.filter(m2 => (m2.adoptions || []).some(a => String(a.kind || '').trim() === '嗣祖' && a.father_id === node.id))
+      const adoptSons = adoptSonsByFather.get(node.id) || []
+      const adoptZuSons = adoptZuByFather.get(node.id) || []
       const adoptSonsText = [
         adoptSons.length
           ? '嗣子' + adoptSons.length + ' ' + adoptSons.map(m2 => fullName(m2) + (isJiantiao(m2) ? '（兼祧）' : '')).join('、')
@@ -1292,8 +1396,7 @@ const people = computed(() => {
       let sistersText = ''
       const sibParent = lineageParentId(node)
       if (diejiShowSisters.value && node.gender !== 2 && sibParent && !node._ruzhui_attach) {
-        const sis = list
-          .filter(m => lineageParentId(m) === sibParent && m.id !== node.id && m.gender === 2)
+        const sis = (sistersByParent.get(sibParent) || []).filter(m => m.id !== node.id)
         if (sis.length) {
           const myYear = birthYear(node)
           const older = [], younger = [], unknown = []
@@ -1321,11 +1424,13 @@ const people = computed(() => {
         kaijiNote: '',   // 本支开基祖小字（后处理填）
         sisters: sistersText,
         // 入赘/赘婿：资料格里注明「入赘某氏（妻某某）」，与关系格分工（关系格只写短标签）
-        ruzhui: isRuzhui(node) ? ruzhuiText(node, list) : '',
+        ruzhui: ruzhuiInfo(node).text,
+        // 出赘：资料格注明「出赘（妻儿子女不再入本姓谱）」
+        chuzhui: chuzhuiText(node),
         rel: (() => {
           const myType = node.record_type === '外纪' ? '外纪' : '内纪'
           // 入赘挂岳父（显示层）：仍是「入赘 / 入赘某氏」，不写成岳父的第几子
-          if (node._ruzhui_attach) return ruzhuiShortLabel(node, list)
+          if (node._ruzhui_attach) return ruzhuiInfo(node).label
           // 上辈在同一支（同 record_type）才标父子关系；跨边界或无父者为该支开基祖
           if (lineageParentId(node) && idMap[lineageParentId(node)]) {
             const dad = idMap[lineageParentId(node)]
@@ -1338,8 +1443,10 @@ const people = computed(() => {
               return relHeadOf(nm, rankIdx, node.gender) || (nm + (node.gender === 2 ? '之女' : '之子'))
             }
           }
-          // 入赘者永不作「始祖」：无同支上辈时关系格写「入赘 / 入赘某氏」
-          if (isRuzhui(node)) return ruzhuiShortLabel(node, list)
+          // 入赘/招赘者永不作「始祖」：无同支上辈时关系格写「入赘 / 招赘某氏」
+          if (isRuzhui(node)) return ruzhuiInfo(node).label
+          // 出赘者永不作「始祖」：无同支上辈时关系格写「出赘」
+          if (isChuzhui(node)) return chuzhuiMark(node)
           // 真主根：外纪主根标「外纪始祖」，内纪主根标「始祖」；
           // 同纪其余断代根标「开基祖」（多根不再人人叫始祖）
           if (mainRootIds.has(Number(node.id))) return myType === '外纪' ? '外纪始祖' : '始祖'
@@ -1405,7 +1512,17 @@ const people = computed(() => {
 })
 
 // 资料文字：竖排连贯而下（与原 demo 一致：配偶X子女Y、適、出生籍、終享年、葬、小传）
+// 缓存: sheets 每次重算(字号/测量)都要逐人拼一遍; 人物对象来自 people
+// computed, 其重算即换新对象、缓存自动失效。
+const detailCache = new WeakMap()
 function detailText(p) {
+  const hit = detailCache.get(p)
+  if (hit) return hit
+  const text = detailTextRaw(p)
+  detailCache.set(p, text)
+  return text
+}
+function detailTextRaw(p) {
   // 迁居外地失联：生殁葬、子嗣缺啥补啥 + 失考
   if (p.lostContact) {
     const ls = []
@@ -1419,6 +1536,7 @@ function detailText(p) {
   if (p.kaijiNote) parts.push(p.kaijiNote + '。')
   if (p.sisters) parts.push(p.sisters + '。')
   if (p.ruzhui) parts.push(p.ruzhui)
+  if (p.chuzhui) parts.push(p.chuzhui)
   if (p.spouses) {
     for (const s of p.spouses) {
       const spTags = [s.tag, s.mark].filter(Boolean)
@@ -1461,14 +1579,8 @@ const TARGET_PERSONS = computed(() => {
   return Math.max(1, Math.min(PERSON_COLS.value, n - 1))
 })
 const PAGE_SPAN = computed(() => PERSON_COLS.value / TARGET_PERSONS.value)
-function personFont(p) {
-  // 脚注（資料來源小字）按 0.72 折算成资料格字数：小字更省地方，但仍计入，宁多勿少
-  const need = (detailText(p) || '').length + 2 + Math.round((p.src || '').length * 0.72)
-  const cap = PAGE_SPAN.value * charsPerBase.value
-  if (!(cap > 0) || need <= cap) return 1
-  // 字号缩 f 倍 → 每列容量 ×1/f²；解 f ≤ √(cap/need)，下限 0.45：长资料宁小不裁
-  return 1   // 字号固定18，不再自动缩小
-}
+// 字号固定 18 不再自动缩小(--p-font 恒 1); 旧 personFont 恒返回 1 却逐人拼一遍
+// detailText 算 need/cap, 纯浪费, 已删。
 const MEMBER_FIRST_PORT = 92
 const MEMBER_CONT_PORT = 92
 const MEMBER_FIRST_LAND = 68
@@ -1517,25 +1629,46 @@ function splitMember(p) {
   if (parts.reduce((n,c)=>n+Array.from(c).length,0) !== chars.length) throw new Error('member split lost')
   return parts.map((t, i) => i === 0 ? { ...p, contText: t } : { ...p, name: '续', rel: '', elder: false, src: '', waiji: false, isCont: true, contText: t })
 }
+// 展开列(splitMember 结果)缓存: 只取决于 people 数组 + 横竖;
+// 字号缩放只改每页人数/列宽(span/target), 不该让 1800 人重新切列拼字。
+const expandedCache = new WeakMap()
+function expandedPeople() {
+  const arr = people.value
+  const key = isLand.value ? 'L' : 'P'
+  let byKey = expandedCache.get(arr)
+  if (!byKey) { byKey = new Map(); expandedCache.set(arr, byKey) }
+  let v = byKey.get(key)
+  if (!v) {
+    v = { waiji: [], neiji: [] }
+    for (const p of arr) {
+      const parts = splitMember(p).map((q) => {
+        const rp = relParts(q.rel)
+        return { ...q, relF: rp.f, relR: rp.r, chunkLen: Array.from(q.contText || '').length }
+      })
+      ;(p.record_type === '外纪' ? v.waiji : v.neiji).push(...parts)
+    }
+    byKey.set(key, v)
+  }
+  return v
+}
 const sheets = computed(() => {
   const out = []
   const span = PAGE_SPAN.value
   const target = TARGET_PERSONS.value
-  const pack = (list, section, colTitle) => {
-    const expanded = []
-    for (const p of list) expanded.push(...splitMember(p))
+  const exp = expandedPeople()
+  const pack = (expanded, section, colTitle) => {
     for (let i = 0; i < expanded.length; i += target) {
       const chunk = expanded.slice(i, i + target)
       out.push({
-        persons: chunk.map(p => ({ ...p, span, font: personFont(p) })),
+        persons: chunk.map(p => ({ ...p, span, font: 1 })),
         blanks: target - chunk.length,
         section,
         colTitle
       })
     }
   }
-  pack(people.value.filter(p => p.record_type === '外纪'), '外纪', '外纪')
-  pack(people.value.filter(p => p.record_type === '内纪'), '内纪', familyTitle.value)
+  pack(exp.waiji, '外纪', '外纪')
+  pack(exp.neiji, '内纪', familyTitle.value)
   return out
 })
 const prePageCount = computed(() =>
@@ -1795,18 +1928,6 @@ async function saveXiuci() {
   }
 }
 
-// ===== 无母归正配（全局设置 mother_default，与垂珠体工具栏同一个键）=====
-// 切换 → 存服务器并立即重排本页（people 依赖 inferMother）；其它世系视图刷新后同样生效。
-async function onMotherDefaultChange(v) {
-  const on = !!v
-  try {
-    await api.put('/settings/family-surname', { mother_default: on })
-    ElMessage.success(on ? '已开启：无母亲信息时按单配偶/正配归组' : '已关闭：无母亲信息时保持旧外观')
-  } catch (e) {
-    ElMessage.error('无母归正配设定保存失败：' + (e?.response?.data?.error || e?.message || e))
-  }
-}
-
 
 
 // ===== 回到頂部（右下角懸浮按鈕）=====
@@ -1826,10 +1947,15 @@ function backToTop() {
 // ===== 目錄點擊跳轉（锚点＝每頁塊上的 data-page-no，條目按自己的頁碼定位）=====
 const highlightPageNo = ref(null)
 let highlightTimer = null
-function jumpToPage(pageNo) {
+async function jumpToPage(pageNo) {
   if (pageNo == null) return
   const el = document.querySelector(`[data-page-no="${pageNo}"]`)
   if (!el) return
+  const vk = el.dataset && el.dataset.vkey
+  if (vk && !nearPages.value.has(vk)) {
+    nearPages.value = forcePageOn(nearPages.value, pendingNear, vk) // 防待处理的"远离卸载"把刚挂上的目标页又卸掉
+    await nextTick()
+  }
   try { el.scrollIntoView({ behavior: 'smooth', block: 'start' }) } catch (e) { el.scrollIntoView() }
   highlightPageNo.value = pageNo
   if (highlightTimer) clearTimeout(highlightTimer)
@@ -1838,6 +1964,22 @@ function jumpToPage(pageNo) {
 }
 
 async function exportPDF() {
+  // 窗口化: 打印必须全量。先展开整本书并等 DOM 落位(两帧), 再调打印;
+  // 印后由 afterprint / matchMedia('print') 恢复窗口(不在 print() 返回时恢复,
+  // Chrome 打印预览会随 DOM 变化实时刷新, 提前收起会把预览也收掉)。
+  renderAllPages.value = true
+  await nextTick()
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  // 窗口外图片(图片展示/传记头像)展开后才开始加载: 等其就绪再印(上限 8s, 坏图不阻塞)
+  try {
+    const imgs = book.value ? [...book.value.querySelectorAll('img')].filter((i) => !i.complete) : []
+    if (imgs.length) {
+      await Promise.race([
+        Promise.all(imgs.map((i) => new Promise((r) => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }) }))),
+        new Promise((r) => setTimeout(r, 8000)),
+      ])
+    }
+  } catch (e) { /* ignore */ }
   // 打印前确保所有字体（含用户上传的自定义字体）已加载，避免 PDF 里字体回退
   try { await document.fonts.ready } catch (e) {}
   // 默认 @page 已由 applyDefaultPrintPage() 常驻注入（见 bind 附近）；这里只需刷新并打印。
@@ -1846,52 +1988,48 @@ async function exportPDF() {
 }
 
 async function load() {
-  const [mv, srcList] = await Promise.all([
-    api.get('/members/with-spouses'),
+  // 全部接口并行取数、一次性赋值: 旧版串行 7 轮请求, 且每轮赋值(members→settings→
+  // articles→字辈→祠宇/茔墓→大事记)都触发整本书重算+重渲染, 1800 人时光加载期就
+  // 全量渲染 6~7 遍。并行后只渲染一遍, 且首帧即带正确设置(无母归正配等),
+  // 不再先按默认设置排一遍、设置回来再推倒重排。各接口失败仍各自降级为空, 不阻塞主体。
+  const get = (url, params) => api.get(url, params ? { params } : undefined)
+    .then((r) => r.data).catch(() => null)
+  const [data, srcList, fs, bl, arts, bios, gws, sg, evs] = await Promise.all([
+    get('/members/with-spouses', { include_ancestors: 1 }),
     fetchAllSources(),   // 資料來源（行傳頁「据：…」小字腳注；失败返回空数组，不影响谱书主体）
+    get('/settings/family-surname'),
+    get('/branches'),
+    get('/articles'),
+    get('/biographies'),
+    get('/generation-words'),
+    fetchShrineGrave().catch(() => ({ shrines: [], graves: [] })),
+    get('/events'),
   ])
-  const data = mv.data
-  members.value = data
+  members.value = Array.isArray(data) ? data : []
   sourceMap.value = groupSourcesByMember(srcList)
-  try {
-    const { data: fs } = await api.get('/settings/family-surname')
+  if (fs) {
     surname.value = fs.family_surname || ''
     familyName.value = fs.family_name || ''
-    try { const { data: bl } = await api.get('/branches'); branchList.value = bl || [] } catch (e) { /* ignore */ }
     tanghao.value = fs.tanghao || ''
     junwang.value = fs.junwang || ''
     zuji.value = fs.zuji || ''
     xiuci.value = fs.xiuci || '重修'                          // 修次（服务器设置，默认「重修」）
     diejiShowSisters.value = fs.dieji_show_sisters !== false  // 默认开
     inferMother.value = !!fs.mother_default                   // 无母归正配（服务器设置，默认关）
-  } catch (e) { /* ignore */ }
-  // 谱头文化：谱序/凡例/祖训/族规 + 字辈派语
-  try {
-    const { data: arts } = await api.get('/articles')
-    // 名人传记：只收录「公开展示」的（接口已按「世代 → 排行 → 生年 → id」排好序，前端保持原序）
-    try {
-      const { data: bios } = await api.get('/biographies')
-      biographies.value = (bios || []).filter(b => b.public === 1 || b.public === '1' || b.public == null)
-    } catch (e) { biographies.value = [] }
-    articles.value = arts
-  } catch (e) { /* ignore */ }
-  try {
-    const { data: gws } = await api.get('/generation-words')
-    generationWords.value = gws
-  } catch (e) { /* ignore */ }
-  try {
-    const { shrines: ss, graves: gg } = await fetchShrineGrave()
-    shrines.value = ss
-    graves.value = gg
-  } catch (e) { /* 祠宇/茔墓取数失败不影响主体 */ }
-  try {
-    const { data: evs } = await api.get('/events')
-    events.value = Array.isArray(evs) ? evs : []
-  } catch (e) { events.value = [] }
+    ruzhuiHangOn.value = fs.ruzhui_hang_father_in_law !== false // 入赘挂岳父（默认开）
+  }
+  branchList.value = bl || []
+  articles.value = arts || []
+  // 名人传记：只收录「公开展示」的（接口已按「世代 → 排行 → 生年 → id」排好序，前端保持原序）
+  biographies.value = (bios || []).filter(b => b.public === 1 || b.public === '1' || b.public == null)
+  generationWords.value = gws || []
+  shrines.value = (sg && sg.shrines) || []
+  graves.value = (sg && sg.graves) || []
+  events.value = Array.isArray(evs) ? evs : []
   await nextTick()
   measurePageNos()
+  observePageEls()
 }
-
 onMounted(load)
 </script>
 
@@ -3527,5 +3665,18 @@ onMounted(load)
 /* 书页版弹窗打开时打印：只要书页版，不把整本牒記式正文重复印一遍（关窗即恢复原行为） */
 @media print {
   body.dieji-book-open .book { display: none !important; }
+}
+
+/* 性能（1800 人整本书上百页）：页内内容窗口化渲染（见 setupPageWindow），
+   外框常驻占位保页高/页码；content-visibility 再兜一层已挂载页的离屏
+   布局/绘制跳过。打印时 renderAllPages 展开全量，下行恢复 visible。 */
+@media screen {
+  .book .sheet, .book .preface {
+    content-visibility: auto;
+    contain-intrinsic-height: auto 1100px;
+  }
+}
+@media print {
+  .book .sheet, .book .preface { content-visibility: visible; }
 }
 </style>

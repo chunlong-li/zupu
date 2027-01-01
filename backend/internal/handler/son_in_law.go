@@ -5,33 +5,60 @@ import (
 	"strings"
 )
 
-// 女儿配偶的「入赘 / 女婿」标记（spouses.son_in_law_type）口径：
+// 女儿配偶的婚配类型（spouses.son_in_law_type）口径 —— 按属主提供的「赘婿称呼表」扩展：
 //
-//	""    = 未标（老数据一律为空 → 显示时按「女婿」兜底，不显示正配/继配）
-//	"入赘" = 入赘（招婿进门，承岳父一门）
-//	"女婿" = 女婿（非入赘，普通嫁女）
+//	""      = 未标（老数据一律为空 → 显示时按「普通出嫁」兜底，不显示正配/继配）
+//	"女婿"  = 普通出嫁（行传关系字写「適」；保留老值「女婿」作兼容存值）
+//	"入赘"  = 入赘：外姓男子进来、改女方姓（行传关系字「入赘」）
+//	"招赘"  = 招赘：外姓男子进来、不改姓（行传关系字「招赘」）
+//	"嫖赘"  = 嫖赘（图上用字；夫死妻再招夫上门，别写作续赘/嬎赘）
+//	"由聘子" = 由聘子：已嫁女丧夫/离异，携前婚子女再嫁，子女改姓男方姓
 //
 // 只对「本人是女性成员（女儿）」的配偶有意义：男性成员（儿子）的配偶是正常娶妻，
 // 写入时一律归一为 ""（由 spouseSonInLawType 按所属成员性别兜底）。
 //
-// 注意：这与「成员 + members.clan_type=入赘」那套并存、互不覆盖 ——
-// 那套是「把女婿当成员建，并在宗法里标入赘」；这套是「女儿配偶走 spouses 流程，另标一下」。
+// 注意：这与「成员 + members.clan_type=入赘/招赘/出赘」那套并存、互不覆盖 ——
+// 那套是「把女婿/出赘男当成员建，并在宗法里标记」；这套是「女儿配偶走 spouses 流程，另标一下」。
 // 两者都只影响显示（标签/谱书用字），不改挂树规则、不改库里的父母字段。
 const (
-	SonInLawRuzhui = "入赘"
-	SonInLawNvxu   = "女婿"
+	SonInLawNvxu     = "女婿"  // 普通出嫁（老值兼容；行传写「適」）
+	SonInLawRuzhui   = "入赘"  // 改女方姓
+	SonInLawZhaozhui = "招赘"  // 不改姓
+	SonInLawPiaozhui = "嫖赘"  // 图上用字（夫死妻再招夫）
+	SonInLawYoupinzi = "由聘子" // 携前婚子女再嫁，子女改姓男方姓
 )
 
-// normalizeSonInLawType 归一标记：只认 入赘 / 女婿（含繁体、赘婿等别名）；其余（含老数据空、未知值）→ ""。
+// normalizeSonInLawType 归一标记：认 女婿/入赘/招赘/嫖赘/由聘子（含繁体、别名）；
+// 其余（含老数据空、未知值、男成员方向的「出赘」）→ ""。
 func normalizeSonInLawType(v string) string {
 	s := strings.TrimSpace(v)
-	switch s {
-	case "":
+	if s == "" {
 		return ""
-	case "女婿", "女壻", "非入赘", "非入贅", "歸婿", "归婿":
-		return SonInLawNvxu
 	}
-	// 兼容「入赘某氏」「赘婿」「招赘」等写法：含赘/贅即算入赘；含婿/壻即算女婿
+	switch s {
+	case "普通出嫁", "出嫁", "适", "適", "嫁", "女婿", "女壻", "非入赘", "非入贅", "歸婿", "归婿":
+		return SonInLawNvxu
+	case "招赘", "招贅", "招婿", "招壻":
+		return SonInLawZhaozhui
+	case "嫖赘", "嫖贅", "续赘", "續贅", "嬎赘", "嬎贅":
+		return SonInLawPiaozhui
+	case "由聘子", "由聘":
+		return SonInLawYoupinzi
+	}
+	// 兼容「入赘某氏」「赘婿」「招赘（不改姓）」等写法（必须先判更具体的类型）
+	if strings.Contains(s, "由聘") {
+		return SonInLawYoupinzi
+	}
+	if strings.ContainsAny(s, "嫖嬎") || strings.Contains(s, "续赘") || strings.Contains(s, "續贅") {
+		return SonInLawPiaozhui
+	}
+	if strings.Contains(s, "招赘") || strings.Contains(s, "招贅") {
+		return SonInLawZhaozhui
+	}
+	if strings.Contains(s, "出赘") || strings.Contains(s, "出贅") {
+		// 出赘是男性成员的宗法类型（members.clan_type），不是女儿配偶类型
+		return ""
+	}
 	if strings.ContainsAny(s, "赘贅贄") {
 		return SonInLawRuzhui
 	}
@@ -41,16 +68,33 @@ func normalizeSonInLawType(v string) string {
 	return ""
 }
 
-// spouseDisplayType 配偶的显示名分：
-//   - 女性成员（女儿，ownerGender=2）的配偶 → 「入赘」/「女婿」（未标 → 女婿），
+// sonInLawBioRelLabel 行传（垂珠体）女儿配偶的关系字：
+// 普通出嫁/未标 → 適；入赘/招赘/嫖赘/由聘子 → 各自类型字。
+func sonInLawBioRelLabel(v string) string {
+	switch normalizeSonInLawType(v) {
+	case SonInLawRuzhui:
+		return SonInLawRuzhui
+	case SonInLawZhaozhui:
+		return SonInLawZhaozhui
+	case SonInLawPiaozhui:
+		return SonInLawPiaozhui
+	case SonInLawYoupinzi:
+		return SonInLawYoupinzi
+	}
+	return "適"
+}
+
+// spouseDisplayType 配偶的显示名分（成员详情/配偶卡/五世图/牒记式等视图；
+// 垂珠体行传改用 spouseBioRelLabelForOwner：女儿女婿写「適」）：
+//   - 女性成员（女儿，ownerGender=2）的配偶 → 入赘/招赘/嫖赘/由聘子/女婿（未标 → 女婿），
 //     一律不显示「正配 / 继配 / 侧室」；
 //   - 男性成员（儿子）/未知 → 原 type（调用方自行兜底空值）。
 //
 // 老库里的女儿配偶 type 可能是 正配/继配，不批量改库，显示时统一按本函数覆盖。
 func spouseDisplayType(typ, sonInLawType string, ownerGender int) string {
 	if ownerGender == 2 {
-		if normalizeSonInLawType(sonInLawType) == SonInLawRuzhui {
-			return SonInLawRuzhui
+		if t := normalizeSonInLawType(sonInLawType); t != "" {
+			return t
 		}
 		return SonInLawNvxu
 	}

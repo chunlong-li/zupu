@@ -2,7 +2,7 @@
   <div class="acc-page">
     <div class="page-head">
       <h2>💰 收支公示</h2>
-      <span class="hint">家族账目公开 · 理事提交 → 审核 → 族员可查 · 捐款关联成员（默认实名）</span>
+      <span class="hint">家族账目公开 · 理事提交 → 审核 → 族员可查 · 捐款人可搜族内成员，也可直接输入姓名</span>
     </div>
 
     <el-empty v-if="!cfg.enabled && !cfg.can_manage_list && !cfg.can_review" description="本家族暂未开启「收支公示」" />
@@ -69,8 +69,16 @@
             <template #default="s"><span :class="s.row.kind === 'in' ? 'amt-in' : 'amt-out'">{{ s.row.kind === 'in' ? '+' : '-' }}{{ fmt(s.row.amount) }}</span></template>
           </el-table-column>
           <el-table-column prop="summary" label="摘要" min-width="160" show-overflow-tooltip />
-          <el-table-column label="关联成员" width="110">
-            <template #default="s">{{ s.row.member_name || '—' }}<span v-if="s.row.member_id && !s.row.donor_public" class="anon">（匿名）</span></template>
+          <el-table-column label="捐款人 / 关联成员" width="140">
+            <template #default="s">
+              <template v-if="s.row.member_id">
+                {{ s.row.member_name }}<span v-if="!s.row.donor_public" class="anon">（匿名）</span>
+              </template>
+              <template v-else-if="s.row.donor">
+                {{ s.row.donor }}<span class="donor-tag">自定义</span>
+              </template>
+              <span v-else class="muted">—</span>
+            </template>
           </el-table-column>
           <el-table-column prop="submitted_by_name" label="提交人" width="90" />
           <el-table-column label="凭证" width="70">
@@ -404,6 +412,7 @@ onMounted(load)
 .amt-in { color: #0a7d3c; font-weight: 600; }
 .amt-out { color: #c0392b; font-weight: 600; }
 .anon { color: #97a0ab; font-size: 12px; }
+.donor-tag { margin-left: 6px; padding: 0 5px; border: 1px solid #e6ded1; border-radius: 8px; font-size: 11px; color: #97a0ab; }
 .muted { color: #c0c4cc; }
 .fund-card { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; background: #fff; border: 1px solid #e4e7ed; border-left: 4px solid #b8860b; border-radius: 8px; padding: 12px 18px; margin-bottom: 12px; }
 .fc-title { font-size: 15px; font-weight: 600; color: #5a4632; }

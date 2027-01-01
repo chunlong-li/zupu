@@ -2,9 +2,11 @@
 // 女儿配偶「入赘 / 女婿」+ 隐藏「正配/继配/侧室」名分：真浏览器 + 接口 e2e。
 // 用法：BASE=http://127.0.0.1:19095 PASS=xxxx USER_NAME=e2e node tools/e2e-son-in-law.mjs
 // 说明：只连沙箱/测试库；测试成员名含「快测赘」，开始自动清理。
-// 覆盖：女儿弹窗无「类型」下拉、只有 未标/入赘/女婿；保存后 type 固定为正配；
+// 覆盖：女儿弹窗无「类型」下拉、只有 未标/普通出嫁/入赘/招赘/嫖赘/由聘子；保存后 type 固定为正配；
 //       儿子弹窗保持 正配/继配/侧室；成员详情/配偶资料/列表/5 个世系图/行传/五世图/牒记式
-//       女儿配偶显示 入赘/女婿（未标=女婿），男性配偶仍显示 正配/继配；
+//       女儿配偶显示 普通出嫁/入赘/招赘/嫖赘/由聘子（未标=普通出嫁），男性配偶仍显示 正配/继配；
+//       行传（苏氏垂珠体）女儿配偶关系字改为 適（入赘保留「入赘」），
+//       五世图/五世一图/牒记式/成员详情等其它视图保留 女婿（普通出嫁）/入赘 等标签；
 //       多配偶（再招赘）婚次 1、2 自动排；子女归属与库字段不变。
 import { chromium } from '/vol1/@appshare/dsh/tools/node_modules/playwright/index.mjs'
 import fs from 'node:fs'
@@ -113,7 +115,7 @@ async function openAddSpouseDialog(memberId) {
   await sleep(300)
 }
 const formItem = (label) => page.locator('.el-dialog:visible').last().locator(`.el-form-item:has(.el-form-item__label:text-is("${label}"))`)
-const sonInLawItem = () => formItem('入赘/女婿')
+const sonInLawItem = () => formItem('婚配类型')
 const typeItem = () => formItem('类型')
 const radioButtons = async () => (await page.locator('.el-dialog:visible .el-radio-button').allInnerTexts()).map(clean)
 const hasRankWords = (txt) => /正配|继配|侧室/.test(txt)
@@ -126,20 +128,20 @@ async function pickTypeSelect(optionText) {
   await sleep(250)
 }
 
-// ===== 1) 女儿 D1：弹窗只有 入赘/女婿、没有「类型」；保存 type=正配 =====
+// ===== 1) 女儿 D1：弹窗只有 婚配类型、没有「类型」；保存 type=正配 =====
 await openAddSpouseDialog(D1.id)
 ok(clean(await dialogs().first().locator('.el-dialog__title').innerText()) === '添加配偶', 'D1：打开「添加配偶」弹窗')
-ok(await sonInLawItem().count() === 1, 'D1（女儿）：弹窗里出现「入赘/女婿」选项')
+ok(await sonInLawItem().count() === 1, 'D1（女儿）：弹窗里出现「婚配类型」选项')
 ok(await typeItem().count() === 0, 'D1（女儿）：弹窗里没有「类型（正配/继配/侧室）」下拉')
 {
   const txt = await dialogText()
   ok(!hasRankWords(txt), `D1（女儿）：弹窗可见文字不含 正配/继配/侧室（实际 ${txt.slice(0, 120)}…）`)
 }
 const radios = await radioButtons()
-ok(JSON.stringify(radios) === JSON.stringify(['未标', '入赘（招婿）', '女婿（非入赘）']), `D1：可选 未标 / 入赘（招婿） / 女婿（非入赘）（实际 ${JSON.stringify(radios)}）`)
+ok(JSON.stringify(radios) === JSON.stringify(['未标', '普通出嫁', '入赘', '招赘', '嫖赘', '由聘子']), `D1：可选 未标 / 普通出嫁 / 入赘 / 招赘 / 嫖赘 / 由聘子（实际 ${JSON.stringify(radios)}）`)
 await shot('soninlaw-01-daughter-spouse-dialog.png')
 await fillField('姓', '王'); await fillField('名', '如意')
-await page.locator('.el-dialog:visible .el-radio-button:has-text("入赘（招婿）")').click()
+await page.locator('.el-dialog:visible .el-radio-button:has-text("入赘")').click()
 await sleep(150)
 const [respAdd1] = await Promise.all([
   page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/spouses', { timeout: 15000 }),
@@ -157,14 +159,14 @@ ok(JSON.stringify(await spouseTypes()) === JSON.stringify(['入赘']), `D1：成
 await sleep(300)
 await shot('soninlaw-02-daughter-detail.png')
 
-// 1b) 编辑弹窗：回显「入赘（招婿）」；仍无「类型」；改成「女婿」→ 保存 → 再改回「入赘」
+// 1b) 编辑弹窗：回显「入赘」；仍无「类型」；改成「普通出嫁」→ 保存 → 再改回「入赘」
 await page.locator('.spouse-item button:has-text("编辑")').first().click()
 await page.waitForSelector('.el-dialog:visible', { timeout: 8000 })
 await sleep(300)
 ok(await typeItem().count() === 0, 'D1：编辑弹窗也没有「类型」下拉')
 ok(!hasRankWords(await dialogText()), 'D1：编辑弹窗可见文字不含 正配/继配/侧室')
-ok(clean(await page.locator('.el-dialog:visible .el-radio-button.is-active').innerText()) === '入赘（招婿）', 'D1：编辑弹窗回显已选的「入赘（招婿）」')
-await page.locator('.el-dialog:visible .el-radio-button:has-text("女婿（非入赘）")').click()
+ok(clean(await page.locator('.el-dialog:visible .el-radio-button.is-active').innerText()) === '入赘', 'D1：编辑弹窗回显已选的「入赘」')
+await page.locator('.el-dialog:visible .el-radio-button:has-text("普通出嫁")').click()
 await sleep(150)
 const [respUpd1] = await Promise.all([
   page.waitForResponse(r => r.request().method() === 'PUT' && r.url().includes('/api/spouses/'), { timeout: 15000 }),
@@ -173,11 +175,11 @@ const [respUpd1] = await Promise.all([
 const upd1 = await respUpd1.json().catch(() => ({}))
 ok(respUpd1.status() === 200 && upd1.type === '正配' && upd1.son_in_law_type === '女婿', `D1：改成女婿保存成功且 type 仍正配（${respUpd1.status()} / ${upd1.type} / ${upd1.son_in_law_type}）`)
 await waitFor(async () => (await spouseTypes()).includes('女婿'))
-ok(JSON.stringify(await spouseTypes()) === JSON.stringify(['女婿']), 'D1：改成女婿后显示「女婿」')
+ok(JSON.stringify(await spouseTypes()) === JSON.stringify(['女婿']), 'D1：改成普通出嫁后显示「女婿」')
 ok((await api('GET', '/spouses/' + sp1Id)).type === '正配', 'D1：编辑后库里 type 仍正配')
 await page.locator('.spouse-item button:has-text("编辑")').first().click()
 await page.waitForSelector('.el-dialog:visible', { timeout: 8000 }); await sleep(300)
-await page.locator('.el-dialog:visible .el-radio-button:has-text("入赘（招婿）")').click()
+await page.locator('.el-dialog:visible .el-radio-button:has-text("入赘")').click()
 await sleep(150)
 await Promise.all([
   page.waitForResponse(r => r.request().method() === 'PUT' && r.url().includes('/api/spouses/'), { timeout: 15000 }),
@@ -186,10 +188,10 @@ await Promise.all([
 await waitFor(async () => (await spouseTypes()).includes('入赘'))
 ok((await api('GET', '/spouses/' + sp1Id)).son_in_law_type === '入赘', 'D1：改回「入赘」并落库（type=正配）')
 
-// ===== 2) 女儿 D2：选「女婿（非入赘）」 =====
+// ===== 2) 女儿 D2：选「普通出嫁」 =====
 await openAddSpouseDialog(D2.id)
 await fillField('姓', '赵'); await fillField('名', '婿')
-await page.locator('.el-dialog:visible .el-radio-button:has-text("女婿（非入赘）")').click()
+await page.locator('.el-dialog:visible .el-radio-button:has-text("普通出嫁")').click()
 await sleep(150)
 const [respAdd2] = await Promise.all([
   page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/spouses', { timeout: 15000 }),
@@ -217,9 +219,9 @@ ok(JSON.stringify(await spouseTypes()) === JSON.stringify(['女婿']), 'D3：未
 await sleep(300)
 await shot('soninlaw-04-unmarked-detail.png')
 
-// ===== 4) 儿子 S：弹窗不变（仍有 类型：正配/继配/侧室；没有 入赘/女婿） =====
+// ===== 4) 儿子 S：弹窗不变（仍有 类型：正配/继配/侧室；没有 婚配类型） =====
 await openAddSpouseDialog(S.id)
-ok(await sonInLawItem().count() === 0, 'S（儿子）：添加配偶弹窗里没有「入赘/女婿」选项')
+ok(await sonInLawItem().count() === 0, 'S（儿子）：添加配偶弹窗里没有「婚配类型」选项')
 ok(await typeItem().count() === 1, 'S（儿子）：添加配偶弹窗里仍有「类型」下拉')
 {
   await typeItem().locator('.el-select').click(); await sleep(250)
@@ -270,17 +272,17 @@ await shot('soninlaw-07-spouse-detail-nvxu.png')
 await page.locator('.spouse-detail button:has-text("编辑")').first().click()
 await page.waitForSelector('.el-dialog:visible', { timeout: 8000 }); await sleep(300)
 ok(await page.locator('.el-dialog:visible .el-form-item:has(.el-form-item__label:text-is("类型"))').count() === 0, '配偶资料页编辑弹窗（女儿配偶）：没有「类型」下拉')
-ok(await page.locator('.el-dialog:visible .el-form-item:has(.el-form-item__label:text-is("入赘/女婿"))').count() === 1, '配偶资料页编辑弹窗（女儿配偶）：有「入赘/女婿」选项')
-ok(clean(await page.locator('.el-dialog:visible .el-radio-button.is-active').innerText()) === '女婿（非入赘）', '配偶资料页编辑弹窗：回显「女婿（非入赘）」')
+ok(await page.locator('.el-dialog:visible .el-form-item:has(.el-form-item__label:text-is("婚配类型"))').count() === 1, '配偶资料页编辑弹窗（女儿配偶）：有「婚配类型」选项')
+ok(clean(await page.locator('.el-dialog:visible .el-radio-button.is-active').innerText()) === '普通出嫁', '配偶资料页编辑弹窗：回显「普通出嫁」')
 await closeDialogs()
-// 儿子配偶资料页：类型仍显示正配，编辑弹窗有「类型」、没有「入赘/女婿」
+// 儿子配偶资料页：类型仍显示正配，编辑弹窗有「类型」、没有「婚配类型」
 await page.goto(`${BASE}/spouse/${sp4.id}`, { waitUntil: 'domcontentloaded' })
 await page.waitForSelector('.spouse-detail', { timeout: 15000 })
 await closeSponsor(); await sleep(500)
 ok(clean(await page.locator('.spouse-detail .spouse-type-tag').innerText()) === '正配', '配偶资料页（儿子配偶）：类型标签仍显示「正配」')
 await page.locator('.spouse-detail button:has-text("编辑")').first().click()
 await page.waitForSelector('.el-dialog:visible', { timeout: 8000 }); await sleep(300)
-ok(await page.locator('.el-dialog:visible .el-form-item:has(.el-form-item__label:text-is("入赘/女婿"))').count() === 0, '配偶资料页编辑弹窗（儿子配偶）：没有「入赘/女婿」选项')
+ok(await page.locator('.el-dialog:visible .el-form-item:has(.el-form-item__label:text-is("婚配类型"))').count() === 0, '配偶资料页编辑弹窗（儿子配偶）：没有「婚配类型」选项')
 ok(await page.locator('.el-dialog:visible .el-form-item:has(.el-form-item__label:text-is("类型"))').count() === 1, '配偶资料页编辑弹窗（儿子配偶）：仍有「类型」下拉')
 await closeDialogs()
 // 配偶资料列表页
@@ -376,7 +378,7 @@ for (const [d, want] of [[D1, '入赘'], [D2, '女婿'], [D3, '女婿']]) {
 }
 await shot('soninlaw-12-gentree.png')
 
-// 传代树（/test-zupu，旧版 iframe）：女儿配偶称谓也只显示 入赘/女婿（未标=女婿），不显示正配/继配/原配
+// 传代树（/test-zupu，旧版 iframe）：女儿配偶称谓也只显示 入赘/普通出嫁（未标=普通出嫁），不显示正配/继配/原配
 {
   await page.goto(BASE + '/test-zupu', { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(3000)
@@ -414,25 +416,35 @@ await shot('soninlaw-12-gentree.png')
   await page.goto(BASE + '/suzhu?debugAllSheets=1', { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(4500)
   await closeSponsor()
+  // PR #13 书页窗口化：触发 beforeprint 展开全量（打印口径）再核对
+  await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')))
+  await page.waitForTimeout(900)
   const res = await page.evaluate(() => {
     const rels = [...document.querySelectorAll('.p-rel .rel2-f')].map(e => (e.textContent || '').replace(/\s+/g, ''))
     const charts = [...document.querySelectorAll('.wushi-sheet')].map(e => e.textContent.replace(/\s+/g, ''))
+    // 五世一图（书内 kind=chart，同一份 chuizhu 接口）：配偶列文案仍应是 女婿/入赘
+    const chartCells = [...document.querySelectorAll('.sheet .memb')].map(e => (e.textContent || '').replace(/\s+/g, '')).join('|')
     // 行传配偶格（data-spouse=1）：按名讳找到对应配偶的关系字
     const cols = [...document.querySelectorAll('.p-col[data-spouse="1"]')].map(c => ({
       name: (c.querySelector('.p-name')?.textContent || '').replace(/\s+/g, ''),
       rel: (c.querySelector('.p-rel')?.textContent || '').replace(/\s+/g, '')
     }))
-    return { rels, chartText: charts.join('|'), hasChart: charts.length > 0, cols }
+    return { rels, chartText: charts.join('|'), chartCells, hasChart: charts.length > 0, cols }
   })
-  ok(res.rels.includes('入赘'), `行传：女儿配偶关系格 = 入赘（实际含 ${res.rels.filter(x => x.includes('入赘')).slice(0, 3).join(' / ')}）`)
-  ok(res.rels.includes('女婿'), `行传：女儿配偶关系格 = 女婿（实际含 ${res.rels.filter(x => x.includes('女婿')).slice(0, 3).join(' / ')}）`)
+  const colOf = (name) => res.cols.find(c => c.name === name)
+  ok(res.rels.includes('適'), `行传：女儿配偶关系格 = 適（实际含 ${res.rels.filter(x => x.includes('適')).slice(0, 3).join(' / ')}）`)
+  ok(res.rels.includes('入赘'), `行传：女儿配偶（入赘）关系格保留 = 入赘（实际含 ${res.rels.filter(x => x.includes('入赘')).slice(0, 3).join(' / ')}）`)
+  ok(!res.rels.includes('女婿'), `行传：不再出现「女婿」（五世图/其它视图保留；实际含 ${res.rels.filter(x => x.includes('女婿')).slice(0, 3).join(' / ')}）`)
   ok(!res.rels.some(x => x.includes('正配')), '行传：不再出现「正配」（男性配偶仍写「配 / 繼配」）')
-  const spRels = res.cols.map(c => c.rel)
-  ok(spRels.filter(x => x === '入赘').length === 1, `行传配偶格：入赘 1 格（实际 ${spRels.filter(x => x === '入赘').length}）`)
-  ok(spRels.filter(x => x === '女婿').length === 2, `行传配偶格：女婿 2 格（入赘/未标各 1）（实际 ${spRels.filter(x => x === '女婿').length}）`)
-  ok(spRels.includes('配') && spRels.includes('繼配'), `行传配偶格：男性配偶仍写 配 / 繼配（实际 ${JSON.stringify(spRels)}）`)
-  ok(res.hasChart && res.chartText.includes('入赘'), '苏氏垂珠体：五世图带出「入赘」')
-  ok(res.chartText.includes('女婿'), '苏氏垂珠体：五世图带出「女婿」')
+  ok(colOf('王如意')?.rel === '入赘', `行传配偶格（王如意·入赘）= 入赘（实际 ${JSON.stringify(colOf('王如意')?.rel)}）`)
+  ok(colOf('赵婿')?.rel === '適', `行传配偶格（赵婿·女婿）= 適（实际 ${JSON.stringify(colOf('赵婿')?.rel)}）`)
+  ok(colOf('孙未')?.rel === '適', `行传配偶格（孙未·未标）= 適（实际 ${JSON.stringify(colOf('孙未')?.rel)}）`)
+  ok(colOf('钱氏')?.rel === '配' && colOf('孙氏')?.rel === '繼配', `行传配偶格：男性配偶仍写 配 / 繼配（钱氏=${JSON.stringify(colOf('钱氏')?.rel)} 孙氏=${JSON.stringify(colOf('孙氏')?.rel)}）`)
+  ok(res.cols.filter(c => c.rel === '適').length >= 2, `行传配偶格：普通女婿/未标都写 適（適 ${res.cols.filter(c => c.rel === '適').length} 格）`)
+  ok(res.hasChart && res.chartText.includes('入赘'), '苏氏垂珠体：世系图（wushi-sheet）仍带出「入赘」')
+  ok(res.chartText.includes('女婿'), '苏氏垂珠体：世系图（wushi-sheet）仍带出「女婿」')
+  ok(res.chartCells.includes('入赘') && res.chartCells.includes('女婿'), `苏氏垂珠体：五世一图（书内 chart 页）仍带出 入赘/女婿（入赘=${res.chartCells.includes('入赘')} 女婿=${res.chartCells.includes('女婿')}）`)
+  ok(!res.chartCells.includes('適'), '苏氏垂珠体：五世一图不带「適」（只有行传改）')
   try {
     const relEl = page.locator('.p-rel .rel2-f').filter({ hasText: '入赘' }).first()
     if (await relEl.count()) { await relEl.scrollIntoViewIfNeeded(); await page.waitForTimeout(500); await page.locator('.sheet:has(.p-rel)').first().screenshot({ path: `${SHOTS}/soninlaw-13-suzhu-xingzhuan.png` }).catch(() => {}) }
@@ -448,6 +460,9 @@ for (const [path, shotName] of [['/demo-dieji', 'soninlaw-15-dieji.png'], ['/dem
   await page.goto(BASE + path, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(2500)
   await closeSponsor()
+  // PR #13 书页窗口化：触发 beforeprint 展开全量再读整本文字
+  await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')))
+  await page.waitForTimeout(900)
   const text = await page.evaluate(() => (document.body.textContent || '').replace(/\s+/g, ''))
   ok(text.includes('配偶王如意（入赘）'), `${path}：女儿配偶（入赘）资料格 = 配偶王如意（入赘）`)
   ok(text.includes('配偶赵婿（女婿）'), `${path}：女儿配偶（女婿）资料格 = 配偶赵婿（女婿）`)
@@ -456,13 +471,13 @@ for (const [path, shotName] of [['/demo-dieji', 'soninlaw-15-dieji.png'], ['/dem
   await shot(shotName)
 }
 
-// ===== 8) 女儿多配偶（再招赘）：婚次 1、2 自动排、type 都固定正配、界面只显示 入赘/女婿 =====
+// ===== 8) 女儿多配偶（再招赘）：婚次 1、2 自动排、type 都固定正配、界面只显示 入赘/普通出嫁 =====
 {
   const D4 = await addMember({ surname: '李', given_name: '快测赘多', generation: 2, gender: 2, father_id: G.id, rank: '行五' })
   await openAddSpouseDialog(D4.id)
   ok(await typeItem().count() === 0, 'D4（女儿多配偶）：弹窗没有「类型」下拉')
   await fillField('姓', '周'); await fillField('名', '赘一')
-  await page.locator('.el-dialog:visible .el-radio-button:has-text("入赘（招婿）")').click(); await sleep(150)
+  await page.locator('.el-dialog:visible .el-radio-button:has-text("入赘")').click(); await sleep(150)
   const [r1] = await Promise.all([
     page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/spouses', { timeout: 15000 }),
     saveDialog()
@@ -483,6 +498,17 @@ for (const [path, shotName] of [['/demo-dieji', 'soninlaw-15-dieji.png'], ['/dem
   ok(a2.type === '正配' && a2.sort_order === 2 && !a2.son_in_law_type, `D4：第 2 位（未标）= type 正配 / 第2任 / 未标（${a2.type}/${a2.sort_order}/${JSON.stringify(a2.son_in_law_type)}）`)
   ok(JSON.stringify(await spouseTypes()) === JSON.stringify(['入赘', '女婿']), `D4：两位配偶显示 入赘 / 女婿（实际 ${JSON.stringify(await spouseTypes())}）`)
   ok(JSON.stringify(await spouseOrders()) === JSON.stringify(['第1任', '第2任']), `D4：婚次显示 第1任/第2任（实际 ${JSON.stringify(await spouseOrders())}）`)
+  // 行传（chuizhu 接口）：多配偶按婚次顺序，关系字 入赘 / 適（不写正配）
+  {
+    const cz = await api('GET', '/members/chuizhu')
+    let d4m = null
+    for (const pg of cz.pages || []) for (const g of pg.generations || []) for (const m of g.members || []) if (m.id === D4.id) d4m = m
+    const sps = d4m ? d4m.spouses || [] : []
+    ok(sps.map((s) => s.name).join('/') === '周氏/吴氏', `D4 行传配偶顺序 = 周氏→吴氏（实际 ${sps.map((s) => s.name).join('/')}）`)
+    ok(sps.map((s) => s.rel).join('/') === '入赘/適', `D4 行传配偶关系字 = 入赘/適（实际 ${sps.map((s) => s.rel).join('/')}）`)
+    ok(sps.every((s) => !/正配|继配|侧室/.test(s.rel)), 'D4 行传配偶不写 正配/继配/侧室')
+    ok(sps.every((s) => s.chart_rel === '女婿' || s.chart_rel === '入赘'), `D4 五世一图关系字仍为 女婿/入赘（实际 ${sps.map((s) => s.chart_rel).join('/')}）`)
+  }
   await sleep(300)
   await shot('soninlaw-17-daughter-two-spouses.png')
   await api('DELETE', '/members/' + D4.id)

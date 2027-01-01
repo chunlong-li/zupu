@@ -55,18 +55,23 @@ func TestEffectiveSpouseMarital(t *testing.T) {
 }
 
 func TestSpouseMaritalMark(t *testing.T) {
+	// 属主定论：视图内「（卒）」一律不显示（标记型/具体卒年都一样）；离/改适/未详保留
 	cases := map[string]string{
-		"在婚": "", "丧偶": "卒", "离婚": "离", "改嫁": "改适", "未详": "未详",
+		"在婚": "", "丧偶": "", "离婚": "离", "改嫁": "改适", "未详": "未详",
 	}
 	for in, want := range cases {
 		if got := spouseMaritalMark(in); got != want {
 			t.Errorf("spouseMaritalMark(%q) = %q, want %q", in, got, want)
 		}
 	}
-	// 自动推断的丧偶也标「卒」
-	eff, _ := effectiveSpouseMarital("", "1990", "", "")
-	if spouseMaritalMark(eff) != "卒" {
-		t.Errorf("自动丧偶应标「卒」，got %q", spouseMaritalMark(eff))
+	// 自动推断的丧偶（标记型已故触发）同样不标「卒」；婚姻状态文字仍为丧偶
+	eff, _ := effectiveSpouseMarital("", "", "", "已故")
+	if eff != "丧偶" || spouseMaritalMark(eff) != "" {
+		t.Errorf("标记型自动丧偶应无括注，got eff=%q mark=%q", eff, spouseMaritalMark(eff))
+	}
+	eff, _ = effectiveSpouseMarital("", "1990", "", "")
+	if spouseMaritalMark(eff) != "" {
+		t.Errorf("有具体卒年的丧偶也不标「卒」，got %q", spouseMaritalMark(eff))
 	}
 }
 

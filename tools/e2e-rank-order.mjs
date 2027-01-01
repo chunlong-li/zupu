@@ -153,8 +153,9 @@ async function viewOrders(childIds, fatherId) {
   }, targets))
 
   // 垂珠体书页：/suzhu 里嵌的 DiejiBookPages（.bp-wrap [data-mid]），先滚到底触发懒渲染
-  await page.goto(BASE + '/suzhu', { waitUntil: 'networkidle' }); await page.waitForTimeout(4500)
-  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)); await page.waitForTimeout(3500)
+  await page.goto(BASE + '/suzhu?debugAllSheets=1', { waitUntil: 'networkidle' }); await page.waitForTimeout(4500)
+  // PR #13 书页窗口化：触发 beforeprint 展开全量（打印口径），屏外页也能读到（原先靠滚动到底）
+  await page.evaluate(() => window.dispatchEvent(new Event('beforeprint'))); await page.waitForTimeout(1200)
   out['垂珠体书页'] = sortByX(await page.evaluate((ids) => {
     const res = []
     document.querySelectorAll('.bp-wrap [data-mid]').forEach(g => {
@@ -249,6 +250,21 @@ try {
   // 真实鼠标拖动：把 叁（行三）拖到 壹（行一）左边
   await page.goto(BASE + '/test-zupu', { waitUntil: 'networkidle' }); await page.waitForTimeout(1000)
   const fr2 = await waitChuandai(father.id)
+  // PR #14 起初始视图聚焦始祖/顶部（不再默认整树适配）：拖拽前把测试父子滚进 iframe 视口
+  await fr2.evaluate((ids) => {
+    const vp = document.getElementById('viewport')
+    const els = ids.map(id => document.querySelector('.node[data-id="m' + id + '"]')).filter(Boolean)
+    if (!vp || !els.length) return
+    const vr = vp.getBoundingClientRect()
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity
+    for (const el of els) {
+      const x = el.getBoundingClientRect()
+      l = Math.min(l, x.left); t = Math.min(t, x.top); r = Math.max(r, x.right); b = Math.max(b, x.bottom)
+    }
+    vp.scrollLeft += (l + r) / 2 - (vr.left + vr.width / 2)
+    vp.scrollTop += (t + b) / 2 - (vr.top + vr.height / 2)
+  }, [c1.id, c3.id])
+  await page.waitForTimeout(600)
   const box3 = await fr2.locator('.node[data-id="m' + c3.id + '"] .node-label').boundingBox()
   const box1 = await fr2.locator('.node[data-id="m' + c1.id + '"] .node-label').boundingBox()
   await page.mouse.move(box3.x + box3.width / 2, box3.y + box3.height / 2)

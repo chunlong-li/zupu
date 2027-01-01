@@ -105,9 +105,13 @@
           <el-switch v-model="form.chuizhu_show_daughters" />
           <span class="form-hint">苏氏垂珠体中是否显示女儿。默认开；关闭后女儿整支不显示（只走男丁世系）。女儿照常列出其子女（含招赘续房一支）。</span>
         </el-form-item>
-        <el-form-item label="无母归正配">
-          <el-switch v-model="form.mother_default" />
-          <span class="form-hint">子女没填「生母」时，世系图/谱书是否自动归组：父亲只有一位配偶→自动归她；有多位配偶→默认归正配。默认关（不猜母亲，保持旧外观）；打开后老数据也能按原配/继配分开连线。只影响连线分组，不改数据。</span>
+        <el-form-item label="入赘挂岳父">
+          <el-switch v-model="form.ruzhui_hang_father_in_law" />
+          <span class="form-hint">世系图/谱书中赘婿是否挂到岳父名下。默认开；关闭后赘婿独立成根。只影响显示，不改数据。</span>
+        </el-form-item>
+        <el-form-item label="过继双挂">
+          <el-switch v-model="form.adoption_dual_hang" />
+          <span class="form-hint">过继者是否在生父与嗣父两边都显示（兼祧每位嗣父下各一份）。默认开；关闭后只挂主承嗣父一份。只影响显示，不改数据。</span>
         </el-form-item>
         <el-form-item label="日期显示">
           <el-select v-model="form.date_display_mode" style="width: 220px">
@@ -544,7 +548,9 @@ const form = reactive({
   totem_image: '', totem_style: 'wood', totem_font_size: 200,
   dieji_show_sisters: true,
   chuizhu_show_daughters: true,
-  mother_default: false,         // 无母归正配（默认关，保持旧外观）
+  // 无母归正配：开关已移到苏氏垂珠体「谱书设置」弹窗，这里不再加载/提交（避免重复两套入口）
+  ruzhui_hang_father_in_law: true, // 入赘挂岳父（默认开）
+  adoption_dual_hang: true,        // 过继双挂（默认开）
   date_display_mode: 'auto',     // 日期显示口径：auto=按各自记录历法 / solar=全部阳历 / lunar=全部农历（只改显示不改库）
   xiuci: '重修',                 // 修次：創修/初修/二修/三修/四修/五修/重修/續修（或自定义）
   title_with_xiuci: false,       // 题名含修次（默认不勾）→「李氏創修族譜」
@@ -1030,7 +1036,9 @@ onMounted(async () => {
     form.xiuci = data.xiuci || '重修'
     form.title_with_xiuci = !!data.title_with_xiuci
     form.chuizhu_show_daughters = data.chuizhu_show_daughters !== false
-    form.mother_default = !!data.mother_default
+    // 无母归正配已移到垂珠体「谱书设置」弹窗：这里不加载、不提交（部分更新不会覆盖服务器上的值）
+    form.ruzhui_hang_father_in_law = data.ruzhui_hang_father_in_law !== false
+    form.adoption_dual_hang = data.adoption_dual_hang !== false
     form.date_display_mode = data.date_display_mode || (data.date_display_lunar ? 'lunar' : 'auto')
     form.allow_foreign_surname = !!data.allow_foreign_surname
     form.tree_quick_add = !!data.tree_quick_add
@@ -1106,7 +1114,9 @@ async function saveSettings() {
     totem_image: form.totem_image, totem_style: form.totem_style, totem_font_size: Number(form.totem_font_size),
     dieji_show_sisters: form.dieji_show_sisters,
     chuizhu_show_daughters: form.chuizhu_show_daughters,
-    mother_default: form.mother_default,
+    // mother_default 不在此提交（开关在垂珠体「谱书设置」，后台字段级部分更新；这里不传=保持原值）
+    ruzhui_hang_father_in_law: form.ruzhui_hang_father_in_law,
+    adoption_dual_hang: form.adoption_dual_hang,
     date_display_mode: form.date_display_mode,
     allow_foreign_surname: form.allow_foreign_surname,
     tree_quick_add: form.tree_quick_add,

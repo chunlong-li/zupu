@@ -13,7 +13,7 @@
  *   3) 父亲没有配偶 → 父亲直连组。
  *
  * 默认 options.infer = false：不猜母亲，保持既有页面外观；由全局设置
- * `mother_default`（系统设置 → 无母归正配）控制打开。
+ * `mother_default`（苏氏垂珠体「谱书设置」→ 無母歸正配）控制打开。
  *
  * 视图的「配偶显示过滤」通过 options.spouses（可见的配偶，按显示顺序）传入，
  * options.allSpouses 可传父亲全部配偶（用于判断「单配偶」与显式指向被隐藏配偶）。

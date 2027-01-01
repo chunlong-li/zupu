@@ -197,14 +197,14 @@ async function testColorsAndLegend(view) {
   const bd = parseTranslate(infoSonDead?.badgeTransform)
   const bx = Number(infoSonDead?.box?.x), by = Number(infoSonDead?.box?.y)
   ok(bd && Math.abs(bd.x - (bx + 1)) < 0.01 && Math.abs(bd.y - (by + 58 - 1 - 17)) < 0.01, `卒标位置在主框左下角（框 x=${bx} y=${by}，标 ${JSON.stringify(bd)}）`)
-  // 配偶框：不跟女儿/已逝改色，入赘/女婿 标签照旧，已故配偶仍用（卒）括注
+  // 配偶框：不跟女儿/已逝改色，入赘/女婿 标签照旧；PR #9 口径：视图内丧偶不再出「（卒）」括注
   const spD = infoDaughter?.spouseRects?.[0]
   const spS = infoSonDead?.spouseRects?.[0]
   ok(spD && spD.fill === rgb(C.spouseFill) && spD.stroke === rgb(C.spouseStroke), `女儿配偶框保持浅米色（不随女儿粉）：${spD?.fill}`)
   ok(infoDaughter?.texts?.some(t => String(t).includes('入赘')), `女儿配偶框仍显示「入赘」标签：${JSON.stringify(infoDaughter?.texts)}`)
   ok(infoSonDead?.badgeCount === 1, '已逝儿子的卒标只有 1 个（配偶框不加卒标）')
   ok(spS && spS.fill === rgb(C.spouseFill) && spS.stroke === rgb(C.spouseStroke), `儿子配偶框保持浅米色：${spS?.fill}`)
-  ok(infoSonDead?.texts?.some(t => String(t).includes('正配') && String(t).includes('卒')), `已故配偶仍以「（卒）」括注表达：${JSON.stringify(infoSonDead?.texts)}`)
+  ok(infoSonDead?.texts?.some(t => String(t).includes('正配')) && !infoSonDead?.texts?.some(t => String(t).includes('卒')), `视图内丧偶不再出「（卒）」括注（PR #9 口径）：${JSON.stringify(infoSonDead?.texts)}`)
   return { infoSon, infoDaughter, infoSonDead, infoDaughterDead, legend }
 }
 

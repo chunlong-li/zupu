@@ -1,9 +1,9 @@
 <template>
   <div class="susi-tree">
     <div class="toolbar">
+      <el-tag v-if="hasAncestors" size="small" effect="plain" type="info">含直系祖先链（单线到始祖）</el-tag>
       <span class="serif title">蘇式垂絲圖</span>
-      <el-input v-model="search" placeholder="搜索姓名/字号" clearable style="width: 200px" @keyup.enter="doSearch" />
-      <el-button type="primary" @click="doSearch">定位</el-button>
+      <MemberSearchLocate :members="visibleMembers" :all-members="members" :branches="branches" width="200px" @select="locateMember" />
       <el-button @click="zoomIn">放大</el-button>
       <el-button @click="zoomOut">缩小</el-button>
       <el-button @click="resetView">重置</el-button>
@@ -36,6 +36,7 @@
       <span class="hint">長子居右主幹 · 父子豎線、兄弟橫線 · 滾輪/雙指縮放 · 拖拽平移 · 點擊看詳情</span>
       <span v-if="hasAdoptMark" class="adopt-legend" title="出繼/入繼、嗣孫文字與圓點顏色相同 = 同一次過繼；兼祧在生父與每位嗣父下各掛一份，多條關係各用不同顏色">同色 = 同一次過繼</span>
     </div>
+    <LineageFilterBar :members="members" :ruzhui-hang-on="ruzhuiHangOn" @change="onLineageFilter" />
 
     <div class="canvas-wrap" ref="wrap" @wheel.prevent="onWheel" @pointerdown.prevent="onPointerDown" @click="onCanvasClick">
       <svg :width="svgW" :height="svgH" ref="svg" class="susi-svg" :class="{ 'tf-on': treeFontActive }" :style="treeFontStyle">
@@ -54,17 +55,18 @@
         </defs>
         <g :transform="`translate(${pan.x},${pan.y}) scale(${zoom})`">
           <!-- 連線（先畫線，後畫節點） -->
-          <g v-for="(c, i) in connections" :key="'c' + i">
+          <g v-for="(c, i) in visibleConnections" :key="'c' + i">
             <path :d="c.d" stroke="#8c5a3c" stroke-width="1.4" fill="none" />
           </g>
           <!-- 外纪/内纪分界线 -->
           <line v-if="waijiBoundaryY" :x1="SIDE_MARGIN" :x2="contentW - SIDE_MARGIN" :y1="waijiBoundaryY" :y2="waijiBoundaryY" stroke="#8c5a3c" stroke-width="1.2" stroke-dasharray="8,4" opacity="0.5" />
           <!-- 節點 -->
-          <g v-for="n in layoutNodes" :key="n._uid || n.id" class="s-node-group"
+          <g v-for="n in visibleNodes" :key="n._uid || n.id" class="s-node-group"
              :class="{ 'is-dead': n.dead, 'is-daughter': Number(n.gender) === 2 }"
              :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0"
              :data-parent-mid="n._parentMid || 0" :data-gender="n.gender" :data-dead="n.dead ? 1 : 0">
             <g class="s-node" :class="{ 'is-daughter': n.isDaughter }" @click.stop="onNodeClick(n)">
+              <rect v-if="lineageWufuIds.has(n.id) || lineageJiuzuIds.has(n.id) || lineageHighlightIds.has(n.id)" :x="n.x - 4" :y="n.y - 4" :width="NODE_W + 8" :height="NODE_H + 8" rx="6" :fill="lineageJiuzuIds.has(n.id) ? '#7fc8a9' : (lineageWufuIds.has(n.id) ? '#f7c873' : 'none')" :fill-opacity="lineageWufuIds.has(n.id) || lineageJiuzuIds.has(n.id) ? 0.55 : 0" :stroke="lineageHighlightIds.has(n.id) ? '#d9534f' : 'none'" stroke-width="2.5" pointer-events="none" />
               <!-- 方位快捷添加：选中态高亮框（同人多份副本都框出） -->
               <rect v-if="isQuickSelected(n)" class="quick-selected-ring"
                 :x="n.x - 4" :y="n.y - 4" :width="NODE_W + 8" :height="NODE_H + 8" rx="6"
@@ -143,7 +145,7 @@
             </g>
           </g>
           <!-- 失考 / 無嗣 標注：節點框右側豎排文字（框底色仍按性別/生死） -->
-          <g v-for="n in annotNodes" :key="'mk' + (n._uid || n.id)" class="annot-group"
+          <g v-for="n in visibleAnnots" :key="'mk' + (n._uid || n.id)" class="annot-group"
              :data-mid="n.id" :data-copy="(n._adoptOut || n._adoptCopy) ? 1 : 0">
             <text v-for="(col, ci) in n._mkCols" :key="ci">
               <tspan v-for="(ch, li) in col" :key="li"
@@ -204,21 +206,26 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import MemberSearchLocate from '../components/MemberSearchLocate.vue'
+import LineageFilterBar from '../components/LineageFilterBar.vue'
 import BiographyPopup from '../components/BiographyPopup.vue'
 import { exportHighResPng, exportVectorSvg, exportPrintPDF, exportInfiniteCanvasPdf, infiniteCanvasPdfMessage } from '../utils/treeExport'
 import PrintExportDialog from '../components/PrintExportDialog.vue'
 import { rowsFromNodes } from '../utils/printPaging'
+import { viewRectFromPanZoom, filterVisible, filterVisibleEdges } from '../utils/treeViewport'
+import { pathBounds } from '../utils/svgBounds'
 import { branchCtx } from '../utils/branchContext'
 import FontPicker from '../components/FontPicker.vue'
 import { treeFontActive, treeFontStyle } from '../utils/treeFonts'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { memberKnown, lostContactText, NO_HEIR_TRAD } from '../utils/memberFlags'
 import { adoptInMark, hasZu, zuMark, adoptMarksOf, adoptHangSlots, adoptHangTarget } from '../utils/adoptInfo'
-import { isRuzhui, ruzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
+import { isRuzhui, isChuzhui, ruzhuiMark, chuzhuiMark, decorateRuzhuiHang } from '../utils/ruzhui'
+import { withDirectAncestors, hasDirectAncestors } from '../utils/directAncestors'
 import { groupChildrenByMother, motherGroupIndex, lineGroupRank, splitMotherGroups, planExtraLayers, extraMotherLinePlan, staggerSplitChildBars, isFosterLineGroup, linePortX, lineSplitActive, sortSpousesByOrder } from '../utils/spouseGroups'
 import { spouseMaritalMark, spouseStatusLabel } from '../utils/spouseStatus'
 import { sonInLawLabel, spouseDisplayType, spouseTypeText } from '../utils/sonInLaw'
@@ -234,12 +241,29 @@ import { loadTreeColorSettings } from '../utils/treeColorSettings'
 const router = useRouter()
 
 const members = ref([])
+
+// 世系筛选四块 + 入赘/过继显示开关（后台设置，默认开）
+const ruzhuiHangOn = ref(true)
+const adoptionDualHangOn = ref(true)
+const lineageVisibleIds = ref(null) // null=不过滤
+const lineageHighlightIds = ref(new Set())
+const lineageWufuIds = ref(new Set())
+const lineageJiuzuIds = ref(new Set())
+function onLineageFilter(st) {
+  lineageVisibleIds.value = st.visibleIds
+  lineageHighlightIds.value = st.highlightIds || new Set()
+  lineageWufuIds.value = st.wufuIds || new Set()
+  lineageJiuzuIds.value = st.jiuzuIds || new Set()
+}
+function applyLineageFilter(list) {
+  const ids = lineageVisibleIds.value
+  return ids ? (list || []).filter(m => ids.has(Number(m.id))) : (list || [])
+}
 const inferMother = ref(false)   // 無母歸正配（全域設定 mother_default，預設關）
 const branches = ref([])
 const branchFilter = ref('all') // 'all' | 'unassigned' | 数字
 const recordFilter = ref('all') // 'all' | '内纪' | '外纪'
 const includeDaughters = ref(false)
-const search = ref('')
 const wrap = ref(null)
 const svg = ref(null)
 const zoom = ref(1)
@@ -254,6 +278,11 @@ const exporting = ref(false)
 
 // ===== 分页打印（A3/A4 · 卷轴）=====
 const printDlgVisible = ref(false)
+const exportAll = ref(false) // 导出/分页打印期间临时全量渲染（关闭视口裁剪）
+const printFullMode = ref(false) // 分页打印对话框打开期间保持全量（克隆 SVG/收集包围盒需全部节点）
+watch(printDlgVisible, (open) => {
+  if (!open && printFullMode.value) { printFullMode.value = false; exportAll.value = false }
+})
 const printRows = computed(() => {
   const items = layoutNodes.value || []
   const wj = items.filter(n => n.record_type === '外纪')
@@ -381,9 +410,11 @@ const visibleMembers = computed(() => {
  * 3. 外纪在上、内纪在下，中间虚线分隔并拉远
  * 4. 連線：父底豎線 → 兄弟橫線 → 各子豎線
  */
+const hasAncestors = computed(() => hasDirectAncestors(withDirectAncestors(members.value, visibleMembers.value, { ruzhuiHangOn: ruzhuiHangOn.value, dualHang: adoptionDualHangOn.value }))) // 本地房支筛选补的直系祖先链时界面注明
 const tree = computed(() => {
   // 入赘挂岳父（显示层）：给推断到岳父的入赘者副本写 _ruzhui_father_id 与显示世代
-  const list = decorateRuzhuiHang(visibleMembers.value, members.value)
+  const withAnc = withDirectAncestors(members.value, visibleMembers.value, { ruzhuiHangOn: ruzhuiHangOn.value, dualHang: adoptionDualHangOn.value })
+  const list = applyLineageFilter(ruzhuiHangOn.value ? decorateRuzhuiHang(withAnc, members.value, { mergeWife: true }) : withAnc)
   if (!list.length) return { layoutNodes: [], connections: [] }
 
   // 1. 建索引
@@ -424,6 +455,7 @@ const tree = computed(() => {
     posOf.set(node.id, pos)
     holders.push(node)
     hang.slots.forEach(s => {
+      if (!adoptionDualHangOn.value && s.slot !== 'self') return // 过继双挂关：只挂主承嗣父一份
       if (s.slot === 'self') {
         if (s.point) Object.assign(node, inFields(s.point))
         else if (!hang.plan.primary && hasZu(node)) Object.assign(node, inFields(null), { _inMark: zuMark(node, { trad: true }), _inColor: adoptMarks.color })
@@ -491,6 +523,7 @@ const tree = computed(() => {
     if (n._outMark) return n._outMark
     if (n._inMark) return n._inMark
     if (isRuzhui(n)) return ruzhuiMark(n, { trad: true })
+    if (isChuzhui(n)) return chuzhuiMark(n, { trad: true })
     if (n.no_heir && noKids) return NO_HEIR_TRAD
     return ''
   }
@@ -878,6 +911,27 @@ const contentBox = computed(() => tree.value.box || null)
 const annotNodes = computed(() => layoutNodes.value.filter(n => n.subAnnot))
 const connections = computed(() => tree.value.connections)
 
+// ===== 视野内渲染（虚拟化，与宝塔式/垂吊同一套 viewRect 口径）=====
+// 1800 人时垂丝图整树挂 DOM 是几万 SVG 节点；只渲染视野+四周留白内的
+// 节点（含左侧配偶框/右侧标注延伸）/连线/标注。导出与分页打印 exportAll 全量。
+const viewRect = computed(() => viewRectFromPanZoom({
+  panX: pan.x, panY: pan.y, zoom: zoom.value, viewW: svgW.value || 1400, viewH: svgH.value || 900
+}))
+const visibleNodes = computed(() => filterVisible(layoutNodes.value, viewRect.value, (n) => ({
+  x0: n.x - (n.spouseNodes ? n.spouseNodes.length : 0) * NODE_W - 12,
+  x1: n.x + NODE_W + (n._mkCols && n._mkCols.length ? n._mkCols.length * 15 + 20 : 12),
+  y0: n.y - 12,
+  y1: n.y + NODE_H + 12
+}), exportAll.value))
+const connectionBoxes = computed(() => connections.value.map((c) => pathBounds(c.d)))
+const visibleConnections = computed(() =>
+  filterVisibleEdges(connections.value, connectionBoxes.value, viewRect.value, exportAll.value))
+const visibleAnnots = computed(() => filterVisible(annotNodes.value, viewRect.value, (n) => {
+  const cols = (n._mkCols && n._mkCols.length) || 1
+  const rows = (n._mkCols && n._mkCols[0] ? n._mkCols[0].length : 0) + 1
+  return { x0: n.x + NODE_W, x1: n.x + NODE_W + 10 + cols * 15 + 10, y0: n.y - 4, y1: n.y + 12 + rows * 12 + 8 }
+}, exportAll.value))
+
 // ===== 方位快捷添加（公共组件 QuickAddAround + utils/quickAdd，与宝塔式同一套） =====
 const quickSetting = useQuickAddSetting()
 const { enabled: quickAddEnabled, settings: quickSettings } = quickSetting
@@ -922,13 +976,13 @@ function onNodeClick(n) {
 }
 // 局部刷新：只重新拉成员/配偶数据，保留当前缩放与平移（不 fitToView 重置视图）
 async function refreshTree() {
-  const { data } = await api.get('/members/with-spouses')
+  const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
   members.value = data || []
   await nextTick()
 }
 
 async function load() {
-  const { data } = await api.get('/members/with-spouses')
+  const { data } = await api.get('/members/with-spouses', { params: { include_ancestors: 1 } })
   members.value = data || []
   try {
     const { data: brData } = await api.get('/branches')
@@ -937,6 +991,8 @@ async function load() {
   try {
     const st = await quickSetting.load()
     inferMother.value = !!(st && st.mother_default)
+    ruzhuiHangOn.value = !st || st.ruzhui_hang_father_in_law !== false
+    adoptionDualHangOn.value = !st || st.adoption_dual_hang !== false
   } catch (e) { /* ignore */ }
   await nextTick()
   fitToView()
@@ -953,17 +1009,13 @@ function showMember(n) {
   dialogVisible.value = true
 }
 
-function doSearch() {
+// 搜索定位：候选下拉点选（或唯一候选回车/定位）才进来，同名不再取第一个乱选
+function locateMember(target) {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
-  const kw = search.value.trim()
-  if (!kw) return
-  const target = visibleMembers.value.find(m => {
-    const name = m.name || ((m.surname || '') + (m.given_name || ''))
-    return name.includes(kw) || m.zi?.includes(kw) || m.hao?.includes(kw)
-  })
-  if (!target) { ElMessage.warning('未找到匹配成员'); return }
+  if (!target) return
   const node = (layoutNodes.value.find(n => n.id === target.id && !n._adoptOut && !n._adoptCopy) || layoutNodes.value.find(n => n.id === target.id))
   if (node) centerOnPoint(node.x + NODE_W / 2, node.y + NODE_H / 2)
+  else ElMessage.warning('该成员在当前筛选下未显示，无法定位')
 }
 
 let lockPoint = null
@@ -1135,8 +1187,21 @@ function pngActualDpi(r) {
 // 导出分档：PNG 高清、矢量 SVG（可选内嵌字体）、打印 PDF
 async function doExport(cmd) {
   if (exporting.value) return
-  if (cmd === 'pagedPrint') { printDlgVisible.value = true; return }
+  if (cmd === 'pagedPrint') {
+    if (printDlgVisible.value) return
+    // 分页打印读当前 DOM 克隆 SVG：先切全量渲染并等两帧，再开对话框
+    printFullMode.value = true
+    exportAll.value = true
+    await nextTick()
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    printDlgVisible.value = true
+    return
+  }
   exporting.value = true
+  const prevExportAll = exportAll.value
+  exportAll.value = true
+  await nextTick()
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
   try {
     if (cmd === 'png300') {
       const r = await exportHighResPng(svg.value, contentW.value, contentH.value, '蘇式垂絲圖-300dpi.png', '#f8f4e8', null, undefined, { treeFont: true })
@@ -1163,6 +1228,8 @@ async function doExport(cmd) {
     if (e && (e.code === 'FONT_NONE' || e.code === 'FONT_UNSUPPORTED')) ElMessage.warning(e.message)
     else ElMessage.error('导出失败：' + (e?.message || e))
   } finally {
+    exportAll.value = prevExportAll
+    await nextTick()
     exporting.value = false
   }
 }

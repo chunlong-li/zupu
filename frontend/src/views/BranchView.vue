@@ -32,11 +32,12 @@
           <template #default="s">{{ s.row.count_all || 0 }}</template>
         </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="120" show-overflow-tooltip />
-        <el-table-column label="操作" width="360" v-if="canEdit">
+        <el-table-column label="操作" width="450" v-if="canEdit">
           <template #default="s">
             <el-button size="small" type="primary" plain @click="openAdd(s.row)">➕ 下级</el-button>
             <el-button size="small" @click="openMembers(s.row)">分配成员</el-button>
             <el-button size="small" type="primary" @click="openEdit(s.row)">编辑</el-button>
+            <el-button size="small" type="warning" v-if="canBackfill && sameNameTargets(branches, s.row).length" @click="openMerge(s.row)">合并同名</el-button>
             <el-button size="small" type="danger" @click="del(s.row)">删除</el-button>
           </template>
         </el-table-column>
@@ -96,6 +97,46 @@
         <el-button type="primary" @click="saveMembers">保存分配</el-button>
       </template>
     </el-dialog>
+
+    <!-- 合并同名房支：先选目标房支，dry-run 预览确认后再执行 -->
+    <el-dialog v-model="mergeVisible" title="合并同名房支" width="min(560px, 94vw)">
+      <el-alert type="warning" :closable="false" class="tip">
+        将「{{ mergeSourceLabel }}」合并到选定的同名房支：成员资料不动，只改归属；
+        源房支将被删除，其名讳/备注不保留。请先备份数据库。
+      </el-alert>
+      <el-form label-width="90px">
+        <el-form-item label="源房支">
+          <span>{{ mergeSourceLabel }}</span>
+        </el-form-item>
+        <el-form-item label="目标房支">
+          <el-select v-model="mergeTargetId" style="width:100%" placeholder="选择要合并到的同名房支"
+            @change="loadMergePreview">
+            <el-option v-for="t in mergeTargets" :key="t.id" :value="t.id"
+              :label="mergeTargetLabel(branches, t)" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <div v-if="mergeLoading" class="merge-preview">正在预览合并影响…</div>
+      <div v-else-if="mergePreview" class="merge-preview">
+        <p>迁移成员 {{ mergePreview.members || 0 }} 人、子房支 {{ mergePreview.children || 0 }} 个
+          （含后代房支 {{ mergePreview.descendant_branches || 0 }} 个）、
+          素材 {{ mergePreview.media_assets || 0 }} 项、
+          采集提交 {{ mergePreview.collect_submissions || 0 }} 条、
+          采集亲属 {{ mergePreview.collect_relatives || 0 }} 条。</p>
+        <p v-if="mergePreview.source_subtitle || mergePreview.source_remark">
+          源房支名讳「{{ mergePreview.source_subtitle || '—' }}」、备注「{{ mergePreview.source_remark || '—' }}」合并后不保留。
+        </p>
+        <el-alert v-if="mergePreview.conflicts && mergePreview.conflicts.length" type="error" :closable="false">
+          子房支与目标下已有房支同名（{{ mergePreview.conflicts.join('、') }}），
+          请先改名或先合并子房支，再回来合并。
+        </el-alert>
+      </div>
+      <template #footer>
+        <el-button @click="mergeVisible = false">取消</el-button>
+        <el-button type="warning" :disabled="!mergeCanConfirm" :loading="mergeExecuting"
+          @click="confirmMerge">确认合并</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -106,6 +147,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import { createMemberLabeler } from '../utils/memberLabel'
 import { branchCtx, branchLabel, loadBranches } from '../utils/branchContext'
+import { sameNameTargets, branchPathLabel, mergeTargetLabel } from '../utils/branchMerge'
 
 const router = useRouter()
 const branches = ref([])
@@ -113,6 +155,14 @@ const allMembers = ref([])
 const memberLabel = computed(() => createMemberLabeler(allMembers.value))
 const editVisible = ref(false)
 const memberVisible = ref(false)
+const mergeVisible = ref(false)
+const mergeSource = ref(null)
+const mergeTargets = ref([])
+const mergeTargetId = ref(null)
+const mergePreview = ref(null)
+const mergePreviewTargetId = ref(null)
+const mergeLoading = ref(false)
+const mergeExecuting = ref(false)
 const currentBranch = ref({})
 const form = reactive({ id: 0, name: '', subtitle: '', parent_id: 0, sort_order: 0, remark: '' })
 const memberTable = ref(null)
@@ -123,6 +173,11 @@ const canEdit = ref(false)
 const canBackfill = ref(false)
 
 const curLabel = computed(() => branchLabel(currentBranch.value))
+const mergeSourceLabel = computed(() => branchPathLabel(branches.value, mergeSource.value))
+// 只有当前选定目标的 dry-run 预览到位且无冲突时才可确认（改选目标后须重新预览）
+const mergeCanConfirm = computed(() =>
+  !!mergePreview.value && mergePreview.value.can_merge &&
+  mergePreviewTargetId.value === mergeTargetId.value && !mergeLoading.value)
 
 function updateRole() {
   try {
@@ -263,6 +318,55 @@ async function saveMembers() {
   }
 }
 
+// 合并同名房支：打开弹窗先选目标（多个同名候选由用户选，不默认取第一个），
+// 选定后 dry-run 预览影响，确认后才执行合并。
+function openMerge(row) {
+  mergeSource.value = row
+  mergeTargets.value = sameNameTargets(branches.value, row)
+  mergeTargetId.value = mergeTargets.value.length === 1 ? mergeTargets.value[0].id : null
+  mergePreview.value = null
+  mergePreviewTargetId.value = null
+  mergeVisible.value = true
+  if (mergeTargetId.value) loadMergePreview()
+}
+
+async function loadMergePreview() {
+  if (!mergeSource.value || !mergeTargetId.value) return
+  const targetId = mergeTargetId.value
+  mergeLoading.value = true
+  mergePreview.value = null
+  mergePreviewTargetId.value = null
+  try {
+    const { data } = await api.post(`/branches/${mergeSource.value.id}/merge`,
+      { target_id: targetId, dry_run: true })
+    if (mergeTargetId.value !== targetId) return // 预览期间已改选目标，丢弃旧预览
+    mergePreview.value = data
+    mergePreviewTargetId.value = targetId
+  } catch (e) {
+    ElMessage.error(e.response?.data?.error || '合并预览失败')
+  } finally {
+    if (mergeTargetId.value === targetId) mergeLoading.value = false
+  }
+}
+
+async function confirmMerge() {
+  if (!mergeCanConfirm.value) return
+  mergeExecuting.value = true
+  try {
+    await api.post(`/branches/${mergeSource.value.id}/merge`,
+      { target_id: mergeTargetId.value, dry_run: false })
+    ElMessage.success('已合并')
+    mergeVisible.value = false
+    await load()
+    loadBranches()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.error || '合并失败')
+    loadMergePreview() // 失败后刷新预览（如冲突变化），不沿用旧确认
+  } finally {
+    mergeExecuting.value = false
+  }
+}
+
 async function backfill() {
   try {
     await ElMessageBox.confirm(
@@ -294,4 +398,5 @@ onMounted(() => {
 .bname { font-weight: 600; }
 .bsub { color: #8c5a3c; margin-left: 6px; font-size: 13px; }
 .ltag { margin-left: 8px; }
+.merge-preview { margin-top: 4px; line-height: 1.7; }
 </style>

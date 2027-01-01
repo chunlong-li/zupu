@@ -131,7 +131,8 @@ const sps = await api('GET', `/members/${parentMember.id}/spouses`)
 ok((sps.data || []).some(s => s.name === motherName), '母亲的配偶记录已保存：' + JSON.stringify((sps.data || []).map(s => s.name)))
 const motherSpouseId = (sps.data || []).find(s => s.name === motherName)?.id
 ok(kid.mother_spouse_id === motherSpouseId, '甲的生母(mother_spouse_id)已回填为父亲的配偶 id（实际 ' + kid.mother_spouse_id + ' / 期望 ' + motherSpouseId + '）')
-ok(byId[yi.id].rank === '1', '同辈长幼写回排行：乙被挪到最前 → rank=1（实际 ' + byId[yi.id].rank + '）')
+// PR #14 口径：合成根下各根不是真同辈，不规划/不写回排行（乙/甲都无生父）
+ok((byId[yi.id].rank || '') === '', '合成根下根级拖动不改排行（PR14 口径，实际 ' + JSON.stringify(byId[yi.id].rank) + '）')
 ok((kid.rank || '') === '', '甲已挂到父亲名下（不再是同辈），排行不动（实际 ' + JSON.stringify(kid.rank) + '）')
 ok(byId[yi.id].generation === 5, '乙的世代不受影响（' + byId[yi.id].generation + '）')
 

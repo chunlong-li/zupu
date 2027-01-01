@@ -286,11 +286,15 @@ async function onFileChange(e) {
     const accts = data.accounts || []
     const restored = data.restored || 0
     const restoredTip = restored ? `，已恢复 ${restored} 个账号的原密码` : ''
+    // 配偶：@I 引用会挂到已有成员（linked_member_id），姓名文本按谱外配偶建记录
+    const spouseAdded = data.spouse_added || 0
+    const spouseLinked = data.spouse_linked || 0
+    const spouseTip = spouseAdded || spouseLinked ? `，回填配偶 ${spouseAdded} 条${spouseLinked ? `（补关联 ${spouseLinked} 条）` : ''}` : ''
     if (warn.length) {
-      ElMessage.warning(`导入完成：成功 ${data.imported} 人${restoredTip}，${warn.length} 条警告`)
+      ElMessage.warning(`导入完成：成功 ${data.imported} 人${spouseTip}${restoredTip}，${warn.length} 条警告`)
       console.warn('GEDCOM 导入警告:', warn)
     } else {
-      ElMessage.success(`导入成功：新增 ${data.imported} 人${restoredTip}`)
+      ElMessage.success(`导入成功：新增 ${data.imported} 人${spouseTip}${restoredTip}`)
     }
     if (accts.length) {
       gedcomPw.value = { visible: true, items: accts }

@@ -22,8 +22,12 @@ import (
 // 只有女性成员（女儿）的配偶保留标记；男性（儿子）的配偶恒为空；未知值归一为空。
 func TestNormalizeSonInLawType(t *testing.T) {
 	cases := map[string]string{
-		"": "", " ": "", "入赘": "入赘", "入贅": "入赘", "招赘": "入赘", "赘婿": "入赘",
+		"": "", " ": "", "入赘": "入赘", "入贅": "入赘", "招赘": "招赘", "招贅": "招赘", "赘婿": "入赘",
+		"嫖赘": "嫖赘", "嫖贅": "嫖赘", "续赘": "嫖赘", "續贅": "嫖赘", "嬎赘": "嫖赘",
+		"由聘子": "由聘子", "由聘": "由聘子",
+		"普通出嫁": "女婿", "適": "女婿", "适": "女婿",
 		"女婿": "女婿", "女壻": "女婿", "非入赘": "女婿", "随便": "", "赘": "入赘",
+		"出赘": "", "入赘某氏": "入赘", "招赘（不改姓）": "招赘",
 	}
 	for in, want := range cases {
 		if got := normalizeSonInLawType(in); got != want {
@@ -249,7 +253,8 @@ func TestSonInLawTypeInMemberEndpoints(t *testing.T) {
 }
 
 // 谱书配偶文案：男性配偶仍是 配/繼配/側室（老数据与改前逐字一致）；
-// 女儿（女性成员）的配偶一律写 入赘/女婿（未标=女婿），不再出现正配/继配/侧室。
+// 五世一图（世系图）配偶文案：女儿（女性成员）的配偶仍写 入赘/女婿（未标=女婿），
+// 不再出现正配/继配/侧室；男性配偶仍 配/繼配/側室。
 func TestFormatSpouseOldWithSonInLaw(t *testing.T) {
 	base := chuiZhuSpouse{surname: "王", name: "王氏", typ: "正配"}
 	// 男性成员（儿子）的配偶：保持旧口径
@@ -264,26 +269,120 @@ func TestFormatSpouseOldWithSonInLaw(t *testing.T) {
 	nv := base
 	nv.sonInLawType = "女婿"
 	nv.death = "1990"
-	if got := formatSpouseOld([]chuiZhuSpouse{nv}, 1); got != "配王氏（女婿·卒）" {
-		t.Fatalf("男性配偶女婿+卒文案 = %q, want 配王氏（女婿·卒）", got)
+	// （卒）括注不显示口径：丧偶不补「卒」，只留女婿标记
+	if got := formatSpouseOld([]chuiZhuSpouse{nv}, 1); got != "配王氏（女婿）" {
+		t.Fatalf("男性配偶女婿+卒文案 = %q, want 配王氏（女婿）", got)
 	}
 	dead := base
 	dead.death = "1990"
-	if got := formatSpouseOld([]chuiZhuSpouse{dead}, 1); got != "配王氏（卒）" {
-		t.Fatalf("老数据（只有卒）男性配偶文案变了：%q, want 配王氏（卒）", got)
+	// （卒）括注不显示口径：只有卒年也不补「卒」括注
+	if got := formatSpouseOld([]chuiZhuSpouse{dead}, 1); got != "配王氏" {
+		t.Fatalf("老数据（只有卒）男性配偶文案 = %q, want 配王氏", got)
 	}
-	// 女儿（女性成员）的配偶：入赘/女婿（未标=女婿）
+	// 女儿（女性成员）的配偶：入赘/招赘/嫖赘/由聘子/普通出嫁（未标=女婿）
 	if got := formatSpouseOld([]chuiZhuSpouse{base}, 2); got != "女婿王氏" {
 		t.Fatalf("女儿配偶未标文案 = %q, want 女婿王氏", got)
 	}
 	if got := formatSpouseOld([]chuiZhuSpouse{rz}, 2); got != "入赘王氏" {
 		t.Fatalf("女儿配偶入赘文案 = %q, want 入赘王氏", got)
 	}
-	if got := formatSpouseOld([]chuiZhuSpouse{nv}, 2); got != "女婿王氏（卒）" {
-		t.Fatalf("女儿配偶女婿+卒文案 = %q, want 女婿王氏（卒）", got)
+	for _, k := range []string{"招赘", "嫖赘", "由聘子"} {
+		sp := base
+		sp.sonInLawType = k
+		if got := formatSpouseOld([]chuiZhuSpouse{sp}, 2); got != k+"王氏" {
+			t.Fatalf("女儿配偶 %s 文案 = %q, want %s王氏", k, got, k)
+		}
 	}
-	if got := formatSpouseOld([]chuiZhuSpouse{dead}, 2); got != "女婿王氏（卒）" {
-		t.Fatalf("女儿配偶只有卒文案 = %q, want 女婿王氏（卒）", got)
+	// （卒）括注不显示口径：女儿配偶同样不补「卒」
+	if got := formatSpouseOld([]chuiZhuSpouse{nv}, 2); got != "女婿王氏" {
+		t.Fatalf("女儿配偶女婿+卒文案 = %q, want 女婿王氏", got)
+	}
+	if got := formatSpouseOld([]chuiZhuSpouse{dead}, 2); got != "女婿王氏" {
+		t.Fatalf("女儿配偶只有卒文案 = %q, want 女婿王氏", got)
+	}
+}
+
+// 行传配偶关系字：女儿配偶 → 「適」（入赘保留「入赘」），不写正配/继配；
+// 五世一图/世系图（chart_rel）与其他视图仍保持 女婿/入赘；男性配偶两列都不变。
+func TestChuiZhuDaughterSpouseBioRel(t *testing.T) {
+	cfg := &config.Config{DataDir: t.TempDir(), AdminUser: "admin", AdminPass: "pass"}
+	database, err := dbpkg.Init(cfg)
+	if err != nil {
+		t.Fatalf("初始化测试库失败: %v", err)
+	}
+	defer database.Close()
+	mustExec(t, database, `INSERT INTO members (id, generation, surname, given_name, name, gender, father_id, record_type, clan_type) VALUES
+		(1, 1, '李', '甲', '李甲', 1, 0, '内纪', '本生'),
+		(2, 2, '李', '秀', '李秀', 2, 1, '内纪', '本生'),
+		(3, 2, '李', '强', '李强', 1, 1, '内纪', '本生')`)
+	mustExec(t, database, `INSERT INTO spouses (id, member_id, surname, given_name, name, type, sort_order, son_in_law_type) VALUES
+		(100, 2, '王', '婿', '王婿', '正配', 1, '女婿'),
+		(101, 2, '周', '赘', '周赘', '正配', 2, '入赘'),
+		(104, 2, '吴', '招', '吴招', '正配', 3, '招赘'),
+		(105, 2, '郑', '嫖', '郑嫖', '正配', 4, '嫖赘'),
+		(106, 2, '冯', '聘', '冯聘', '正配', 5, '由聘子'),
+		(102, 3, '钱', '氏', '钱氏', '正配', 1, ''),
+		(103, 3, '孙', '氏', '孙氏', '继配', 2, '')`)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("role", RoleSuperAdmin)
+		c.Set("user_id", 1)
+		c.Set("username", "tester")
+		c.Next()
+	})
+	mh := &MemberHandler{DB: database}
+	r.GET("/api/members/chuizhu", mh.ListChuiZhu)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/members/chuizhu", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("chuizhu → %d %s", w.Code, w.Body.String())
+	}
+	var resp ChuiZhuResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("chuizhu 解析失败: %v", err)
+	}
+	got := map[int64]ChuiZhuSpouse{}
+	for _, pg := range resp.Pages {
+		for _, gen := range pg.Generations {
+			for _, m := range gen.Members {
+				for _, sp := range m.Spouses {
+					got[sp.ID] = sp
+				}
+			}
+		}
+	}
+	want := []struct {
+		id       int64
+		rel      string
+		chartRel string
+		sonInLaw string
+	}{
+		{100, "適", "女婿", "女婿"},     // 普通出嫁：行传写 適，五世一图仍 女婿
+		{101, "入赘", "入赘", "入赘"},    // 入赘：行传保留 入赘
+		{104, "招赘", "招赘", "招赘"},    // 招赘（不改姓）
+		{105, "嫖赘", "嫖赘", "嫖赘"},    // 嫖赘（图上用字）
+		{106, "由聘子", "由聘子", "由聘子"}, // 由聘子
+		{102, "配", "配", ""},        // 男性配偶不变
+		{103, "繼配", "繼配", ""},      // 继配不变
+	}
+	for _, x := range want {
+		sp, ok := got[x.id]
+		if !ok {
+			t.Errorf("缺少配偶 %d", x.id)
+			continue
+		}
+		if sp.Rel != x.rel {
+			t.Errorf("配偶 %d 行传 rel = %q, want %q", x.id, sp.Rel, x.rel)
+		}
+		if sp.ChartRel != x.chartRel {
+			t.Errorf("配偶 %d chart_rel = %q, want %q", x.id, sp.ChartRel, x.chartRel)
+		}
+		if sp.SonInLawType != x.sonInLaw {
+			t.Errorf("配偶 %d son_in_law_type = %q, want %q", x.id, sp.SonInLawType, x.sonInLaw)
+		}
 	}
 }
 
@@ -299,6 +398,9 @@ func TestSpouseDisplayType(t *testing.T) {
 		{"继配", "", 2, "女婿"},
 		{"侧室", "", 2, "女婿"},
 		{"正配", "入赘", 2, "入赘"},
+		{"正配", "招赘", 2, "招赘"},
+		{"正配", "嫖赘", 2, "嫖赘"},
+		{"正配", "由聘子", 2, "由聘子"},
 		{"继配", "女婿", 2, "女婿"},
 		{"正配", "入赘", 1, "正配"},
 		{"继配", "", 1, "继配"},

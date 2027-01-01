@@ -70,7 +70,7 @@ var ioCols = []ioColumn{
 	{Key: "surname", Label: "姓", Aliases: []string{"姓氏"}},
 	{Key: "given_name", Label: "名", Aliases: []string{"名讳"}},
 	{Key: "generation", Label: "世代", Aliases: []string{"第几世", "世次"}},
-	{Key: "gender", Label: "性别", Aliases: []string{}},
+	{Key: "gender", Label: "性别", Aliases: []string{"性別", "男女", "性别(男/女)", "性别（男/女）", "性別(男/女)", "性別（男/女）"}},
 	{Key: "branch", Label: "房支", Aliases: []string{"房份", "支系", "房支名称"}},
 	{Key: "zi", Label: "字"},
 	{Key: "hao", Label: "号"},
@@ -109,8 +109,11 @@ var ioCols = []ioColumn{
 	{Key: "phone", Label: "电话", Aliases: []string{"手机号", "联系电话"}, Priv: "phone"},
 	{Key: "no_heir", Label: "无嗣", Aliases: []string{}},
 	{Key: "lost_contact", Label: "失联", Aliases: []string{"存殁未详"}},
-	{Key: "spouse_name", Label: "配偶", Aliases: []string{"配偶姓名"}},
-	{Key: "spouse_type", Label: "配偶类型", Aliases: []string{"配偶关系"}},
+	{Key: "spouse_name", Label: "配偶", Aliases: []string{"配偶姓名", "配偶名", "配偶(姓名)", "配偶（姓名）", "妻子", "丈夫", "配氏"}},
+	{Key: "spouse_type", Label: "配偶类型", Aliases: []string{"配偶关系", "配偶名分", "名分"}},
+	// 女儿配偶的婚配类型（入赘/招赘/嫖赘/由聘子/女婿=普通出嫁），落 spouses.son_in_law_type；
+	// 留空=沿用老口径（未标按普通出嫁显示），不强制写库。
+	{Key: "spouse_son_in_law_type", Label: "配偶婚配", Aliases: []string{"婚配类型", "入赘类型", "赘婿类型", "spouse_son_in_law_type"}},
 	{Key: "children_count", Label: "子女数", ReadOnly: true},
 	{Key: "portrait", Label: "头像", ReadOnly: true},
 	{Key: "dna_haploid", Label: "DNA单倍体", Aliases: []string{"单倍体", "Y-DNA"}, Priv: "dna", ReadOnly: true},
@@ -574,6 +577,7 @@ type exportMember struct {
 	MotherFatherName string
 	SpouseName       string
 	SpouseType       string
+	SpouseSonInLaw   string
 	ChildrenCount    int
 	Adoptions        []Adoption
 	// LineageRoomLabel 「归属房」按名字导出：lineage_adoption_id → 父亲那条过继关系的被嗣/养/嗣祖者姓名（同名加 #N）
@@ -830,15 +834,17 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 	genWordRows := loadGenWordRows(h.DB)
 	spouses := map[int64][]string{}
 	spouseTypes := map[int64][]string{}
+	spouseSonInLaw := map[int64][]string{}
 	spouseByID := map[int64]string{}
-	if srs, err := h.DB.Query(`SELECT id, member_id, COALESCE(name,''), COALESCE(type,'') FROM spouses` + spouseOrderClause); err == nil {
+	if srs, err := h.DB.Query(`SELECT id, member_id, COALESCE(name,''), COALESCE(type,''), COALESCE(son_in_law_type,'') FROM spouses` + spouseOrderClause); err == nil {
 		for srs.Next() {
 			var sid, mid int64
-			var name, typ string
-			if srs.Scan(&sid, &mid, &name, &typ) == nil && name != "" {
+			var name, typ, sil string
+			if srs.Scan(&sid, &mid, &name, &typ, &sil) == nil && name != "" {
 				spouseByID[sid] = name
 				spouses[mid] = append(spouses[mid], name)
 				spouseTypes[mid] = append(spouseTypes[mid], typ)
+				spouseSonInLaw[mid] = append(spouseSonInLaw[mid], sil)
 			}
 		}
 		srs.Close()
@@ -868,6 +874,7 @@ func (h *MemberIOHandler) queryExportRows(c *gin.Context) ([]exportMember, error
 		}
 		m.SpouseName = strings.Join(spouses[m.ID], "、")
 		m.SpouseType = strings.Join(spouseTypes[m.ID], "、")
+		m.SpouseSonInLaw = strings.Join(spouseSonInLaw[m.ID], "、")
 		m.ChildrenCount = children[m.ID]
 		if m.LineageAdoptionID > 0 {
 			m.LineageRoomLabel = roomLabels[m.LineageAdoptionID]
@@ -1029,6 +1036,8 @@ func exportCell(m exportMember, key string) string {
 		return m.SpouseName
 	case "spouse_type":
 		return m.SpouseType
+	case "spouse_son_in_law_type":
+		return m.SpouseSonInLaw
 	case "portrait":
 		return m.Portrait
 	case "created_at":
@@ -1186,10 +1195,11 @@ type importRow struct {
 	FatherPending *importRow
 	MotherPending *importRow
 
-	SpouseNames []string
-	SpouseTypes []string
-	SpouseType  string
-	SpouseAdd   int
+	SpouseNames         []string
+	SpouseTypes         []string
+	SpouseType          string
+	SpouseSonInLawTypes []string // 与 SpouseNames 对齐（值=女婿/入赘/招赘/嫖赘/由聘子/空）
+	SpouseAdd           int
 	// 配偶类型解析结果（预览/结果摘要用）：Mode = default/mapped/single/mismatch/inline
 	SpouseMode    string
 	SpouseSummary string
@@ -2968,6 +2978,7 @@ func (h *MemberIOHandler) prepareCreate(r *importRow) error {
 	// 配偶（类型留空全部正配；类型可逐个对应）
 	sp := parseSpouseRefsEx(r.Raw["spouse_name"], r.Raw["spouse_type"])
 	r.SpouseNames, r.SpouseTypes = sp.Names, sp.Types
+	r.SpouseSonInLawTypes = parseSpouseInLawRefs(r.Raw["spouse_name"], r.Raw["spouse_son_in_law_type"])
 	r.SpouseMode, r.SpouseSummary, r.SpouseWarn = sp.Mode, sp.Summary, sp.Warn
 	if sp.Warn != "" {
 		r.Warns = append(r.Warns, sp.Warn)
@@ -3331,6 +3342,7 @@ func (h *MemberIOHandler) prepareUpdate(r *importRow) error {
 	// 配偶：只新增缺失的（类型留空全部正配；类型可逐个对应）
 	if v := r.Raw["spouse_name"]; v != "" {
 		sp := parseSpouseRefsEx(v, r.Raw["spouse_type"])
+		r.SpouseSonInLawTypes = parseSpouseInLawRefs(v, r.Raw["spouse_son_in_law_type"])
 		r.SpouseMode, r.SpouseSummary, r.SpouseWarn = sp.Mode, sp.Summary, sp.Warn
 		if sp.Warn != "" {
 			r.Warns = append(r.Warns, sp.Warn)
@@ -3733,6 +3745,9 @@ func (h *MemberIOHandler) updateMemberTx(tx *sql.Tx, r *importRow, uid int, unam
 
 func (h *MemberIOHandler) insertSpousesTx(tx *sql.Tx, memberID int64, r *importRow) (int, error) {
 	n := 0
+	// 所属成员性别：只有女性成员（女儿）的配偶才保留 son_in_law_type
+	var ownerGender int
+	_ = tx.QueryRow(`SELECT COALESCE(gender,0) FROM members WHERE id=?`, memberID).Scan(&ownerGender)
 	// 婚次：导入的配偶按 CSV 里的先后顺序接在已有婚次之后（第 N 任）
 	var maxOrder int
 	_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order),0) FROM spouses WHERE member_id=?`, memberID).Scan(&maxOrder)
@@ -3759,9 +3774,25 @@ func (h *MemberIOHandler) insertSpousesTx(tx *sql.Tx, memberID int64, r *importR
 		if typ == "" {
 			typ = "正配"
 		}
+		sil := ""
+		if i < len(r.SpouseSonInLawTypes) {
+			sil = normalizeSonInLawType(r.SpouseSonInLawTypes[i])
+		}
+		if ownerGender == 2 {
+			// 配偶类型列直接写 入赘/招赘/嫖赘/由聘子/女婿（普通出嫁）时，归到 son_in_law_type，
+			// 名分仍固定「正配」（与成员页配偶弹窗口径一致）
+			if sil == "" && typ != "正配" && typ != "继配" && typ != "侧室" {
+				if v := normalizeSonInLawType(typ); v != "" {
+					sil = v
+					typ = "正配"
+				}
+			}
+		} else {
+			sil = ""
+		}
 		maxOrder++
-		if _, err := tx.Exec(`INSERT INTO spouses (member_id, surname, given_name, name, type, sort_order) VALUES (?,?,?,?,?,?)`,
-			memberID, surname, given, name, typ, maxOrder); err != nil {
+		if _, err := tx.Exec(`INSERT INTO spouses (member_id, surname, given_name, name, type, sort_order, son_in_law_type) VALUES (?,?,?,?,?,?,?)`,
+			memberID, surname, given, name, typ, maxOrder, sil); err != nil {
 			return n, err
 		}
 		n++
@@ -3815,6 +3846,28 @@ type spouseParseResult struct {
 	Mode    string // default=类型留空全部正配 / mapped=逐位对应 / single=只填一个套用全部 / mismatch=数量不一致回退默认 / inline=姓名后括注 / ''
 	Summary string // 预览/结果摘要：配偶类型怎么解析的
 	Warn    string // 数量对不上时的警告（不阻断导入）
+}
+
+// parseSpouseInLawRefs 解析「配偶婚配」列（与配偶姓名同序）：每项归一为
+// 女婿/入赘/招赘/嫖赘/由聘子，空或未知 → ""（不改库，按普通出嫁显示）。
+// 项数与配偶数一致 → 逐个对应；只写一项 → 全部套用；否则全部留空。
+func parseSpouseInLawRefs(namesRaw, valuesRaw string) []string {
+	names := splitImportList(namesRaw)
+	if len(names) == 0 {
+		return nil
+	}
+	vals := splitImportList(valuesRaw)
+	out := make([]string, len(names))
+	for i := range names {
+		raw := ""
+		if len(vals) == len(names) {
+			raw = vals[i]
+		} else if len(vals) == 1 {
+			raw = vals[0]
+		}
+		out[i] = normalizeSonInLawType(raw)
+	}
+	return out
 }
 
 // parseSpouseRefs 兼容旧调用：只要姓名与最终类型。

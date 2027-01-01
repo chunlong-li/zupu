@@ -12,13 +12,42 @@ const RUZHU_CLAN_TYPES = new Set([
   '入赘', '入贅', '招赘', '招贅', '赘婿', '贅婿', '赘壻', '贅壻'
 ])
 
+// 出赘（本姓男子赘入他族；妻儿子女不再入本姓谱）：复用 clan_type='出赘'，不入赘/赘婿。
+const CHUZHUI_CLAN_TYPES = new Set(['出赘', '出贅', '出赘外姓', '出贅外姓'])
+export function isChuzhui(m) {
+  if (!m) return false
+  const ct = String(m.clan_type || '').trim()
+  if (!ct) return false
+  return CHUZHUI_CLAN_TYPES.has(ct) || /^出赘|^出贅/.test(ct)
+}
+
 export function isRuzhui(m) {
   if (!m) return false
   const ct = String(m.clan_type || '').trim()
   if (!ct) return false
+  if (isChuzhui(m)) return false // 出赘是相反方向，绝不按入赘/赘婿处理
   if (RUZHU_CLAN_TYPES.has(ct)) return true
   // 兼容旧数据写法（如「招贅」「入贅某氏」）：含赘/贅/贄 字即算
   return /[赘贅贄]/.test(ct)
+}
+
+// 入赘/招赘/嫖赘的宗法标签（按 clan_type 区分；与后端 ruzhuiKindLabel 同口径）
+export function ruzhuiKindLabel(m, opts = {}) {
+  const ct = String((m && m.clan_type) || '').trim()
+  const base = /[嫖嬎]/.test(ct) || /续赘|續贅/.test(ct)
+    ? (opts.trad ? '嫖贅' : '嫖赘')
+    : (/招赘|招贅/.test(ct) ? (opts.trad ? '招贅' : '招赘') : (opts.trad ? '入贅' : '入赘'))
+  return base
+}
+
+export function chuzhuiMark(m, opts = {}) {
+  if (!isChuzhui(m)) return ''
+  return opts.trad ? '出贅' : '出赘'
+}
+
+// 谱书正文说明（出赘）：妻儿子女不再入本姓谱
+export function chuzhuiText(m) {
+  return isChuzhui(m) ? '出赘（妻儿子女不再入本姓谱）' : ''
 }
 
 // 推断的妻（本谱女性成员）id；推断不出返回 0
@@ -66,7 +95,7 @@ function hasAdoptFather(m) {
 
 // 命中「疑似入赘」时返回推断出的妻（本谱女性成员对象）；未命中返回 null
 export function ruzhuiSuspectWife(m, members) {
-  if (!m || isRuzhui(m)) return null
+  if (!m || isRuzhui(m) || isChuzhui(m)) return null
   if (Number(m.gender) !== 1) return null
   if (Number(m.father_id) || 0) return null
   if (hasAdoptFather(m)) return null
@@ -98,7 +127,7 @@ export function ruzhuiSuspectIds(members) {
   }
   const ids = new Set()
   for (const m of list) {
-    if (!m || isRuzhui(m)) continue
+    if (!m || isRuzhui(m) || isChuzhui(m)) continue
     if (Number(m.gender) !== 1) continue
     if (Number(m.father_id) || 0) continue
     if (hasAdoptFather(m)) continue
@@ -146,8 +175,7 @@ export function ruzhuiWifeName(m, members) {
 // 关系格短标签：入赘 / 入赘某氏（牒记式条首、垂珠体关系格）
 export function ruzhuiShortLabel(m, members, opts = {}) {
   if (!isRuzhui(m)) return ''
-  const trad = !!opts.trad
-  const base = trad ? '入贅' : '入赘'
+  const base = ruzhuiKindLabel(m, opts)
   const sur = ruzhuiWifeSurname(m, members)
   return sur ? base + sur + '氏' : base
 }
@@ -155,8 +183,7 @@ export function ruzhuiShortLabel(m, members, opts = {}) {
 // 资料格说明：入赘某氏（妻某某）；无妻信息时只写「入赘」
 export function ruzhuiText(m, members, opts = {}) {
   if (!isRuzhui(m)) return ''
-  const trad = !!opts.trad
-  const base = trad ? '入贅' : '入赘'
+  const base = ruzhuiKindLabel(m, opts)
   const info = wifeInfo(m, members)
   if (!info) return base
   const sur = info.surname
@@ -169,7 +196,7 @@ export function ruzhuiText(m, members, opts = {}) {
 // 图上标注（宝塔/纯文字/垂吊/垂丝/书页）：入赘 / 入贅
 export function ruzhuiMark(m, opts = {}) {
   if (!isRuzhui(m)) return ''
-  return opts.trad ? '入贅' : '入赘'
+  return ruzhuiKindLabel(m, opts)
 }
 
 
@@ -230,7 +257,7 @@ function ruzhuiIsAncestor(ancestorId, nodeId, byId) {
  *   _ruzhui_attach     true = 本份是挂岳父的赘婿节点
  *   generation         显示用世代（仅副本；库中 generation 不变）
  */
-export function decorateRuzhuiHang(members, allMembers) {
+export function decorateRuzhuiHang(members, allMembers, opts = {}) {
   const arr = Array.isArray(members) ? members : []
   if (!arr.length) return arr
   // byId = 当前视图可见成员；allById = 全量成员（用于推断妻/岳父——例如垂丝图默认隐藏女儿时，
@@ -263,12 +290,25 @@ export function decorateRuzhuiHang(members, allMembers) {
     const fatherGen = Number(father.generation) || 0
     const targetGen = Math.max(fatherGen + 1, Number(wife.generation) || 0)
     attached.push({ id, fatherId, wifeId, targetGen })
+    // 妻子成员名是准名：配偶记录旧名显示层同步为成员名，不改库
+    const wifeName = String(wife.name || ((wife.surname || '') + (wife.given_name || '')) || '').trim()
+    let spouses = Array.isArray(m.spouses) ? m.spouses.map(sp => ({ ...sp })) : []
+    const spIdx = spouses.findIndex(sp => sp && [sp.linked_member_id, sp.partner_member_id].some(v => Number(v) === wifeId))
+    const syncSp = (sp) => ({ ...sp, name: wifeName || sp.name, surname: wife.surname || sp.surname || '', given_name: wife.given_name || sp.given_name || '', linked_member_id: wifeId, partner_member_id: wifeId, type: sp.type || '正配' })
+    if (spIdx >= 0) spouses[spIdx] = syncSp(spouses[spIdx])
+    else {
+      const first = spouses.findIndex(sp => sp && (sp.type === '正配' || !sp.type))
+      if (first >= 0) spouses[first] = syncSp(spouses[first])
+      else if (wifeName) spouses = [{ name: wifeName, surname: wife.surname || '', given_name: wife.given_name || '', type: '正配', linked_member_id: wifeId, partner_member_id: wifeId }, ...spouses]
+    }
     overrides.set(id, {
       _ruzhui_father_id: fatherId,
       _ruzhui_wife_id: wifeId,
+      _ruzhui_wife_name: wifeName,
       _ruzhui_attach: true,
       _ruzhui_base_gen: targetGen,
-      generation: targetGen
+      generation: targetGen,
+      spouses
     })
   }
   if (!attached.length) return arr
@@ -305,8 +345,44 @@ export function decorateRuzhuiHang(members, allMembers) {
       }
     }
   }
-  return arr.map(m => {
+  const mapped = arr.map(m => {
     const o = overrides.get(Number(m && m.id) || 0)
     return o ? { ...m, ...o } : m
   })
+  if (!opts.mergeWife) return mapped
+  // 树图只出一组：妻子主节点并入女婿组（妻作配偶显示、子女随女婿线），
+  // 否则妻子带女婿、女婿单列带正配重复两组。妻另有他夫子女时不合并，防丢支。
+  const mergeWifeIds = new Set()
+  for (const at of attached) {
+    if (!byId.has(at.wifeId)) continue
+    const wife = byId.get(at.wifeId)
+    if (Array.isArray(wife.adoptions) && wife.adoptions.length) continue
+    // 代表「妻」的配偶行 id：任一成员配偶记录里 linked/partner 指向妻的行
+    // （含锚点女婿名下那行），以及妻自己名下的配偶行。子女只填
+    // mother_spouse_id、mother_id=0 时靠它认母（树图数据带 spouses 才认得出；
+    // 认不出时维持旧口径）。锚点夫妻的子女（father_id=女婿）引用这些行是
+    // 正常归组，不阻合并；father_id=0 或他夫却引用，说明这孩子挂在妻这条
+    // 线上，妻节点一移除就成孤儿/丢支，必须保留妻主节点。
+    const wifeSpouseRowIds = new Set()
+    for (const x of arr) {
+      for (const sp of (x && Array.isArray(x.spouses) ? x.spouses : [])) {
+        if (!sp || !Number(sp.id)) continue
+        if (Number(sp.linked_member_id) === at.wifeId || Number(sp.partner_member_id) === at.wifeId) {
+          wifeSpouseRowIds.add(Number(sp.id))
+        }
+      }
+    }
+    for (const sp of (Array.isArray(wife.spouses) ? wife.spouses : [])) {
+      if (sp && Number(sp.id)) wifeSpouseRowIds.add(Number(sp.id))
+    }
+    const otherChild = arr.some(c => {
+      if (!c || Number(c.father_id) === at.id) return false // 锚点子女随女婿组
+      if (Number(c.mother_id) === at.wifeId) return true // father_id=0 也阻合并，防无父子女成孤儿
+      if (Number(c.father_id) === at.wifeId) return true // 子女挂妻名下（旧口径女儿填 father_id），移除妻即丢父线
+      const msid = Number(c.mother_spouse_id) || 0
+      return !!msid && wifeSpouseRowIds.has(msid)
+    })
+    if (!otherChild) mergeWifeIds.add(at.wifeId)
+  }
+  return mapped.filter(m => !mergeWifeIds.has(Number(m && m.id) || 0))
 }

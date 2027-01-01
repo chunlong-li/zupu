@@ -25,6 +25,7 @@
                 <el-tag v-else-if="spouseStatusLabel(spouse) !== '在婚'" size="small" type="warning" effect="plain">{{ spouseStatusLabel(spouse) }}</el-tag>
               </div>
               <el-button v-if="canEdit()" type="primary" size="small" @click="openEdit">编辑</el-button>
+              <el-button v-if="canEdit()" type="warning" plain size="small" @click="toggleDeceased">{{ isDeceased(spouse) ? '撤销已故' : '设已故' }}</el-button>
               <el-button size="small" text @click="openVersions">修改历史</el-button>
             </div>
           </template>
@@ -34,7 +35,7 @@
             <div class="info-item"><span class="label">类型</span><span>{{ spouseTypeLabel }}</span></div>
             <div class="info-item"><span class="label">婚次</span><span>{{ spouse.sort_order ? '第' + spouse.sort_order + '任' : '—' }}</span></div>
             <div class="info-item"><span class="label">婚姻状态</span><span>{{ spouseStatusLabel(spouse) }}</span></div>
-            <div class="info-item" v-if="ownerIsFemale"><span class="label">入赘/女婿</span><span>{{ spouseTypeLabel === '入赘' ? '入赘（招婿进门，承本房/岳父一门）' : '女婿（非入赘，普通嫁女）' }}</span></div>
+            <div class="info-item" v-if="ownerIsFemale"><span class="label">婚配类型</span><span>{{ sonInLawDescription(spouse) }}</span></div>
             <div class="info-item"><span class="label">家世</span><span>{{ spouse.family || '—' }}</span></div>
             <div class="info-item"><span class="label">字</span><span>{{ spouse.zi || '—' }}</span></div>
             <div class="info-item"><span class="label">号</span><span>{{ spouse.hao || '—' }}</span></div>
@@ -190,6 +191,19 @@
       <el-alert v-if="spouse.linked_member_id" type="info" :closable="false" show-icon style="margin-bottom: 12px"
         title="此人亦为族内成员：详情页空缺信息由成员记录补齐显示，下方只编辑配偶记录本身；本人信息请到成员资料页修改。" />
       <el-form :model="editForm" label-width="80px">
+        <!-- 从已有成员选：把本条配偶记录关联到一位本谱已有成员（不另建成员档案，姓名/生卒/葬地取成员记录） -->
+        <el-form-item label="关联成员">
+          <div class="link-pick">
+            <el-select v-model="linkMemberId" filterable clearable :loading="linkLoading"
+                       placeholder="可选：从已有成员里选一位关联（不另建成员档案）" style="width:100%"
+                       @change="onLinkMemberChange">
+              <el-option v-for="m in linkCandidates" :key="'link' + m.id" :label="memberLabel(m)" :value="m.id" />
+            </el-select>
+            <span v-if="linkPicked" class="link-hint">已选：{{ memberLabel(linkPicked) }}（保存后本条配偶记录关联该成员：姓名/生卒/职业/葬地取成员记录，两人互为配偶）</span>
+            <span v-else-if="spouse.linked_member_id" class="link-hint">已关联本谱成员{{ spouse.linked_member_name ? '：' + spouse.linked_member_name : '' }}；不改选 = 保持原关联不变（选别的成员 = 改关联，保存后生效）。</span>
+            <span v-else class="link-hint">不选 = 保持谱外配偶（按下面填写的资料）。选一位已有成员可免去重复录入，资料页/世系图/谱书同步显示夫妻关系。</span>
+          </div>
+        </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12"><el-form-item label="姓"><div class="hz-inline"><el-input v-model="editForm.surname" placeholder="配偶姓氏" /><el-button size="small" text type="primary" @click="openHanzi('surname')">生僻字</el-button></div></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="名"><div class="hz-inline"><el-input v-model="editForm.given_name" placeholder="配偶名" /><el-button size="small" text type="primary" @click="openHanzi('given_name')">生僻字</el-button></div></el-form-item></el-col>
@@ -212,13 +226,13 @@
             <span style="color:#909399;font-size:12px">留空 = 在婚；卒年有值时自动推断丧偶，手动设了以手动为准</span>
           </div>
         </el-form-item>
-        <el-form-item v-if="ownerIsFemale" label="入赘/女婿">
+        <el-form-item v-if="ownerIsFemale" label="婚配类型">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <el-radio-group v-model="editForm.son_in_law_type">
               <el-radio-button value="">未标</el-radio-button>
               <el-radio-button v-for="o in SON_IN_LAW_OPTIONS" :key="'sil-' + o.value" :value="o.value">{{ o.label }}</el-radio-button>
             </el-radio-group>
-            <span style="color:#909399;font-size:12px">这是「女儿」的配偶：<b>入赘</b>=招婿进门（承本房/岳父一门），<b>女婿</b>=非入赘（普通嫁女）；<b>未标</b>=按「女婿」显示（老数据同此）</span>
+            <span style="color:#909399;font-size:12px">这是「女儿」的配偶：<b>普通出嫁</b>=行传写「適」；<b>入赘</b>=外姓男进来改女方姓，谱挂男线；<b>招赘</b>=外姓男进来不改姓，谱挂女方线；<b>嫖赘</b>=夫死妻再招夫（图上用字）；<b>由聘子</b>=携前婚子女再嫁、子女改男方姓；<b>未标</b>=按普通出嫁（老数据同此）</span>
           </div>
         </el-form-item>
         <el-form-item label="家世"><el-input v-model="editForm.family" /></el-form-item>
@@ -446,9 +460,11 @@ import { canEdit, canUseAI, canRollback, canViewDNA } from '../utils/auth'
 import { formatLifeDates, normalizeDeathFields, isDeathMark , lunarTextToInput } from '../utils/dateFormat'
 import { genderText } from '../utils/gender'
 import { MARITAL_OPTIONS, spouseStatusLabel, spouseStatusAuto, spouseOrderNo, parseSpouseSortOrder, spouseOrderRange } from '../utils/spouseStatus'
-import { SON_IN_LAW_OPTIONS, normalizeSonInLawType, spouseDisplayType } from '../utils/sonInLaw'
+import { isDeceased, isMarkerOnlyDeceased } from '../utils/deceased'
+import { SON_IN_LAW_OPTIONS, normalizeSonInLawType, spouseDisplayType, sonInLawDescription } from '../utils/sonInLaw'
 import { hasCoord, fmtCoord, burialMapUrl } from '../utils/geo'
 import { childAdoptLabel } from '../utils/childAdoptDisplay'
+import { createMemberLabeler, memberDisplayName } from '../utils/memberLabel'
 import AvatarCropper from '../components/AvatarCropper.vue'
 import HanziPicker from '../components/HanziPicker.vue'
 import MapPicker from '../components/MapPicker.vue'
@@ -501,13 +517,13 @@ const isVideo = (a) => a.category === '视频'
 const isAudio = (a) => a.category === '音频'
 const isPhoto = (a) => !isVideo(a) && !isAudio(a)
 const memberName = ref('')
-// 所属成员性别（1=男 2=女）：只有女性成员（女儿）的配偶才显示「入赘 / 女婿」选项
+// 所属成员性别（1=男 2=女）：只有女性成员（女儿）的配偶才显示「婚配类型」选项
 const ownerGender = ref(0)
 const ownerIsFemale = computed(() => Number(ownerGender.value) === 2)
-// 配偶显示名分：女儿配偶 → 入赘/女婿（未标=女婿），不显示正配/继配/侧室；儿子配偶 → 原类型
+// 配偶显示名分：女儿配偶 → 入赘/招赘/嫖赘/由聘子/女婿（未标=女婿），不显示正配/继配/侧室；儿子配偶 → 原类型
 const spouseTypeLabel = computed(() => spouseDisplayType(spouse, ownerGender.value, '配'))
 const spouseTypeTone = computed(() => {
-  if (ownerIsFemale.value) return spouseTypeLabel.value === '入赘' ? 'warning' : 'info'
+  if (ownerIsFemale.value) return ['入赘', '招赘', '嫖赘', '由聘子'].includes(spouseTypeLabel.value) ? 'warning' : 'info'
   return spouse.type === '正配' ? 'danger' : spouse.type === '继配' ? 'warning' : 'info'
 })
 const memberGender = ref(0)
@@ -520,6 +536,38 @@ const spouseGender = computed(() => {
 })
 const editVisible = ref(false)
 const editForm = reactive({})
+// 「关联已有成员」：编辑配偶记录时可把它关联到一位本谱成员（不另建成员档案）
+const linkMembers = ref([])
+const linkLoading = ref(false)
+const linkMembersLoaded = ref(false)
+const linkMemberId = ref(null)
+const editInitLinkId = ref(0)
+const memberLabel = computed(() => createMemberLabeler(linkMembers.value))
+const linkCandidates = computed(() => linkMembers.value
+  .filter(m => Number(m.id) && Number(m.id) !== Number(spouse.member_id))
+  .slice()
+  .sort((a, b) => (Number(a.generation) || 0) - (Number(b.generation) || 0) || (Number(a.id) || 0) - (Number(b.id) || 0)))
+const linkPicked = computed(() => linkMembers.value.find(m => Number(m.id) === Number(linkMemberId.value)) || null)
+const linkChanged = computed(() => Number(linkMemberId.value || 0) !== Number(editInitLinkId.value || 0))
+async function loadLinkMembers() {
+  if (linkLoading.value || linkMembersLoaded.value) return
+  linkLoading.value = true
+  try {
+    const { data } = await api.get('/members')
+    linkMembers.value = Array.isArray(data) ? data : []
+    linkMembersLoaded.value = true
+  } catch (e) { /* 名单加载失败：选择框为空，不影响不改关联的编辑保存 */ } finally {
+    linkLoading.value = false
+  }
+}
+function onLinkMemberChange(v) {
+  const m = linkMembers.value.find(x => Number(x.id) === Number(v))
+  if (!m) return
+  // 选了成员：姓/名按成员档案回填（保存时后端也以成员档案为准）
+  editForm.surname = m.surname || ''
+  editForm.given_name = m.given_name || ''
+  ElMessage.success(`已选已有成员：${memberDisplayName(m)}（保存后关联）`)
+}
 // 详情页 📍：当前配偶自己的坐标才有链接（不回落成员）；编辑弹窗的选点只写 editForm
 const spouseMapUrl = computed(() => burialMapUrl(spouse.burial_lng, spouse.burial_lat, spouse.burial_place))
 const burialMapVisible = ref(false)
@@ -588,6 +636,29 @@ const changesVisible = ref(false)
 const changes = ref([])
 const changesVersionNo = ref(0)
 const changesDeleted = ref(false)
+
+async function toggleDeceased() {
+  if (isDeceased(spouse)) {
+    if (!isMarkerOnlyDeceased(spouse)) { ElMessage.warning('有具体去世日期/标记，不能直接撤销，请在编辑里修改'); return }
+    try {
+      await ElMessageBox.confirm(`确定撤销「${spouse.name || ''}」的已故标记，恢复在世？`, '撤销已故', { type: 'warning' })
+    } catch { return }
+    try {
+      const { data } = await api.post(`/spouses/${spouseId}/unmark-deceased`)
+      ElMessage.success(data.updated ? '已撤销已故，恢复在世' : '未改动')
+      load()
+    } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`确定把「${spouse.name || ''}」设为已故（卒年不详）？已有具体卒年的不会被覆盖。`, '设为已故', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await api.post(`/spouses/${spouseId}/mark-deceased`)
+    ElMessage.success(data.updated ? '已设为已故' : '已是已故，未改动')
+    load()
+  } catch (e) { ElMessage.error('操作失败：' + (e?.response?.data?.error || e.message)) }
+}
 
 async function load() {
   loadBioCount()
@@ -727,6 +798,10 @@ const initDeathDate = ref('')
 function openEdit() {
   // 先清空：新字段（字/号/籍贯等）没有值时不会残留上一个配偶的内容
   Object.keys(editForm).forEach(k => delete editForm[k])
+  // 「关联已有成员」回显当前关联（不改选就保持）；候选名单懒加载一次
+  linkMemberId.value = Number(spouse.linked_member_id) > 0 ? Number(spouse.linked_member_id) : null
+  editInitLinkId.value = Number(spouse.linked_member_id) || 0
+  loadLinkMembers()
   const copy = JSON.parse(JSON.stringify(spouse))
   // 详情页用成员记录补齐的字段在配偶记录里本是空的：编辑时还原为空，
   // 避免保存时把补齐值写回配偶记录、与成员记录形成双份数据
@@ -799,9 +874,18 @@ async function saveSpouse() {
   delete payload.linked_member_name
   delete payload.filled_fields
   delete payload.gender
-  payload.name = (payload.surname || '') + (payload.given_name || '')
+  if (linkChanged.value && linkPicked.value) {
+    // 从已有成员选：带 link_member_id（服务端写成 spouses.linked_member_id）；
+    // 姓名/姓/名取成员档案（前端也回填，便于核对）
+    payload.link_member_id = Number(linkPicked.value.id)
+    payload.surname = linkPicked.value.surname || ''
+    payload.given_name = linkPicked.value.given_name || ''
+    payload.name = memberDisplayName(linkPicked.value)
+  } else {
+    payload.name = (payload.surname || '') + (payload.given_name || '')
+  }
   payload.sort_order = order.value
-  // 入赘/女婿：只有女儿的配偶才有；儿子（男成员）的配偶恒为空（不落库、不显示标签）
+  // 婚配类型：只有女儿的配偶才有；儿子（男成员）的配偶恒为空（不落库、不显示标签）
   payload.son_in_law_type = ownerIsFemale.value ? normalizeSonInLawType(payload.son_in_law_type) : ''
   // 女儿配偶：名分固定为正配（后端同口径兜底），界面不显示正配/继配/侧室
   payload.type = ownerIsFemale.value ? '正配' : payload.type
@@ -1090,4 +1174,7 @@ async function spouseDeathConvertDate() {
 .ai-use-row { display: flex; justify-content: flex-end; margin-top: 8px; }
 .ai-polish-tip { font-size: 12px; color: #8c5a3c; }
 .hz-inline { display: flex; align-items: center; gap: 4px; width: 100%; }
+/* 编辑弹窗「关联成员」：从已有成员里选一位建立关联 */
+.link-pick { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.link-hint { color: #909399; font-size: 12px; line-height: 1.6; }
 </style>

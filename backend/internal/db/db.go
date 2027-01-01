@@ -586,6 +586,7 @@ CREATE TABLE IF NOT EXISTS account_entries (
     handler VARCHAR(64) DEFAULT '',
     voucher VARCHAR(1024) DEFAULT '',
     member_id INT DEFAULT 0,
+    donor VARCHAR(128) DEFAULT '',
     donor_public INT DEFAULT 1,
     status VARCHAR(16) DEFAULT 'pending',
     submitted_by INT DEFAULT 0,
@@ -650,7 +651,7 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_max_tokens', '2048');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_timeout_sec', '180');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_path', '');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('biography_criteria', '');
-INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.8');
+INSERT OR REPLACE INTO settings (key, value) VALUES ('version', '1.4.9');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('deployed_at', CAST(strftime('%s','now') AS TEXT));
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_enabled', '0');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('account_submitters', '[]');
@@ -735,6 +736,9 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		`ALTER TABLE account_books ADD COLUMN merit_numeral VARCHAR(16) DEFAULT 'arabic'`,
 		`ALTER TABLE account_books ADD COLUMN merit_show_amount INT DEFAULT 1`,
 		`ALTER TABLE account_books ADD COLUMN merit_footer VARCHAR(255) DEFAULT ''`,
+		// 账目「捐款人姓名」：自定义输入直接存文本；选了族内成员则存成员姓名快照
+		// （member_id 仍为准，快照用于成员被删除后兜底显示）。老库只有 member_id → 下面回填。
+		`ALTER TABLE account_entries ADD COLUMN donor VARCHAR(128) DEFAULT ''`,
 		`ALTER TABLE members ADD COLUMN no_heir TINYINT DEFAULT 0`,
 		// 多媒体素材归属：0＝总谱；>0＝某房支 id（旧记录无此列 → 迁移后默认 0＝总谱，仍可见）
 		`ALTER TABLE media_assets ADD COLUMN branch_id INT DEFAULT 0`,
@@ -795,6 +799,11 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 		database.Exec(stmt) // 忽略错误（列已存在等情况）
 	}
 
+	// 账目「捐款人姓名」快照回填（幂等）：老库只有 member_id 的账目 → 用成员姓名补快照；
+	// 只补空值，不覆盖已保存的自定义文本 / 既有快照；成员已删除的保持空（前端按成员已删兜底）。
+	database.Exec(`UPDATE account_entries SET donor = COALESCE((SELECT m.name FROM members m WHERE m.id = account_entries.member_id), '')
+		WHERE COALESCE(donor, '') = '' AND COALESCE(member_id, 0) > 0`)
+
 	// 配偶婚次回填（幂等）：老库 sort_order 全为 0 → 按既有显示顺序（正配→继配→侧室→id）
 	// 回填 1..N，保证升级后配偶显示顺序与改前完全一致；以后新增配偶取 max+1。
 	migrateSpouseOrder(database)
@@ -829,6 +838,14 @@ CREATE INDEX IF NOT EXISTS idx_spouse_bio_entries_spouse ON spouse_bio_entries (
 	)`)
 	database.Exec(`CREATE INDEX IF NOT EXISTS idx_member_adoptions_member ON member_adoptions (member_id, sort_order)`)
 	database.Exec(`CREATE INDEX IF NOT EXISTS idx_member_adoptions_father ON member_adoptions (father_id)`)
+	// 子女手动长幼顺序（详情页拖动保存，按父/母上下文分别存）
+	database.Exec(`CREATE TABLE IF NOT EXISTS member_child_order (
+		parent_id INTEGER NOT NULL,
+		child_id INTEGER NOT NULL,
+		sort_order INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (parent_id, child_id)
+	)`)
+	database.Exec(`CREATE INDEX IF NOT EXISTS idx_member_child_order_parent ON member_child_order (parent_id, sort_order)`)
 	// 旧数据迁移（幂等）：把老的单个 foster_father_id 灌进新表，之后一律以新表为准
 	database.Exec(`INSERT INTO member_adoptions (member_id, father_id, kind, sort_order)
 		SELECT id, foster_father_id, '嗣父', 0 FROM members

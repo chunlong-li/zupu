@@ -31,6 +31,9 @@ type Spouse struct {
 	Death      string
 	Occupation string
 	Education  string
+	// 女儿配偶的婚配类型（入赘/招赘/嫖赘/由聘子/女婿）；随 2 _SIL 自定义标签导出，
+	// 本系统再导回来时保留（别的软件忽略未知标签不影响）。
+	SonInLawType string
 }
 
 // Account 成员账号（用于备份/恢复登录密码）
@@ -71,14 +74,14 @@ func GenerateWithAccounts(db *sql.DB, withAccounts bool) (string, error) {
 	}
 
 	// 读取所有配偶，建 member_id → []Spouse 映射
-	spRows, _ := db.Query(`SELECT id, member_id, name, type, COALESCE(birth_gregorian,''), COALESCE(death_gregorian,''), COALESCE(occupation,''), COALESCE(education,''), COALESCE(birth_lunar,''), COALESCE(death_lunar,''), COALESCE(birth_calendar,''), COALESCE(death_calendar,'') FROM spouses ORDER BY member_id, id`)
+	spRows, _ := db.Query(`SELECT id, member_id, name, type, COALESCE(birth_gregorian,''), COALESCE(death_gregorian,''), COALESCE(occupation,''), COALESCE(education,''), COALESCE(birth_lunar,''), COALESCE(death_lunar,''), COALESCE(birth_calendar,''), COALESCE(death_calendar,''), COALESCE(son_in_law_type,'') FROM spouses ORDER BY member_id, id`)
 	defer spRows.Close()
 	spMap := map[int64][]Spouse{}
 	spouseNameByID := map[int64]string{}
 	for spRows.Next() {
 		var s Spouse
 		var birthL, deathL, birthCal, deathCal string
-		spRows.Scan(&s.ID, &s.MemberID, &s.Name, &s.Type, &s.Birth, &s.Death, &s.Occupation, &s.Education, &birthL, &deathL, &birthCal, &deathCal)
+		spRows.Scan(&s.ID, &s.MemberID, &s.Name, &s.Type, &s.Birth, &s.Death, &s.Occupation, &s.Education, &birthL, &deathL, &birthCal, &deathCal, &s.SonInLawType)
 		s.Birth = dateForDisplay(s.Birth, birthL, birthCal, displayMode)
 		s.Death = dateForDisplay(s.Death, deathL, deathCal, displayMode)
 		spMap[s.MemberID] = append(spMap[s.MemberID], s)
@@ -253,6 +256,10 @@ func GenerateWithAccounts(db *sql.DB, withAccounts bool) (string, error) {
 			buf.WriteString(fmt.Sprintf("1 WIFE %s\n", sp.Name))
 			if sp.Type != "" {
 				buf.WriteString(fmt.Sprintf("2 NOTE %s\n", sp.Type))
+			}
+			if sp.SonInLawType != "" {
+				// 女儿配偶的婚配类型（入赘/招赘/…）：自定义扩展标签，本系统导回时保留
+				buf.WriteString(fmt.Sprintf("2 _SIL %s\n", sp.SonInLawType))
 			}
 			if sp.Occupation != "" {
 				buf.WriteString(fmt.Sprintf("2 OCCU %s\n", sp.Occupation))
